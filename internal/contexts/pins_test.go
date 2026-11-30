@@ -14,9 +14,10 @@ import (
 // this CLI has to read the same tables or `nan context pull` could refuse a
 // name the server stored (devops AGENT-CONTEXT.md §1.5).
 //
-// These are the pins both repositories must share. x/text is v0.39.0,
-// the first release without GO-2026-5970 (an infinite loop in
-// unicode/norm on invalid UTF-8, reached by these rules).
+// These are the pins both repositories must share. x/text is v0.41.0:
+// v0.39.0 was the first release without GO-2026-5970 (an infinite loop in
+// unicode/norm on invalid UTF-8, reached by these rules), and cloud-api
+// moved to v0.41.0 with the golang.org/x/image upgrade for GO-2026-6222.
 //
 // The cross-repo check lives in cloud-api's CI
 // (scripts/check-nan-cli-text-parity.sh, helmcode/nan-cloud-api#397): it
@@ -24,7 +25,7 @@ import (
 // and unicode.Version under the go version declared here with its own.
 // This repository is public and cannot read cloud-api.
 const (
-	cloudAPIXText   = "v0.39.0"
+	cloudAPIXText   = "v0.41.0"
 	cloudAPIUnicode = "15.0.0"
 )
 
