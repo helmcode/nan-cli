@@ -195,6 +195,15 @@ for kind in fifo zero; do
   [ -f "$h/.config/nan/install_id" ] && [[ $(head -c 64 "$h/.config/nan/install_id") =~ $uuid_re ]] || fail "$kind at the id path: not replaced by a new id"
 done
 
+# A link to a directory at the id's path is replaced by the new id, not
+# written through into the directory it points to.
+h="$tmp/report-linkdir"; mkdir -p "$h/.config/nan" "$h/elsewhere"
+ln -s "$h/elsewhere" "$h/.config/nan/install_id"
+run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null || fail "link to a directory: report_install failed"
+[ ! -L "$h/.config/nan/install_id" ] && [ -f "$h/.config/nan/install_id" ] || fail "link to a directory: the link was not replaced"
+[ -z "$(ls -A "$h/elsewhere")" ] || fail "link to a directory: wrote into its target: $(ls -A "$h/elsewhere")"
+[ -e "$h/calls" ] || fail "link to a directory: no request was sent"
+
 # The id is written only into a HOME the running user owns. Root with its
 # own HOME (a container, `sudo -H`) creates and sends one like anyone.
 as_root='id() { if [ "${1:-}" = -u ]; then echo 0; else command id "$@"; fi; }'
@@ -264,9 +273,10 @@ done
 # The endpoint is https, or http on this machine only (as the CLI's own
 # NAN_API_URL override); any other base sends nothing, and the URL reaches
 # curl as the value of --url.
-for base in http://example.com http://127.0.0.1.evil.test ftp://example.com file:///etc/passwd -oops; do
+for base in http://example.com http://127.0.0.1.evil.test ftp://example.com file:///etc/passwd -oops \
+  http://127.0.0.1:80@example.com http://localhost:@example.com/ 'http://[::1]:1@example.com' https://user@example.com; do
   h="$tmp/report-base-$(printf %s "$base" | tr -c 'A-Za-z0-9' _)"
-  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL=$base report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
+  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL='$base' report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
   [ ! -e "$h/calls" ] || fail "base $base: a request was sent"
 done
 for base in http://127.0.0.1:8080 http://localhost:9 https://staging.example.com/ http://[::1]:7; do
