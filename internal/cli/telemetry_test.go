@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -85,6 +87,10 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 		{&ExitError{Code: exitInterrupted}, exitInterrupted, "cancelled"},
 		{usageErrorf("bad flag https://canary.example"), exitUsage, "usage"},
 		{exitf(exitAuth, "refused"), exitAuth, "auth"},
+		// exitDataErr shares exitAuth's code but is not an auth error.
+		{dataErrorf("too many files"), exitDataErr, "other"},
+		// A flag error on a command that exits 1 is still a usage mistake.
+		{&flagError{err: errors.New("unknown flag: --bogus")}, 1, "usage"},
 		{exitf(exitConfig, "no key"), exitConfig, "config"},
 		{exitf(exitUnavailable, "down"), exitUnavailable, "unavailable"},
 		{&api.Error{Status: 404, Message: "not found"}, 1, "api"},
@@ -97,5 +103,29 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 		if !slices.Contains(telemetry.ErrorKinds, ErrorKind(tc.err, tc.code)) {
 			t.Errorf("%q is not in telemetry.ErrorKinds", ErrorKind(tc.err, tc.code))
 		}
+	}
+}
+
+// The real tree: a flag mistake on a command without the sysexits
+// annotation exits 1 and is still reported as usage, and keeps its message.
+func TestFlagErrorsAreUsageOnEveryCommand(t *testing.T) {
+	root := NewRootCmd()
+	root.SetArgs([]string{"me", "--bogus"})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("an unknown flag was accepted")
+	}
+	cmd, _, _ := root.Find([]string{"me", "--bogus"})
+	code := ExitCode(cmd, err)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 (unchanged)", code)
+	}
+	if got := ErrorKind(err, code); got != "usage" {
+		t.Errorf("kind = %q, want usage", got)
+	}
+	if !strings.Contains(err.Error(), "unknown flag") {
+		t.Errorf("message changed: %v", err)
 	}
 }
