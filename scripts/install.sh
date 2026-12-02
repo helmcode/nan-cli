@@ -347,7 +347,12 @@ create_install_id() {
     # valid, so checking it before its content never replaces an id another
     # run has just linked.
     if [ -e "$1" ] || [ -L "$1" ]; then
-      [ -n "$(read_install_id "$1")" ] || mv -f "$1.$$" "$1"
+      if [ -z "$(read_install_id "$1")" ]; then
+        # mv onto a link to a directory would move into the directory:
+        # replace the link itself, as the CLI does.
+        if [ -L "$1" ] && [ -d "$1" ]; then rm -f "$1"; fi
+        mv -f "$1.$$" "$1"
+      fi
     else
       ln "$1.$$" "$1"
     fi
@@ -367,13 +372,15 @@ report_install() {
   local version="${1#v}" os="$2" arch="$3" id_file="$HOME/.config/nan/install_id" install_id
   local version_re='^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'
   local base="${NAN_API_URL:-https://cloud-api.nan.builders}"
-  local local_re='^http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
+  local local_re='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/|$)'
   [ "${NAN_TELEMETRY:-}" != 0 ] || return 0
   [ "${DO_NOT_TRACK:-}" != 1 ] || return 0
   [[ $version =~ $version_re ]] || return 0
   [ "$os" != darwin ] || os=macos
   # Like the CLI's own override: https, or http only on this machine. Anything
-  # else sends nothing.
+  # else sends nothing. No user info: curl would read
+  # http://127.0.0.1:80@host as a login for host.
+  [[ $base != *@* ]] || return 0
   [[ $base == https://* || $base =~ $local_re ]] || return 0
   base="${base%/}"
 
