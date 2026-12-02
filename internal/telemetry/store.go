@@ -171,6 +171,11 @@ func pending(owner string) ([]Event, error) {
 
 // enqueue appends events recorded under owner, keeping the newest
 // maxQueued. A queue left by another session is replaced, not appended to.
+// The read-modify-write is guarded inside one process only: two nan
+// processes running at once can each read the same queue, and the last
+// rename wins, so the other's events are lost. The file is never corrupted
+// (it is replaced whole), and losing a few usage events is accepted for
+// best-effort telemetry; there is deliberately no cross-process lock.
 func enqueue(owner string, events []Event) error {
 	if len(events) == 0 {
 		return nil
