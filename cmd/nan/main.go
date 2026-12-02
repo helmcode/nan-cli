@@ -9,20 +9,24 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"charm.land/fang/v2"
+	"github.com/spf13/cobra"
 
 	"github.com/helmcode/nan-cli/internal/build"
 	"github.com/helmcode/nan-cli/internal/cli"
+	"github.com/helmcode/nan-cli/internal/telemetry"
 )
 
 func main() {
 	// os.Exit does not run deferred functions, so the exit code is decided
 	// in run() and spent here.
-	os.Exit(run())
+	os.Exit(run(os.Args[1:]))
 }
 
-func run() int {
+func run(args []string) int {
+	start := time.Now()
 	// SIGTERM cancels whatever is in flight. Ctrl-C is deliberately NOT
 	// taken here: `nan run` owns it while it follows a run - the first one
 	// detaches and leaves the run going, a second cancels it - and a context
@@ -32,15 +36,45 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 
+	// Telemetry sends what earlier commands queued beside this one and
+	// queues this one's events at the end: the command never waits on it.
+	// Shell completion is left out entirely (see completing).
+	report := !completing(args)
+	rec := &telemetry.Recorder{}
+	if report {
+		rec = telemetry.Start(ctx, start)
+	}
+
 	root := cli.NewRootCmd()
+	root.SetArgs(args)
 	err := fang.Execute(ctx, root,
 		fang.WithVersion(build.Version),
 		fang.WithColorSchemeFunc(cli.ColorScheme),
 		fang.WithErrorHandler(cli.ErrorHandler),
 	)
-	if err == nil {
-		return 0
+	cmd, _, findErr := root.Find(args)
+	code := 0
+	if err != nil {
+		code = cli.ExitCode(cmd, err)
+		if !cli.Silent(err) {
+			rec.ErrorShown(cli.ErrorKind(err, code))
+		}
 	}
-	cmd, _, _ := root.Find(os.Args[1:])
-	return cli.ExitCode(cmd, err)
+	if findErr != nil {
+		cmd = nil // an unknown command is reported as "unknown", not as nan
+	}
+	if report {
+		rec.CommandRun(cli.CommandName(cmd), code, time.Since(start))
+		rec.Finish()
+	}
+	return code
+}
+
+// completing reports whether args are a shell asking cobra's hidden
+// completion commands for suggestions, which it does on every TAB once the
+// member installed `nan completion <shell>`. That is the shell, not the
+// member running the CLI, so it is not reported.
+func completing(args []string) bool {
+	return len(args) > 0 &&
+		(args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
 }
