@@ -85,6 +85,7 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 		{&ExitError{Code: exitTimedOut, Err: errors.New("timed out")}, exitTimedOut, "timeout"},
 		{context.Canceled, 1, "cancelled"},
 		{&ExitError{Code: exitInterrupted}, exitInterrupted, "cancelled"},
+		{&ExitError{Code: exitCancelled}, exitCancelled, "cancelled"},
 		{usageErrorf("bad flag https://canary.example"), exitUsage, "usage"},
 		{exitf(exitAuth, "refused"), exitAuth, "auth"},
 		// exitDataErr shares exitAuth's code but is not an auth error.
