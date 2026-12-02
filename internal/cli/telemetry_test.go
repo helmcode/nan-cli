@@ -108,16 +108,24 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 
 // The real tree: a flag mistake on a command without the sysexits
 // annotation exits 1 and is still reported as usage, and keeps its message.
+// It runs on the shared rootCmd the way execute does: NewRootCmd would
+// re-parent the shared subcommands under a second root and break every
+// test that runs after it.
 func TestFlagErrorsAreUsageOnEveryCommand(t *testing.T) {
-	root := NewRootCmd()
-	root.SetArgs([]string{"me", "--bogus"})
-	root.SetOut(io.Discard)
-	root.SetErr(io.Discard)
-	err := root.Execute()
+	resetCommandFlags(rootCmd)
+	t.Cleanup(func() {
+		resetCommandFlags(rootCmd)
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+	})
+	rootCmd.SetArgs([]string{"me", "--bogus"})
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	cmd, err := rootCmd.ExecuteC()
 	if err == nil {
 		t.Fatal("an unknown flag was accepted")
 	}
-	cmd, _, _ := root.Find([]string{"me", "--bogus"})
 	code := ExitCode(cmd, err)
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1 (unchanged)", code)
