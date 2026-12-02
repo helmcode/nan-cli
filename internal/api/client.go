@@ -165,18 +165,25 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	_, err := c.send(ctx, method, path, body, out)
+	return err
+}
+
+// send is do for a caller that needs the status of an answer below 400: a
+// redirect is not followed, and so arrives here as a status like any other.
+func (c *Client) send(ctx context.Context, method, path string, body, out any) (int, error) {
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		payload = bytes.NewReader(encoded)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -189,27 +196,27 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return unreachable(err)
+		return 0, unreachable(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return err
+		return resp.StatusCode, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized && c.token != "" {
-		return ErrSessionExpired
+		return resp.StatusCode, ErrSessionExpired
 	}
 	if resp.StatusCode >= 400 {
-		return parseError(resp.StatusCode, raw)
+		return resp.StatusCode, parseError(resp.StatusCode, raw)
 	}
 	if out == nil {
-		return nil
+		return resp.StatusCode, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("nan.builders sent something this version cannot read: %w", err)
+		return resp.StatusCode, fmt.Errorf("nan.builders sent something this version cannot read: %w", err)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // maxResponseBytes caps what one answer may make this process hold. The
