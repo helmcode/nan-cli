@@ -19,6 +19,9 @@ import (
 	"github.com/helmcode/nan-cli/internal/telemetry"
 )
 
+// signInWait bounds how long exiting waits for a sign-in's telemetry.
+const signInWait = 2 * time.Second
+
 func main() {
 	// os.Exit does not run deferred functions, so the exit code is decided
 	// in run() and spent here.
@@ -67,6 +70,10 @@ func run(args []string) int {
 		rec.CommandRun(cli.CommandName(cmd), code, time.Since(start))
 		rec.Finish()
 	}
+	// A sign-in's send is the one telemetry the process waits for, so the
+	// install is linked to the member before the shell gets the prompt back.
+	// Returns at once when nothing is pending.
+	telemetry.Wait(signInWait)
 	return code
 }
 

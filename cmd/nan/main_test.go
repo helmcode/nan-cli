@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/helmcode/nan-cli/internal/session"
 	"github.com/helmcode/nan-cli/internal/telemetry"
@@ -82,12 +83,17 @@ func signedInWithAFakePlatform(t *testing.T) (sent func() string) {
 	t.Setenv("NAN_NO_BROWSER", "1")
 	t.Setenv("NAN_TOKEN", "")
 	t.Setenv("NAN_API_KEY", "")
+	// Registered after the Setenv calls, so it runs before they are undone:
+	// no background send touches the real HOME or the real platform.
+	t.Cleanup(telemetry.Drain)
 
 	var mu sync.Mutex
 	var bodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if r.URL.Path == "/api/cli/telemetry" {
+			// Slow enough that a process which did not wait would exit first.
+			time.Sleep(150 * time.Millisecond)
 			mu.Lock()
 			bodies = append(bodies, string(raw))
 			mu.Unlock()
@@ -142,4 +148,47 @@ func TestShellCompletionIsNotReported(t *testing.T) {
 	if got := sent(); got != "" {
 		t.Errorf("completion sent %s", got)
 	}
+}
+
+// Signing in is the one command whose telemetry the process waits for: the
+// batch with cli_start has reached the platform by the time run returns,
+// without any test hook running the send in line.
+func TestSignInIsReportedBeforeRunReturns(t *testing.T) {
+	sent := signedOutWithAFakePlatform(t)
+	stdin(t, "session-token-canary\n")
+
+	if code := run([]string{"auth", "login", "--token", "-"}); code != 0 {
+		t.Fatalf("auth login exited %d", code)
+	}
+	all := sent()
+	if !strings.Contains(all, `"name":"cli_start"`) {
+		t.Fatalf("cli_start had not arrived when run returned: %q", all)
+	}
+}
+
+// signedOutWithAFakePlatform is signedInWithAFakePlatform without the
+// session: the test signs in itself.
+func signedOutWithAFakePlatform(t *testing.T) (sent func() string) {
+	t.Helper()
+	sent = signedInWithAFakePlatform(t)
+	if err := session.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	return sent
+}
+
+// stdin replaces os.Stdin with a pipe holding s.
+func stdin(t *testing.T, s string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
 }
