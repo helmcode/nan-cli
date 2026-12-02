@@ -138,7 +138,7 @@ func apiExit(err error, cred credential) *ExitError {
 		}
 		return usageErrorf("%s", msg)
 	case 401:
-		return exitf(exitAuth, "%v", session.ErrNotLoggedIn)
+		return exitf(exitAuth, "%w", session.ErrNotLoggedIn)
 	case 403:
 		return exitf(exitAuth, "%s", msg)
 	case 404:
