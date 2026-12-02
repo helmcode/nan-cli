@@ -1,0 +1,55 @@
+package telemetry
+
+// Commands is every command path the CLI reports, "root" for `nan` alone.
+// A name that is not here goes out as "unknown": the list is the guarantee
+// that no argument ever reaches the wire as a command name. A cli test walks
+// the command tree and fails when a command is added or removed without
+// this list.
+var Commands = []string{
+	"root",
+	"approvals", "approvals ls", "approvals show",
+	"auth", "auth login", "auth logout",
+	"automations", "automations create", "automations deliveries",
+	"automations disable", "automations edit", "automations enable",
+	"automations ls", "automations rm", "automations run", "automations show",
+	"automations triggers", "automations triggers add", "automations triggers edit",
+	"automations triggers ls", "automations triggers rm", "automations triggers rotate",
+	"context", "context create", "context edit", "context ls", "context pull",
+	"context push", "context rm", "context show",
+	"me",
+	"metrics", "metrics usage",
+	"notifications", "notifications add", "notifications deliveries",
+	"notifications edit", "notifications ls", "notifications rm",
+	"notifications rotate", "notifications show", "notifications subscriptions",
+	"notifications test",
+	"run",
+	"runs", "runs cancel", "runs logs", "runs ls", "runs proposal",
+	"runs reject", "runs show",
+	"secrets", "secrets edit", "secrets ls", "secrets rm", "secrets set", "secrets show",
+	"setup", "setup remove", "setup status",
+}
+
+// ErrorKinds is every kind error_shown may carry. Anything else is "other".
+var ErrorKinds = []string{
+	"not_logged_in", "session_expired", "unreachable", "timeout", "cancelled",
+	"usage", "auth", "config", "unavailable", "api", "other",
+}
+
+// Command returns name when it is in Commands and "unknown" otherwise.
+func Command(name string) string {
+	return oneOf(name, Commands, "unknown")
+}
+
+// ErrorKind returns kind when it is in ErrorKinds and "other" otherwise.
+func ErrorKind(kind string) string {
+	return oneOf(kind, ErrorKinds, "other")
+}
+
+func oneOf(s string, list []string, fallback string) string {
+	for _, v := range list {
+		if v == s {
+			return s
+		}
+	}
+	return fallback
+}

@@ -61,7 +61,13 @@ internal/
   runs/                   Run events to terminal lines, guest text sanitised
   ui/                     The NaN palette, wordmark, mascot and components
   update/                 Whether a newer release is out, and new models
+  telemetry/              Usage events: install id, queue and the batch
+                          nan.builders takes
 ```
+
+Adding, renaming or removing a command means updating `telemetry.Commands`
+in `internal/telemetry/names.go`, the list of command names that may be
+reported; a test in `internal/cli` fails until the two match.
 
 Every tool lives in `internal/tools`: one file per tool with its writer and
 remover, and one entry in `Registry()` in `tools.go` that names its binary,

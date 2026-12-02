@@ -29,6 +29,31 @@ The nan.builders platform â€” the API the CLI talks to and the keys it issues â€
 is a separate system. A report about it is welcome through the same channel and
 will be passed on.
 
+## What the CLI sends about its use
+
+Usage telemetry, documented in the README's
+[Telemetry](README.md#telemetry) section, and one request from
+`scripts/install.sh` when an install finishes. Both go to nan.builders only,
+and `NAN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns both off.
+
+- The CLI sends events only while signed in, and only with the session they
+  were recorded under (the queue keeps a SHA-256 digest of that session,
+  never the token, and is dropped on logout or a change of account): a random
+  install id, nan's version, the OS, its version and the architecture, and per
+  event a command name from a fixed list, an exit status, a duration or an
+  error kind from a fixed list. Names outside the lists are sent as `unknown`
+  or `other`. A test runs real commands with URLs, paths, keys, emails and
+  prompts as arguments, and fails if any of them reaches a request body.
+- The installer sends `install_id`, `app_version`, `os` and `arch` and nothing
+  else, without a session, to `POST /api/cli/install`. No user data, paths,
+  hostnames or environment values.
+- The install id is random, kept in `~/.config/nan/install_id` (mode `0600`),
+  and links nothing to you until you sign in, when the platform ties it to
+  your account.
+
+A field outside these, or any of them carrying something it should not, is a
+finding.
+
 ## Versions
 
 Fixes go into the next release. There are no backports: the installers fetch

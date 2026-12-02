@@ -66,6 +66,11 @@ func dir() (string, error) {
 	return filepath.Join(home, ".config", build.Name), nil
 }
 
+// Dir is the directory the CLI keeps its own files in, ~/.config/nan. The
+// telemetry install id and queue live next to the session, so they share
+// this answer instead of working it out again.
+func Dir() (string, error) { return dir() }
+
 // Path is where the session lives, for the About screen and for error
 // messages to name. It falls back to a relative path rather than failing,
 // because a screen that cannot say where the file is should still render.

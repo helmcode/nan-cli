@@ -397,15 +397,15 @@ func ctxExit(err error, env *runsEnv, scope string) *ExitError {
 	case "context_name_taken":
 		return usageErrorf("you already have a context with that name")
 	case "too_many_contexts":
-		return exitf(exitDataErr, "%s", msg)
+		return dataErrorf("%s", msg)
 	case "context_in_use":
 		return usageErrorf("automations use this context; remove it from them first (nan automations edit):\n%s",
 			joinNames(refLabels(ce.Automations)))
 	case "context_quota_exceeded":
-		return exitf(exitDataErr, "%s (%s of %s used). Delete contexts or versions you no longer need, or upgrade: %s/membership",
+		return dataErrorf("%s (%s of %s used). Delete contexts or versions you no longer need, or upgrade: %s/membership",
 			msg, humanBytes(ce.Used), humanBytes(ce.Quota), runs.PortalURL)
 	case "context_too_large", "unsupported_file_type", "invalid_path", "skill_invalid", "context_secret_detected":
-		return exitf(exitDataErr, "%s", msg)
+		return dataErrorf("%s", msg)
 	case "storage_unavailable", "upload_in_progress", "blob_busy", "part_conflict", "upload_expired":
 		return exitf(exitUnavailable, "%s", msg)
 	case "rate_limited":
@@ -804,7 +804,7 @@ func scanRoot(env *runsEnv, dir string, root *os.Root, skipInvalid bool) (*local
 			_, _ = fmt.Fprintln(env.stderr, line)
 		}
 		if !skipInvalid {
-			return nil, exitf(exitDataErr, "%d %s cannot be published; nothing was uploaded. Rename or remove %s, or leave %s out with --skip-invalid",
+			return nil, dataErrorf("%d %s cannot be published; nothing was uploaded. Rename or remove %s, or leave %s out with --skip-invalid",
 				len(refused), pluralWord(len(refused), "file", "files"), pluralWord(len(refused), "it", "them"), pluralWord(len(refused), "it", "them"))
 		}
 	}
@@ -891,10 +891,10 @@ func checkTree(files []localFile) []refusedFile {
 
 func checkTreeLimits(t *localTree) error {
 	if len(t.files) > ctxMaxFiles {
-		return exitf(exitDataErr, "%d files: a context version holds at most %d", len(t.files), ctxMaxFiles)
+		return dataErrorf("%d files: a context version holds at most %d", len(t.files), ctxMaxFiles)
 	}
 	if total := t.totalBytes(); total > ctxMaxTotalBytes {
-		return exitf(exitDataErr, "%s in total: a context version holds at most 250 MiB", humanBytes(total))
+		return dataErrorf("%s in total: a context version holds at most 250 MiB", humanBytes(total))
 	}
 	skills := map[string]bool{}
 	for _, f := range t.files {
@@ -903,7 +903,7 @@ func checkTreeLimits(t *localTree) error {
 		}
 	}
 	if len(skills) > ctxMaxSkills {
-		return exitf(exitDataErr, "%d skills: a context holds at most %d", len(skills), ctxMaxSkills)
+		return dataErrorf("%d skills: a context holds at most %d", len(skills), ctxMaxSkills)
 	}
 	return nil
 }
@@ -1202,7 +1202,7 @@ func pushTree(ctx context.Context, env *runsEnv, d *api.ContextDetail, local *lo
 			for _, h := range ce.Findings {
 				_, _ = fmt.Fprintf(env.stderr, "  %s:%d looks like %s\n", runs.SanitizeLine(h.Path), h.Line, runs.SanitizeLine(h.Pattern))
 			}
-			return exitf(exitDataErr, "some files look like they hold credentials; nothing was published. Keep credentials in nan secrets "+
+			return dataErrorf("some files look like they hold credentials; nothing was published. Keep credentials in nan secrets " +
 				"(the agent can read and copy anything in a context), or publish anyway with --allow-secrets")
 		case "invalid_path", "unsupported_file_type", "skill_invalid", "context_too_large":
 			for _, r := range ce.Files {
@@ -1212,7 +1212,7 @@ func pushTree(ctx context.Context, env *runsEnv, d *api.ContextDetail, local *lo
 				}
 				_, _ = fmt.Fprintln(env.stderr, line)
 			}
-			return exitf(exitDataErr, "%s Nothing was published", runs.SanitizeLine(ce.Message))
+			return dataErrorf("%s Nothing was published", runs.SanitizeLine(ce.Message))
 		}
 		return ctxExit(err, env, scopeContextsWrite)
 	}
@@ -1560,7 +1560,7 @@ func doContextPull(ctx context.Context, env *runsEnv, ref, dir string) error {
 // Nothing is written then.
 func checkServerTree(env *runsEnv, files []api.ContextFile) error {
 	if len(files) > ctxMaxFiles {
-		return exitf(exitDataErr, "nan.builders sent %d files, more than a context holds; nothing was written", len(files))
+		return dataErrorf("nan.builders sent %d files, more than a context holds; nothing was written", len(files))
 	}
 	paths := make([]string, len(files))
 	var bad []string
@@ -1574,7 +1574,7 @@ func checkServerTree(env *runsEnv, files []api.ContextFile) error {
 		total += f.Size
 	}
 	if total > ctxMaxTotalBytes {
-		return exitf(exitDataErr, "nan.builders sent %s of files, more than a context version holds (250 MiB); nothing was written", humanBytes(total))
+		return dataErrorf("nan.builders sent %s of files, more than a context version holds (250 MiB); nothing was written", humanBytes(total))
 	}
 	for _, pe := range contexts.ValidateTree(paths) {
 		bad = append(bad, fmt.Sprintf("%s: %s", runs.SanitizeLine(pe.Path), pe.Reason))
@@ -1586,7 +1586,7 @@ func checkServerTree(env *runsEnv, files []api.ContextFile) error {
 	for _, b := range bad {
 		_, _ = fmt.Fprintf(env.stderr, "refused %s\n", b)
 	}
-	return exitf(exitDataErr, "nan.builders sent %d %s this CLI will not write; nothing was written", len(bad), pluralWord(len(bad), "path", "paths"))
+	return dataErrorf("nan.builders sent %d %s this CLI will not write; nothing was written", len(bad), pluralWord(len(bad), "path", "paths"))
 }
 
 // pullOne downloads one file into a temporary name next to it, checks it,

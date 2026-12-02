@@ -73,7 +73,7 @@ func NewRootCmd() *cobra.Command {
 	// it - which is the half SilenceUsage above would otherwise take away.
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		c.Println(c.UsageString())
-		return err
+		return &flagError{err: err}
 	})
 
 	root.PersistentFlags().BoolVar(&asJSON, "json", false,

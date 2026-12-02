@@ -17,6 +17,7 @@ import (
 	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/helmcode/nan-cli/internal/browser"
 	"github.com/helmcode/nan-cli/internal/session"
+	"github.com/helmcode/nan-cli/internal/telemetry"
 	"github.com/helmcode/nan-cli/internal/tools"
 )
 
@@ -307,6 +308,10 @@ func runLogout(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// reportSignIn tells telemetry a session was just saved. A variable so the
+// tests can see it called without sending anything anywhere.
+var reportSignIn = telemetry.SignedIn
+
 func saveToken(token string) error {
 	current, err := session.Load()
 	if err != nil {
@@ -316,6 +321,7 @@ func saveToken(token string) error {
 	if err := session.Save(current); err != nil {
 		return fmt.Errorf("could not save session: %w", err)
 	}
+	reportSignIn(context.Background(), time.Now())
 	fmt.Println("Logged in successfully.")
 	return nil
 }
