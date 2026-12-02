@@ -105,3 +105,16 @@ func TestTheSessionLivesUnderDotConfigNan(t *testing.T) {
 		t.Errorf("Path() = %s, want %s", Path(), want)
 	}
 }
+
+// The telemetry files sit next to session.json, so Dir has to be the
+// directory Path puts the session in, not a second guess at it.
+func TestDirIsWhereTheSessionLives(t *testing.T) {
+	tempHome(t)
+	d, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Dir(Path()); got != d {
+		t.Errorf("Dir() = %q, session.json is in %q", d, got)
+	}
+}
