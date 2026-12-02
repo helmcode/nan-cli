@@ -261,6 +261,23 @@ for optout in NAN_TELEMETRY=0 DO_NOT_TRACK=1; do
   [ ! -e "$h/.config" ] || fail "$optout: a file was written"
 done
 
+# The endpoint is https, or http on this machine only (as the CLI's own
+# NAN_API_URL override); any other base sends nothing, and the URL reaches
+# curl as the value of --url.
+for base in http://example.com http://127.0.0.1.evil.test ftp://example.com file:///etc/passwd -oops; do
+  h="$tmp/report-base-$(printf %s "$base" | tr -c 'A-Za-z0-9' _)"
+  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL=$base report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
+  [ ! -e "$h/calls" ] || fail "base $base: a request was sent"
+done
+for base in http://127.0.0.1:8080 http://localhost:9 https://staging.example.com/ http://[::1]:7; do
+  h="$tmp/report-base-ok-$(printf %s "$base" | tr -c 'A-Za-z0-9' _)"
+  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL='$base' report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
+  expect_eq "$(cat "$h/url" 2>/dev/null)" "${base%/}/api/cli/install" "base $base: sent to it"
+done
+h="$tmp/report-url-flag"
+run "$h" /bin/zsh Linux 'curl() { printf "%s\n" "$@" > "$HOME/args"; }; report_install v0.2.1 linux amd64' >/dev/null
+expect_eq "$(grep -A1 -x -- --url "$h/args" | tail -1)" "https://cloud-api.nan.builders/api/cli/install" "the URL is the value of --url"
+
 # A failing endpoint changes nothing: status 0, nothing printed.
 h="$tmp/report-fail"
 out="$(run "$h" /bin/zsh Linux 'curl() { echo "curl: (22) The requested URL returned error: 500" >&2; return 22; }; report_install v0.2.1 linux amd64; echo "rc=$?"')" || true
