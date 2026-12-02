@@ -34,11 +34,21 @@ reinstall or an update is not counted again, and the CLI's own telemetry (see
 [Telemetry](#telemetry)) uses the same one. An id that cannot be kept there is
 not sent, and the installer writes none into a home directory it does not
 own: under `sudo` with your `$HOME`, it sends only an id already kept there,
-so a first install that way is not counted. It waits two seconds at most and
-never fails the install. `NAN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off:
+so a first install that way is not counted. Under `curl | sudo bash` on Linux,
+`$HOME` is usually `/root`, which root owns: the installer then creates the id
+there, in root's home, and the CLI you run later as yourself keeps its own id
+in yours, so that install may not be linked to your sign-in. It waits two
+seconds at most and never fails the install. `NAN_TELEMETRY=0` or
+`DO_NOT_TRACK=1` turns it off:
 
 ```bash
 curl -fsSL https://nan.builders/install | NAN_TELEMETRY=0 bash
+```
+
+`sudo` drops variables from your environment, so put it after `sudo`:
+
+```bash
+curl -fsSL https://nan.builders/install | sudo NAN_TELEMETRY=0 INSTALL_DIR=/usr/local/bin bash
 ```
 
 On Windows, from PowerShell:
@@ -464,10 +474,14 @@ version, the OS and its version, and the architecture. Arguments, paths, URLs,
 keys, emails, prompts, answers, files and error messages are never sent.
 Events wait in `~/.config/nan/telemetry-queue.json` (at most 100) and go out
 in the background when the next command starts, so no command waits for
-them; signing in sends `cli_start` straight away. Signed out, nothing is
-recorded, and neither is your shell asking nan for completions on TAB. Events are only ever sent with the session they were recorded
-under: `nan auth logout`, or signing in as someone else, drops what was
-waiting. `NAN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off.
+them. Delivery is best effort: a short command can exit before its send
+completes, and what it queued is sent by a later command; two nan processes
+running at the same moment can also lose each other's queued events. Signing
+in sends `cli_start` when the sign-in completes, waiting two seconds at most.
+Signed out, nothing is recorded, and neither is your shell asking nan for
+completions on TAB. Events are only ever sent with the session they were
+recorded under: `nan auth logout`, or signing in as someone else, drops what
+was waiting. `NAN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off.
 
 ## Build from source
 
