@@ -219,6 +219,42 @@ func TestInstallIDReplacesAnInvalidOne(t *testing.T) {
 	}
 }
 
+// Something other than a regular file at either path is ignored without
+// being opened (a FIFO would block) or read past its bound.
+func TestInstallIDIgnoresWhatIsNotARegularFile(t *testing.T) {
+	setup(t, false, http.StatusAccepted)
+	path := mustFile(t, installIDFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(os.DevNull, path); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if got := readInstallID(path); got != "" {
+		t.Errorf("read an id through a symlink: %q", got)
+	}
+	got, err := InstallID()
+	if err != nil || !uuidRe.MatchString(got) {
+		t.Fatalf("InstallID() = %q, %v; want a new id replacing the link", got, err)
+	}
+}
+
+func TestReadIsBounded(t *testing.T) {
+	setup(t, false, http.StatusAccepted)
+	path := mustFile(t, installIDFile)
+	if err := writeAtomic(path, []byte(newUUID()+strings.Repeat(" ", 1<<16))); err != nil {
+		t.Fatal(err)
+	}
+	// The id fits in the first 64 bytes; the rest is never read.
+	if readInstallID(path) == "" {
+		t.Error("a valid id followed by padding was refused")
+	}
+	data, err := readRegular(path, 10)
+	if err != nil || len(data) != 10 {
+		t.Errorf("readRegular(limit 10) = %d bytes, %v", len(data), err)
+	}
+}
+
 func mustFile(t *testing.T, name string) string {
 	t.Helper()
 	path, err := file(name)
@@ -296,6 +332,20 @@ func TestFlushDropsOnlyWhatThePlatformWillNeverTake(t *testing.T) {
 		if got := len(queued(t)) == 1; got != keep {
 			t.Errorf("status %d: kept = %v, want %v", status, got, keep)
 		}
+	}
+}
+
+func TestFlushOptedOutSendsNothing(t *testing.T) {
+	p := setup(t, true, http.StatusAccepted)
+	if err := enqueue(owner, []Event{{ID: newUUID(), Name: "cli_start", Props: map[string]any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NAN_TELEMETRY", "0")
+	if err := Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(p.sent()); n != 0 {
+		t.Errorf("Flush sent %d batches while opted out", n)
 	}
 }
 
@@ -543,7 +593,7 @@ func TestSessionChangeDuringACommandDropsItsEvents(t *testing.T) {
 // A logout while opted out still drops the queue: the next session may be
 // someone else's.
 func TestLogoutWhileOptedOutDropsTheQueue(t *testing.T) {
-	p := setup(t, true, http.StatusInternalServerError)
+	setup(t, true, http.StatusInternalServerError)
 	r := Start(context.Background(), time.Now())
 	r.CommandRun("me", 0, time.Second)
 	r.Finish()
@@ -560,7 +610,6 @@ func TestLogoutWhileOptedOutDropsTheQueue(t *testing.T) {
 	if path := mustFile(t, queueFile); fileExists(path) {
 		t.Error("the queue file is still there")
 	}
-	_ = p
 }
 
 // A sign-in while a batch is in flight: the batch goes with the session it
