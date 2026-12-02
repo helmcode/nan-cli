@@ -34,11 +34,13 @@ const (
 // errNotRegular is a path that holds something other than a regular file.
 var errNotRegular = errors.New("not a regular file")
 
-// readRegular reads at most limit bytes of the regular file at path. A
-// symlink, FIFO or device is refused without being opened, since opening a
-// FIFO blocks.
+// readRegular reads at most limit bytes of the regular file at path, which
+// may be a symlink to one (a dotfiles manager does that, and install.sh reads
+// it the same way). What the path resolves to is checked before it is opened,
+// since opening a FIFO blocks, and again on the opened file; a FIFO, a device
+// or a directory is refused.
 func readRegular(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +52,9 @@ func readRegular(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	if opened, err := f.Stat(); err != nil || !opened.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
 	return io.ReadAll(io.LimitReader(f, limit))
 }
 
