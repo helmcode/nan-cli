@@ -32,6 +32,9 @@ const (
 type ExitError struct {
 	Code int
 	Err  error
+	// Kind, when set, is the telemetry error kind (one of
+	// telemetry.ErrorKinds) for codes that more than one kind shares.
+	Kind string
 }
 
 func (e *ExitError) Error() string {
@@ -46,6 +49,23 @@ func (e *ExitError) Unwrap() error { return e.Err }
 func exitf(code int, format string, args ...any) *ExitError {
 	return &ExitError{Code: code, Err: fmt.Errorf(format, args...)}
 }
+
+// dataErrorf is a refusal of content (exitDataErr). Its exit code is also
+// exitAuth's, so it names its own telemetry kind instead of being read as
+// an auth error.
+func dataErrorf(format string, args ...any) *ExitError {
+	e := exitf(exitDataErr, format, args...)
+	e.Kind = "other"
+	return e
+}
+
+// flagError is cobra refusing a flag. It prints and exits exactly as the
+// error it wraps, and tells telemetry it was a usage mistake even on
+// commands that exit 1.
+type flagError struct{ err error }
+
+func (e *flagError) Error() string { return e.err.Error() }
+func (e *flagError) Unwrap() error { return e.err }
 
 func usageErrorf(format string, args ...any) *ExitError {
 	return exitf(exitUsage, format, args...)

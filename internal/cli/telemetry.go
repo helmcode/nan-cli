@@ -44,6 +44,15 @@ func ErrorKind(err error, code int) string {
 	case errors.Is(err, context.Canceled), code == exitInterrupted, code == exitCancelled:
 		return "cancelled"
 	}
+	// What the error is wins over the exit code, which kinds share.
+	var exit *ExitError
+	if errors.As(err, &exit) && exit.Kind != "" {
+		return exit.Kind
+	}
+	var flagErr *flagError
+	if errors.As(err, &flagErr) {
+		return "usage"
+	}
 	switch code {
 	case exitUsage:
 		return "usage"
