@@ -88,6 +88,9 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 		{&ExitError{Code: exitCancelled}, exitCancelled, "cancelled"},
 		{usageErrorf("bad flag https://canary.example"), exitUsage, "usage"},
 		{exitf(exitAuth, "refused"), exitAuth, "auth"},
+		// Not being signed in is its own kind, however the error was built.
+		{notSignedIn(), exitAuth, "not_logged_in"},
+		{apiExit(&api.APIError{Status: 401}, credential{}), exitAuth, "not_logged_in"},
 		// exitDataErr shares exitAuth's code but is not an auth error.
 		{dataErrorf("too many files"), exitDataErr, "other"},
 		// A flag error on a command that exits 1 is still a usage mistake.
@@ -136,5 +139,17 @@ func TestFlagErrorsAreUsageOnEveryCommand(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unknown flag") {
 		t.Errorf("message changed: %v", err)
+	}
+}
+
+// Naming the kind changes neither what is printed nor the exit code.
+func TestNotLoggedInKeepsItsTextAndCode(t *testing.T) {
+	e := apiExit(&api.APIError{Status: 401}, credential{})
+	if e.Code != exitAuth || e.Error() != session.ErrNotLoggedIn.Error() {
+		t.Errorf("401 = %d %q, want %d %q", e.Code, e.Error(), exitAuth, session.ErrNotLoggedIn.Error())
+	}
+	n := notSignedIn()
+	if n.Code != exitAuth || !strings.HasPrefix(n.Error(), "not signed in: run nan auth login") {
+		t.Errorf("notSignedIn = %d %q", n.Code, n.Error())
 	}
 }
