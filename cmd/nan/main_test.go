@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/helmcode/nan-cli/internal/cli"
 	"github.com/helmcode/nan-cli/internal/session"
 	"github.com/helmcode/nan-cli/internal/telemetry"
 )
@@ -163,6 +164,31 @@ func TestSignInIsReportedBeforeRunReturns(t *testing.T) {
 	all := sent()
 	if !strings.Contains(all, `"name":"cli_start"`) {
 		t.Fatalf("cli_start had not arrived when run returned: %q", all)
+	}
+}
+
+// An error with nothing to print was never shown to the member, so it is
+// not an error_shown; one that was printed is.
+func TestSilentErrorsAreNotReported(t *testing.T) {
+	sent := signedInWithAFakePlatform(t)
+	rec := telemetry.Start(context.Background(), time.Now())
+	reportError(rec, &cli.ExitError{Code: 75}, 75)
+	rec.Finish()
+	if err := telemetry.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if all := sent(); strings.Contains(all, `"error_shown"`) {
+		t.Errorf("a silent error was reported: %s", all)
+	}
+
+	rec = telemetry.Start(context.Background(), time.Now())
+	reportError(rec, &cli.ExitError{Code: 64, Err: io.EOF}, 64)
+	rec.Finish()
+	if err := telemetry.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if all := sent(); !strings.Contains(all, `"error_shown"`) {
+		t.Errorf("a shown error was not reported: %s", all)
 	}
 }
 
