@@ -275,8 +275,11 @@ jobs:
     # The unauthenticated GitHub API allows 60 requests an hour per IP, and
     # hosted runners share addresses: without a token this job fails on the
     # version lookup at random, which is a flake and not a finding.
+    # NAN_TELEMETRY=0: these installs are CI, not people, and must not be
+    # counted as installs by nan.builders.
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NAN_TELEMETRY: "0"
 
     steps:
       - uses: actions/checkout@v7
@@ -324,7 +327,7 @@ jobs:
           home="$RUNNER_TEMP/member"
           mkdir -p "$home"
           env -i HOME="$home" SHELL=/bin/bash PATH=/usr/bin:/bin GITHUB_TOKEN="$GITHUB_TOKEN" \
-            /bin/bash scripts/install.sh
+            NAN_TELEMETRY=0 /bin/bash scripts/install.sh
           test -x "$home/.local/bin/nan"
           if [ "$RUNNER_OS" = "macOS" ]; then mode=-l; else mode=-i; fi
           found="$(env -i HOME="$home" PATH=/usr/bin:/bin /bin/bash "$mode" -c 'command -v nan' 2>/dev/null || true)"
