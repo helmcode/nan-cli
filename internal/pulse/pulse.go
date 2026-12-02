@@ -26,6 +26,7 @@ import (
 	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/helmcode/nan-cli/internal/flow"
 	"github.com/helmcode/nan-cli/internal/session"
+	"github.com/helmcode/nan-cli/internal/telemetry"
 	"github.com/helmcode/nan-cli/internal/tools"
 	"github.com/helmcode/nan-cli/internal/ui"
 	"github.com/helmcode/nan-cli/internal/update"
@@ -400,9 +401,15 @@ func (m *model) remember() {
 	}
 }
 
+// reportSignIn tells telemetry a session was just saved. A variable so the
+// tests can see it called without sending anything anywhere.
+var reportSignIn = telemetry.SignedIn
+
 func (m model) afterSignIn() (tea.Model, tea.Cmd) {
 	m.session.Token = m.signIn.Token
-	_ = session.Save(m.session)
+	if session.Save(m.session) == nil {
+		reportSignIn(m.ctx, time.Now())
+	}
 	// A client still holding the token it started with sends no session,
 	// and the platform answers `unauthorized`: exactly what a failed
 	// sign-in looks like.

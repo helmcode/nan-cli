@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -12,8 +13,13 @@ import (
 // need one fixed zone. Swapping time.Local inside a test races with every
 // goroutine that calls time.Now() meanwhile, including net/http servers left
 // over from earlier tests; set once here, nothing reads it concurrently.
+//
+// It also keeps sign-ins from reporting to telemetry: a test that signs in
+// must never send anything to nan.builders. Tests that check the report
+// swap reportSignIn themselves.
 func TestMain(m *testing.M) {
 	time.Local = time.UTC
+	reportSignIn = func(context.Context, time.Time) {}
 	os.Exit(m.Run())
 }
 
