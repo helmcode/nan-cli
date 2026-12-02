@@ -366,10 +366,16 @@ create_install_id() {
 report_install() {
   local version="${1#v}" os="$2" arch="$3" id_file="$HOME/.config/nan/install_id" install_id
   local version_re='^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'
+  local base="${NAN_API_URL:-https://cloud-api.nan.builders}"
+  local local_re='^http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
   [ "${NAN_TELEMETRY:-}" != 0 ] || return 0
   [ "${DO_NOT_TRACK:-}" != 1 ] || return 0
   [[ $version =~ $version_re ]] || return 0
   [ "$os" != darwin ] || os=macos
+  # Like the CLI's own override: https, or http only on this machine. Anything
+  # else sends nothing.
+  [[ $base == https://* || $base =~ $local_re ]] || return 0
+  base="${base%/}"
 
   install_id="$(read_install_id "$id_file")"
   if [ -z "$install_id" ]; then
@@ -381,7 +387,7 @@ report_install() {
 
   curl -fsS -o /dev/null --max-time 2 -X POST -H 'Content-Type: application/json' \
     --data "{\"install_id\":\"$install_id\",\"app_version\":\"$version\",\"os\":\"$os\",\"arch\":\"$arch\"}" \
-    "${NAN_API_URL:-https://cloud-api.nan.builders}/api/cli/install" >/dev/null 2>&1 || true
+    --url "$base/api/cli/install" >/dev/null 2>&1 || true
 }
 
 main() {
