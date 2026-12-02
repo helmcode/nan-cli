@@ -312,11 +312,13 @@ new_uuid() {
 }
 
 # read_install_id <file> prints the id in <file> when it is a valid,
-# lowercase, non-nil UUID, and nothing otherwise. Always status 0.
+# lowercase, non-nil UUID, and nothing otherwise. Always status 0. Only a
+# regular file is read, and at most 64 bytes of it, so a FIFO or a link to
+# /dev/zero left at that path cannot hang the install.
 read_install_id() {
   local id="" uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  if [ -r "$1" ]; then
-    id="$(head -n 1 "$1" 2>/dev/null | tr -d '[:space:]')" || id=""
+  if [ -f "$1" ] && [ -r "$1" ]; then
+    id="$(head -c 64 "$1" 2>/dev/null | head -n 1 | tr -d '[:space:]')" || id=""
   fi
   if [[ $id =~ $uuid_re ]] && [ "$id" != 00000000-0000-0000-0000-000000000000 ]; then
     printf '%s' "$id"

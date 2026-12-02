@@ -177,6 +177,24 @@ run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/
 [[ $(cat "$h/.config/nan/install_id") =~ $uuid_re ]] || fail "bad id: not replaced"
 case "$(cat "$h/body")" in *someone*) fail "bad id: sent" ;; esac
 
+# Something other than a regular file at the id's path (a FIFO nobody writes
+# to, a link to /dev/zero) must not hang the install: it is replaced by a new
+# id. A watchdog kills the run after five seconds so a regression fails here
+# instead of hanging the suite.
+for kind in fifo zero; do
+  h="$tmp/report-$kind"; mkdir -p "$h/.config/nan"
+  if [ "$kind" = fifo ]; then mkfifo "$h/.config/nan/install_id"; else ln -s /dev/zero "$h/.config/nan/install_id"; fi
+  run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null &
+  run_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$run_pid" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$run_pid" 2>/dev/null; then
+    pkill -P "$run_pid" 2>/dev/null || true; kill "$run_pid" 2>/dev/null || true
+    fail "$kind at the id path: the install hung"
+  fi
+  wait "$run_pid" 2>/dev/null || true
+  [ -f "$h/.config/nan/install_id" ] && [[ $(head -c 64 "$h/.config/nan/install_id") =~ $uuid_re ]] || fail "$kind at the id path: not replaced by a new id"
+done
+
 # The id is written only into a HOME the running user owns. Root with its
 # own HOME (a container, `sudo -H`) creates and sends one like anyone.
 as_root='id() { if [ "${1:-}" = -u ]; then echo 0; else command id "$@"; fi; }'

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,7 +24,34 @@ const (
 	// newest events, not an ever-growing file.
 	maxQueued = 100
 	nilUUID   = "00000000-0000-0000-0000-000000000000"
+	// The most a read takes from either file, so a FIFO or an endless file
+	// left at the path cannot hang or exhaust the CLI: an id is 37 bytes, and
+	// 100 events fit well inside a mebibyte.
+	maxInstallIDBytes = 64
+	maxQueueBytes     = 1 << 20
 )
+
+// errNotRegular is a path that holds something other than a regular file.
+var errNotRegular = errors.New("not a regular file")
+
+// readRegular reads at most limit bytes of the regular file at path. A
+// symlink, FIFO or device is refused without being opened, since opening a
+// FIFO blocks.
+func readRegular(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: a file at a path this program chose
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -60,7 +88,7 @@ func InstallID() (string, error) {
 // readInstallID is the id in path, or "" when there is none or it is not a
 // valid, non-nil, lowercase UUID.
 func readInstallID(path string) string {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: a file at a path this program chose
+	data, err := readRegular(path, maxInstallIDBytes)
 	if err != nil {
 		return ""
 	}
@@ -122,9 +150,12 @@ func readQueue() (queue, error) {
 	if err != nil {
 		return queue{}, err
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // G304: a file at a path this program chose
+	data, err := readRegular(path, maxQueueBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return queue{}, nil
+	}
+	if errors.Is(err, errNotRegular) {
+		return queue{}, nil // something else at the path: nothing queued
 	}
 	if err != nil {
 		return queue{}, err
