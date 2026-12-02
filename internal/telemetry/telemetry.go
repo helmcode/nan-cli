@@ -4,8 +4,11 @@
 // error kinds from an enum, and the rest is numbers.
 //
 // Events are written to a queue file next to the session and sent from a
-// goroutine at the start of the next command, so no command ever waits on
-// the network for telemetry. It needs a session (the platform files events
+// goroutine at the start of the next command, so no command waits on the
+// network for telemetry. The one exception is a sign-in, whose send the
+// process waits for (Wait), a couple of seconds at most. Delivery is best
+// effort: a short command can exit before its send completes, and what it
+// queued goes out with a later command. It needs a session (the platform files events
 // under the member), and NAN_TELEMETRY=0 or DO_NOT_TRACK=1 turns it off.
 package telemetry
 
@@ -17,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/helmcode/nan-cli/internal/api"
@@ -31,6 +35,31 @@ const flushTimeout = 5 * time.Second
 // background runs the send beside the command. A variable so the tests can
 // run it in line instead of racing it.
 var background = func(f func()) { go f() }
+
+// sends tracks every background send, and signIns the ones that follow a
+// sign-in, which Wait holds the process for. Ordinary command flushes stay
+// fire-and-forget.
+var sends, signIns sync.WaitGroup
+
+// Wait holds the process, for at most max, until the sends that follow a
+// sign-in are done, so a short `nan auth login` does not exit before its
+// cli_start reaches the platform. It returns at once when none is pending.
+func Wait(max time.Duration) { waitFor(&signIns, max) }
+
+// Drain waits, at most flushTimeout, for every background send, the
+// ordinary ones included. For tests, so that no send outlives them.
+func Drain() { waitFor(&sends, flushTimeout+time.Second) }
+
+func waitFor(wg *sync.WaitGroup, max time.Duration) {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	t := time.NewTimer(max)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	}
+}
 
 // Disabled reports whether the member opted out.
 func Disabled() bool {
@@ -120,14 +149,14 @@ func Start(ctx context.Context, now time.Time) *Recorder {
 	}
 	r := &Recorder{enabled: true, owner: ownerOf(s.Token), sessionID: newUUID()}
 	_ = enqueue(r.owner, []Event{r.event("cli_start", now, map[string]any{})})
-	sendInBackground(ctx)
+	sendInBackground(ctx, false)
 	return r
 }
 
 // SignedIn is called right after a sign-in saved a new session. It records
 // cli_start under that session and sends it in the background, so a first
-// sign-in links this install to the member at once instead of on the next
-// command. Nothing from before the sign-in is recorded.
+// sign-in links this install to the member when the sign-in completes
+// (the process waits for it, see Wait) instead of on the next command. Nothing from before the sign-in is recorded.
 func SignedIn(ctx context.Context, now time.Time) {
 	if off() {
 		return
@@ -138,11 +167,19 @@ func SignedIn(ctx context.Context, now time.Time) {
 	}
 	r := &Recorder{owner: ownerOf(s.Token), sessionID: newUUID()}
 	_ = enqueue(r.owner, []Event{r.event("cli_start", now, map[string]any{})})
-	sendInBackground(ctx)
+	sendInBackground(ctx, true)
 }
 
-func sendInBackground(ctx context.Context) {
+func sendInBackground(ctx context.Context, signIn bool) {
+	sends.Add(1)
+	if signIn {
+		signIns.Add(1)
+	}
 	background(func() {
+		defer sends.Done()
+		if signIn {
+			defer signIns.Done()
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 		defer cancel()
 		_ = Flush(ctx)
