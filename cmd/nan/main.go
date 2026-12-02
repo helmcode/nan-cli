@@ -59,9 +59,7 @@ func run(args []string) int {
 	code := 0
 	if err != nil {
 		code = cli.ExitCode(cmd, err)
-		if !cli.Silent(err) {
-			rec.ErrorShown(cli.ErrorKind(err, code))
-		}
+		reportError(rec, err, code)
 	}
 	if findErr != nil {
 		cmd = nil // an unknown command is reported as "unknown", not as nan
@@ -75,6 +73,15 @@ func run(args []string) int {
 	// Returns at once when nothing is pending.
 	telemetry.Wait(signInWait)
 	return code
+}
+
+// reportError records the error a command ended with, unless it was silent:
+// an error with nothing to print (--detach, a Ctrl-C that left a run going)
+// was never shown to the member.
+func reportError(rec *telemetry.Recorder, err error, code int) {
+	if !cli.Silent(err) {
+		rec.ErrorShown(cli.ErrorKind(err, code))
+	}
 }
 
 // completing reports whether args are a shell asking cobra's hidden
