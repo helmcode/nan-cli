@@ -221,17 +221,34 @@ func TestInstallIDReplacesAnInvalidOne(t *testing.T) {
 
 // Something other than a regular file at either path is ignored without
 // being opened (a FIFO would block) or read past its bound.
-func TestInstallIDIgnoresWhatIsNotARegularFile(t *testing.T) {
+// A symlink to a regular file is read, as install.sh reads it; one to a
+// device is refused and replaced, and nothing loops.
+func TestInstallIDFollowsSymlinksToRegularFilesOnly(t *testing.T) {
 	setup(t, false, http.StatusAccepted)
 	path := mustFile(t, installIDFile)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(os.DevNull, path); err != nil {
+	target := filepath.Join(t.TempDir(), "id")
+	const id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	if err := os.WriteFile(target, []byte(id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("no symlinks here: %v", err)
 	}
+	if got, err := InstallID(); err != nil || got != id {
+		t.Fatalf("InstallID() through a symlink = %q, %v; want %q", got, err, id)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(os.DevNull, path); err != nil {
+		t.Fatal(err)
+	}
 	if got := readInstallID(path); got != "" {
-		t.Errorf("read an id through a symlink: %q", got)
+		t.Errorf("read an id through a link to a device: %q", got)
 	}
 	got, err := InstallID()
 	if err != nil || !uuidRe.MatchString(got) {
