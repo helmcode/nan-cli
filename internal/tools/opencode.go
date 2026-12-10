@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"os"
+	"slices"
 
 	catalog "github.com/helmcode/nan-cli/internal/models"
 )
@@ -93,6 +94,20 @@ func writeOpencodeConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 							}
 						}
 					}
+					// An entry written before the list described the model
+					// shows its id and fewer inputs: it catches up, as Pi
+					// does. A name the member chose stays, and no input is
+					// taken away.
+					if name, _ := found["name"].(string); (name == "" || name == id) && byID[id].Name != id {
+						found["name"] = byID[id].Name
+						changed = true
+					}
+					if mod, ok := found["modalities"].(map[string]any); ok {
+						if in, grew := inputsWith(mod["input"], byID[id].Inputs); grew {
+							mod["input"] = in
+							changed = true
+						}
+					}
 					// A figure an earlier version of this CLI wrote is brought
 					// up to the one the platform reports, each on its own; a
 					// figure the platform does not report, and any value the
@@ -167,4 +182,17 @@ func removeOpencodeConfig(cfgPath string) error {
 		return err
 	}
 	return writeConfigFile(cfgPath, out)
+}
+
+// inputsWith is the entry's input list plus any input the list reports that
+// it lacks, and whether anything was added. Nothing is taken away.
+func inputsWith(prev any, listed []string) ([]any, bool) {
+	list, _ := prev.([]any)
+	out := slices.Clone(list)
+	for _, in := range listed {
+		if !slices.Contains(out, any(in)) {
+			out = append(out, in)
+		}
+	}
+	return out, len(out) > len(list)
 }

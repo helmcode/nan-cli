@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -442,5 +443,49 @@ func TestAnEmptyCatalogueWritesNothingAnywhere(t *testing.T) {
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("%s: %s was written from an empty catalogue", name, path)
 		}
+	}
+}
+
+// An entry written before the list described the model shows its id and takes
+// text only. Once the list gives a name and image input, OpenCode gets them,
+// as Pi does; a name the member chose stays.
+func TestOpenCodeCatchesUpWithTheDescription(t *testing.T) {
+	const existing = `{
+	  "provider": {
+	    "nan": {
+	      "npm": "@ai-sdk/openai-compatible",
+	      "options": { "baseURL": "https://api.nan.builders/v1", "apiKey": "sk-old" },
+	      "models": {
+	        "m-1": { "name": "m-1", "modalities": { "input": ["text"], "output": ["text"] } },
+	        "m-2": { "name": "My model", "modalities": { "input": ["text"], "output": ["text"] } }
+	      }
+	    }
+	  }
+	}`
+	path := tempConfig(t, "opencode.json")
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := catalogueOf(
+		api.AgentModel{Name: "m-1", DisplayName: "Model One", SupportsVision: boolp(true)},
+		api.AgentModel{Name: "m-2", DisplayName: "Model Two", SupportsVision: boolp(false)},
+	)
+	if err := writeOpencodeConfig(path, testKey, cat); err != nil {
+		t.Fatal(err)
+	}
+	models := modelsOf(t, readJSON(t, path), "provider", "nan", "models")
+	one := models["m-1"].(map[string]any)
+	if one["name"] != "Model One" {
+		t.Errorf("m-1 name %v, want the listed name", one["name"])
+	}
+	if in := modelsOf(t, one, "modalities")["input"]; !reflect.DeepEqual(in, []any{"text", "image"}) {
+		t.Errorf("m-1 input %v, want text and image", in)
+	}
+	two := models["m-2"].(map[string]any)
+	if two["name"] != "My model" {
+		t.Errorf("m-2 name %v: the member's name was changed", two["name"])
+	}
+	if in := modelsOf(t, two, "modalities")["input"]; !reflect.DeepEqual(in, []any{"text"}) {
+		t.Errorf("m-2 input %v, want text only", in)
 	}
 }
