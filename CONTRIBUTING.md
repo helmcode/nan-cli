@@ -53,8 +53,8 @@ internal/
                           keys, models) and the /v1/runs client with its SSE stream
   session/                Session persistence (~/.config/nan/session.json)
   tools/                  The coding tools: detection, writers and removers
-  models/                 The member's model list (from the platform) and the
-                          metadata this CLI knows about each model
+  models/                 The member's model list as the platform describes it,
+                          and the values earlier versions of this CLI wrote
   flow/                   The sign-in and the setup, as Bubble Tea models
   pulse/                  The dashboard (Bubble Tea v2)
   cli/                    The cobra commands, run through fang
@@ -72,7 +72,7 @@ is.
 
 1. **Add an entry to `Registry()`** in `internal/tools/tools.go` with the tool's binary, config path, `Open` and `NextStep`, and its `configured` check (most live in `detect.go`).
 
-2. **Implement the writer** in a file of its own: write the NaN provider block into the tool's config format, through `writeConfigFile` so the file ends up 0600. Always check if NaN is already present before writing, and take the model list as a parameter (`cat []catalog.Model`, built by `catalog.Load`: the ids the key's own `/v1/models` answers, described by the platform's `/api/agents/models`) and write exactly those models, never ids of your own: the key's list is what the member can call, so a model missing from it is removed from the config, not kept. Leave a window or output limit out when it is unknown (`Context == 0`), and never lower one the config already has because a catalogue carried no figure.
+2. **Implement the writer** in a file of its own: write the NaN provider block into the tool's config format, through `writeConfigFile` so the file ends up 0600. Always check if NaN is already present before writing, and take the model list as a parameter (`cat []catalog.Model`, built by `catalog.Load`: the ids the key's own `/v1/models` answers, with the description it gives next to each one) and write exactly those models, never ids of your own: the key's list is what the member can call, so a model missing from it is removed from the config, not kept. Write each field the model's description gives and leave out any it does not (`Context == 0`, `Output == 0`, a nil `Reasoning`): never invent a value. When the config already has an entry for the model, build on it: keep every value in it, the member's own settings included, and fill in only what it lacks. A value the list says nothing about is never lowered or replaced (an image input stays, a name the member chose stays). The one exception is a value an earlier version of this CLI wrote (`catalog.WrittenContext`, `catalog.WrittenOutput`): it is replaced by the figure the list reports, and stays when the list reports none.
 
 3. **Implement the remover**: take out NaN's entries cleanly without touching the rest of the file.
 
@@ -80,9 +80,9 @@ is.
 
 ## Adding a new NaN model
 
-Nothing to do for the list: Setup configures whatever the key's own `/v1/models` returns, described by `/api/agents/models` (which lists every served model and never decides access; it is used as is only when the key's list cannot be read), so a new model reaches every tool on the next `nan setup`.
+Nothing to do in this repo. Setup configures every id the key's own `/v1/models` returns, with the description it gives next to each one, so a new model reaches every tool on the next `nan setup`. What that list reports wins; the platform's `/api/agents/models` only fills in a field it leaves out, and is used as is only when the key's list cannot be read. An id stays out of the coding tools when its `mode` is anything other than `chat` (`embedding`, `rerank`, `audio_speech`, `audio_transcription`, `image_generation`, `video_generation`, or a mode this version does not know): an entry with no `mode` is configured as a chat model.
 
-The platform also reports `context_window`, `max_output_tokens`, `supports_vision` and `supports_reasoning`. Those win. `All` in `internal/models/models.go` is only metadata for older platforms that report none of them: add a model there to give it a name, a window and its input kinds when the platform does not. The windows are the ones the setup guides publish on nan.builders (/docs/opencode, /docs/pi), measured against the proxy, so copy them as they are rather than rounding: a window written short makes the tool compact a session that had room left, and one written long makes it fill the conversation until the model starts refusing requests.
+There is no table of models to keep up to date: `internal/models/models.go` holds no figure, and a test fails if one is added. Every name, window, output budget, input kind and reasoning flag comes from the list. A field the list does not report (`display_name`, `context_window`, `max_output_tokens`, `supports_vision`, `supports_audio_input`, `supports_reasoning`, `supports_function_calling`, and the rest) is unknown, and every writer leaves it out rather than guess: a window written short makes the tool compact a session that had room left, and one written long makes it fill the conversation until the model starts refusing requests. `internal/models/legacy.go` keeps only the values earlier versions of this CLI wrote (every context window and output budget they wrote for each model, `LegacyFigures`), so a config holding one can be recognised and brought up to the reported figure. Never add a model to it: it describes what was written, not what to write.
 
 The Codex config (`writeCodexConfig`) starts on `catalog.Pick(cat, catalog.Coding)`: the coding model when the member can call it, otherwise a model they can.
 
