@@ -70,17 +70,9 @@ func Describe(a api.AgentModel) Model {
 	if a.SupportsAudioInput != nil && *a.SupportsAudioInput {
 		m.Inputs = append(m.Inputs, InputAudio)
 	}
-	m.Reasoning = copyBool(a.SupportsReasoning)
-	m.ToolCall = copyBool(a.SupportsFunctionCalling)
+	m.Reasoning = a.SupportsReasoning
+	m.ToolCall = a.SupportsFunctionCalling
 	return m
-}
-
-func copyBool(b *bool) *bool {
-	if b == nil {
-		return nil
-	}
-	v := *b
-	return &v
 }
 
 // A display name ends up in pickers and in the dashboard, so one that is
@@ -149,13 +141,11 @@ func Load(ctx context.Context, c *api.Client, key string) ([]Model, error) {
 		}
 		return nil, ErrNoModels
 	}
-	if platformErr == nil {
-		if m := FromAPI(platform); len(m) > 0 {
-			return m, nil
-		}
-	}
 	if platformErr != nil {
 		return nil, fmt.Errorf("the platform said: %w; the cluster said: %w", platformErr, keyErr)
+	}
+	if m := FromAPI(platform); len(m) > 0 {
+		return m, nil
 	}
 	return nil, keyErr
 }

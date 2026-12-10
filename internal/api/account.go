@@ -162,6 +162,8 @@ type AgentModel struct {
 	SupportsAudioInput *bool `json:"supports_audio_input,omitempty"`
 	// Calls tools.
 	SupportsFunctionCalling *bool `json:"supports_function_calling,omitempty"`
+	// The fields from here to the end are decoded to mirror the API's
+	// description of a model; no writer uses them yet.
 	// Several tool calls in one turn.
 	SupportsParallelFunctionCalling *bool `json:"supports_parallel_function_calling,omitempty"`
 	// Honours a forced tool.

@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"slices"
+
 	"github.com/helmcode/nan-cli/internal/api"
 	catalog "github.com/helmcode/nan-cli/internal/models"
 )
@@ -34,14 +36,16 @@ func testList() []api.AgentModel {
 // testCatalogue is what Setup builds from testList.
 func testCatalogue() []catalog.Model { return catalog.FromAPI(testList()) }
 
+// testCat is testCatalogue built once, for lookups that do not change it.
+var testCat = testCatalogue()
+
 // testGet is one model of testCatalogue.
 func testGet(id string) (catalog.Model, bool) {
-	for _, m := range testCatalogue() {
-		if m.ID == id {
-			return m, true
-		}
+	i := slices.IndexFunc(testCat, func(m catalog.Model) bool { return m.ID == id })
+	if i < 0 {
+		return catalog.Model{}, false
 	}
-	return catalog.Model{}, false
+	return testCat[i], true
 }
 
 // catalogueOf is a list naming exactly these models.

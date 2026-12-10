@@ -100,16 +100,10 @@ func writeOpencodeConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 					if limit, ok := found["limit"].(map[string]any); ok {
 						// A limit holding one figure is completed with the
 						// other once it is reported: OpenCode needs both.
-						if fillFigure(limit, "context", byID[id].Context) {
+						if syncFigure(limit, "context", byID[id].Context, catalog.LegacyFigures[id].Contexts) {
 							changed = true
 						}
-						if fillFigure(limit, "output", byID[id].Output) {
-							changed = true
-						}
-						if updateWrittenFigure(limit, "context", byID[id].Context, func(v int) bool { return catalog.WrittenContext(id, v) }) {
-							changed = true
-						}
-						if updateWrittenFigure(limit, "output", byID[id].Output, func(v int) bool { return catalog.WrittenOutput(id, v) }) {
+						if syncFigure(limit, "output", byID[id].Output, catalog.LegacyFigures[id].Outputs) {
 							changed = true
 						}
 					}
@@ -173,35 +167,4 @@ func removeOpencodeConfig(cfgPath string) error {
 		return err
 	}
 	return writeConfigFile(cfgPath, out)
-}
-
-// The sign-in questions, drawn where the tab content would be.
-// The guided setup: the banner, the four steps with the one you are on marked,
-// and whatever that step needs underneath.
-//
-// It replaced a sign-in screen that showed "Step 1 of 2" and then handed you
-// back to the panel to find the other two yourself. Four numbered lines cost
-// almost nothing and answer "how much is left", which is the question someone
-// halfway through a setup is actually holding.
-
-// updateWrittenFigure replaces obj[key] with known when known is reported
-// (above 0), differs, and the value there is one written reports as this
-// CLI's own. It says whether it changed anything.
-func updateWrittenFigure(obj map[string]any, key string, known int, written func(int) bool) bool {
-	v, ok := obj[key].(float64)
-	if !ok || known <= 0 || v != float64(int(v)) || int(v) == known || !written(int(v)) {
-		return false
-	}
-	obj[key] = known
-	return true
-}
-
-// fillFigure sets obj[key] to known when the key is missing and known is
-// reported (above 0). It says whether it changed anything.
-func fillFigure(obj map[string]any, key string, known int) bool {
-	if _, present := obj[key]; present || known <= 0 {
-		return false
-	}
-	obj[key] = known
-	return true
 }

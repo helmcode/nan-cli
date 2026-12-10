@@ -1,7 +1,5 @@
 package models
 
-import "slices"
-
 // Values earlier versions of this CLI wrote into the tools' configs, kept only
 // so a config they wrote can be recognised and corrected. None of them is a
 // figure to configure a model with: those come from the platform.
@@ -40,15 +38,3 @@ var LegacyFigures = map[string]Written{
 // unmarked, at the root of Codex's config.toml for the Coding model. Removal
 // and repair still recognise it by that value.
 const LegacyCodingContext = 1_048_576
-
-// WrittenContext reports whether window is a context window an earlier
-// version of this CLI wrote for the model.
-func WrittenContext(id string, window int) bool {
-	return slices.Contains(LegacyFigures[id].Contexts, window)
-}
-
-// WrittenOutput reports whether budget is an answer budget an earlier
-// version of this CLI wrote for the model.
-func WrittenOutput(id string, budget int) bool {
-	return slices.Contains(LegacyFigures[id].Outputs, budget)
-}

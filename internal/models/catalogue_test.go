@@ -12,8 +12,8 @@ import (
 	"github.com/helmcode/nan-cli/internal/api"
 )
 
-func ip(v int) *int   { return &v }
-func bp(v bool) *bool { return &v }
+func intp(v int) *int    { return &v }
+func boolp(v bool) *bool { return &v }
 func ids(l []Model) string {
 	out := make([]string, 0, len(l))
 	for _, m := range l {
@@ -24,8 +24,8 @@ func ids(l []Model) string {
 
 func TestFromAPIUsesWhatThePlatformReports(t *testing.T) {
 	got := FromAPI([]api.AgentModel{{
-		Name: "brand-new", ContextWindow: ip(500_000), MaxOutputTokens: ip(16_000),
-		SupportsVision: bp(true), SupportsReasoning: bp(true),
+		Name: "brand-new", ContextWindow: intp(500_000), MaxOutputTokens: intp(16_000),
+		SupportsVision: boolp(true), SupportsReasoning: boolp(true),
 	}})
 	if len(got) != 1 {
 		t.Fatalf("got %d models", len(got))
@@ -43,9 +43,9 @@ func TestFromAPIUsesWhatThePlatformReports(t *testing.T) {
 func TestDescribeReadsEveryFieldTheWritersUse(t *testing.T) {
 	m := Describe(api.AgentModel{
 		Name: "m-1", Mode: "chat", DisplayName: "Model One",
-		ContextWindow: ip(1_000), MaxOutputTokens: ip(100),
-		SupportsVision: bp(true), SupportsAudioInput: bp(true),
-		SupportsReasoning: bp(false), SupportsFunctionCalling: bp(true),
+		ContextWindow: intp(1_000), MaxOutputTokens: intp(100),
+		SupportsVision: boolp(true), SupportsAudioInput: boolp(true),
+		SupportsReasoning: boolp(false), SupportsFunctionCalling: boolp(true),
 	})
 	if m.ID != "m-1" || m.Kind != Chat || m.Name != "Model One" || m.Context != 1_000 || m.Output != 100 {
 		t.Errorf("figures: %+v", m)
@@ -73,14 +73,14 @@ func TestFromAPIUndescribedModelHasNothingInvented(t *testing.T) {
 }
 
 func TestFromAPIZeroOrNegativeFiguresAreUnknown(t *testing.T) {
-	m := FromAPI([]api.AgentModel{{Name: "x", ContextWindow: ip(0), MaxOutputTokens: ip(-5)}})[0]
+	m := FromAPI([]api.AgentModel{{Name: "x", ContextWindow: intp(0), MaxOutputTokens: intp(-5)}})[0]
 	if m.Context != 0 || m.Output != 0 {
 		t.Errorf("a zero/negative figure was kept: %+v", m)
 	}
 }
 
 func TestDescribeVisionAndAudioFalseAddNoInput(t *testing.T) {
-	m := Describe(api.AgentModel{Name: "x", SupportsVision: bp(false), SupportsAudioInput: bp(false)})
+	m := Describe(api.AgentModel{Name: "x", SupportsVision: boolp(false), SupportsAudioInput: boolp(false)})
 	if strings.Join(m.Inputs, ",") != InputText {
 		t.Errorf("inputs: %v", m.Inputs)
 	}

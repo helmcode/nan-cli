@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -121,9 +122,9 @@ func piSettingsPath(cfgPath string) string {
 // the id, an input the list says the model also accepts, and a window or
 // answer budget an earlier version wrote.
 func piEntry(m catalog.Model, prev map[string]any) map[string]any {
-	entry := make(map[string]any, len(prev)+6)
-	for k, v := range prev {
-		entry[k] = v
+	entry := maps.Clone(prev)
+	if entry == nil {
+		entry = map[string]any{}
 	}
 	entry["id"] = m.ID
 
@@ -132,12 +133,8 @@ func piEntry(m catalog.Model, prev map[string]any) map[string]any {
 	}
 	entry["input"] = piInputsWith(entry["input"], m)
 
-	if !fillFigure(entry, "contextWindow", m.Context) {
-		updateWrittenFigure(entry, "contextWindow", m.Context, func(v int) bool { return catalog.WrittenContext(m.ID, v) })
-	}
-	if !fillFigure(entry, "maxTokens", m.Output) {
-		updateWrittenFigure(entry, "maxTokens", m.Output, func(v int) bool { return catalog.WrittenOutput(m.ID, v) })
-	}
+	syncFigure(entry, "contextWindow", m.Context, catalog.LegacyFigures[m.ID].Contexts)
+	syncFigure(entry, "maxTokens", m.Output, catalog.LegacyFigures[m.ID].Outputs)
 	if _, present := entry["reasoning"]; !present && m.Reasoning != nil {
 		entry["reasoning"] = *m.Reasoning
 	}

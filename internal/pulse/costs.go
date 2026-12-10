@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/helmcode/nan-cli/internal/api"
+	catalog "github.com/helmcode/nan-cli/internal/models"
 	"github.com/helmcode/nan-cli/internal/ui"
 )
 
@@ -188,12 +189,12 @@ func kindBadge(kind string) string {
 }
 
 var kindColor = map[string]color.Color{
-	"embedding":      lipgloss.Color("#10B981"),
-	"chat":           lipgloss.Color("#3B82F6"),
-	"rerank":         lipgloss.Color("#10B981"),
-	"text to speech": lipgloss.Color("#8B5CF6"),
-	"speech to text": lipgloss.Color("#F59E0B"),
-	"image":          lipgloss.Color("#EC4899"),
-	"video":          lipgloss.Color("#06B6D4"),
-	"unknown":        lipgloss.Color("#71717A"),
+	string(catalog.Embedding): lipgloss.Color("#10B981"),
+	string(catalog.Chat):      lipgloss.Color("#3B82F6"),
+	string(catalog.Rerank):    lipgloss.Color("#10B981"),
+	string(catalog.TTS):       lipgloss.Color("#8B5CF6"),
+	string(catalog.STT):       lipgloss.Color("#F59E0B"),
+	string(catalog.Image):     lipgloss.Color("#EC4899"),
+	string(catalog.Video):     lipgloss.Color("#06B6D4"),
+	string(catalog.Unknown):   lipgloss.Color("#71717A"),
 }

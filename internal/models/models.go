@@ -28,6 +28,9 @@ const (
 	Unknown Kind = "unknown"
 )
 
+// Kinds lists every Kind this CLI names.
+var Kinds = []Kind{Chat, Embedding, Rerank, TTS, STT, Image, Video, Unknown}
+
 // KindOf is the Kind a reported mode names. A mode this version does not
 // know is shown as the platform spells it, in words.
 func KindOf(mode string) Kind {

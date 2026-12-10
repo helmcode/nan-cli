@@ -110,7 +110,7 @@ func TestBothModelListsNameKindsTheSameWay(t *testing.T) {
 // nothing names any more.
 func TestEveryKindHasAColourAndEveryColourAKind(t *testing.T) {
 	kinds := map[string]bool{}
-	for _, k := range []catalog.Kind{catalog.Chat, catalog.Embedding, catalog.Rerank, catalog.TTS, catalog.STT, catalog.Image, catalog.Video, catalog.Unknown} {
+	for _, k := range catalog.Kinds {
 		kinds[string(k)] = true
 		if _, ok := kindColor[string(k)]; !ok {
 			t.Errorf("no colour for %q", k)
