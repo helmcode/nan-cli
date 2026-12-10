@@ -45,12 +45,21 @@ func demoSnapshot() snapshot {
 		},
 		keyStatus: &api.KeyStatus{Exists: true, Alias: "laptop"},
 		models: []modelInfo{
-			{id: "deepseek-v4-flash", kind: kindOf("deepseek-v4-flash")},
-			{id: "glm5.3", kind: kindOf("glm5.3")},
-			{id: "glm5.3-flash", kind: kindOf("glm5.3-flash")},
-			{id: "qwen3-embedding", kind: kindOf("qwen3-embedding")},
+			demoChatModel("deepseek-v4-flash"),
+			demoChatModel("glm5.3"),
+			demoChatModel("glm5.3-flash"),
+			listedModel(api.AgentModel{Name: "qwen3-embedding", Mode: "embedding"}),
 		},
 	}
+}
+
+// demoChatModel is a chat model as the key's list describes it.
+func demoChatModel(id string) modelInfo {
+	window, out, yes := 1_048_576, 32_768, true
+	return listedModel(api.AgentModel{
+		Name: id, Mode: "chat", ContextWindow: &window, MaxOutputTokens: &out,
+		SupportsVision: &yes, SupportsReasoning: &yes,
+	})
 }
 
 // platform is a nan.builders that records what it is asked.
@@ -86,7 +95,7 @@ func sandbox(t *testing.T) *platform {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"data":[{"id":"glm5.3-flash"},{"id":"deepseek-v4-flash"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"glm5.3-flash","mode":"chat","display_name":"GLM 5.3 Flash","context_window":1048576},{"id":"deepseek-v4-flash"}]}`))
 		case "/api/auth/logout":
 			_, _ = w.Write([]byte(`{"status":"logged out"}`))
 		default:

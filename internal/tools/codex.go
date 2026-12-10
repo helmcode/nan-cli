@@ -98,9 +98,6 @@ func writeCodexConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 			window = m.Context
 		}
 	}
-	// The window older versions of this CLI wrote, unmarked, for the coding
-	// model: still ours to take out.
-	legacy, _ := catalog.Get(catalog.Coding)
 
 	if strings.Contains(string(data), "api.nan.builders") {
 		// Already pointing at the cluster, so there is nothing to add - but
@@ -117,7 +114,7 @@ func writeCodexConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 		// an error dialog and nothing else. Repairing the wire_api alone left
 		// that member exactly as stuck as before, so the pruning runs first
 		// and puts the key back where it is read from.
-		repaired, pruned := codexContextWindowsPruned(data, legacy.Context)
+		repaired, pruned := codexContextWindowsPruned(data, catalog.LegacyCodingContext)
 		if codexRootProviderIsNaN(string(repaired)) {
 			// Always: it is idempotent and steps aside for a window the
 			// member declared, and a root the member pointed at NaN by hand
@@ -870,8 +867,7 @@ func removeCodexConfig(cfgPath string) error {
 	// it is a file their Codex does not open, now with nothing left in it to
 	// say who did that or which tool to disconnect to undo it. Kept only
 	// when a re-parse shows it changed nothing but window keys.
-	codexModel, _ := catalog.Get(catalog.Coding)
-	if cleared, changed := codexContextWindowsCleared([]byte(result), codexModel.Context); changed {
+	if cleared, changed := codexContextWindowsCleared([]byte(result), catalog.LegacyCodingContext); changed {
 		if _, parses := codexTOML(result); !parses || codexOnlyWindowsDiffer(result, string(cleared)) {
 			result = string(cleared)
 		}

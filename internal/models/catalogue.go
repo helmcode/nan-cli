@@ -5,19 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"unicode"
 
 	"github.com/helmcode/nan-cli/internal/api"
 )
 
 // What Setup configures the tools with.
 //
-// WHICH models is the key's to say, never this package's: the inference API's
-// own /models answers with what that key's team can call, the same check the
-// call itself passes. GET /api/agents/models lists every model NaN serves and
-// only DESCRIBES them (window, output, vision, reasoning); it does not decide
-// who may call what. The table in models.go is only what this CLI knows ABOUT
-// a model - a display name and, where nobody reports them, the figures - so a
-// model the key does not list is never added from here.
+// WHICH models, and what each one is, is the key's to say: the inference
+// API's own /models answers with what that key's team can call, the same
+// check the call itself passes, and describes each model next to its id.
+// GET /api/agents/models lists the chat models NaN serves with the same
+// description; it only fills in what the key's list leaves out of a model's
+// description, and is the list itself when the key's list cannot be read.
 
 // ErrNoModels is a platform and a key that between them named no model to
 // configure. Nothing is written then: a config with no models in it, or with
@@ -28,15 +28,11 @@ var ErrNoModels = errors.New("no model to configure")
 // anything that is not a plain model id is skipped rather than escaped.
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// FromAPI turns the platform's list into what the writers take. It keeps the
-// platform's order and skips ids that are unsafe to write, duplicates, and
-// anything that is not a chat model.
-//
-// A figure the platform did not report is the one this CLI knows for that
-// model, and for a model it does not know it is left at zero, which the
-// writers read as "unknown" and leave out of the config rather than guess. A
-// guessed window written short makes a tool compact early; one written long
-// fills the conversation until the model refuses it.
+// FromAPI turns a model list into what the writers take. It keeps the list's
+// order and skips ids that are unsafe to write, duplicates, and anything that
+// is not a chat model. Only a mode that names something else (embedding,
+// speech, images) keeps a model out: an entry with no mode is taken as a chat
+// model, so a model is never dropped for what its entry does not say.
 func FromAPI(list []api.AgentModel) []Model {
 	out := make([]Model, 0, len(list))
 	seen := make(map[string]bool, len(list))
@@ -44,65 +40,60 @@ func FromAPI(list []api.AgentModel) []Model {
 		if !validID.MatchString(a.Name) || seen[a.Name] || !chatMode(a.Mode) {
 			continue
 		}
-		known, isKnown := Get(a.Name)
-		if isKnown && known.Kind != Chat {
-			continue
-		}
 		seen[a.Name] = true
-
-		m := Model{ID: a.Name, Kind: Chat, Name: a.Name, Inputs: []string{InputText}}
-		if isKnown {
-			m = known
-			m.Inputs = append([]string(nil), known.Inputs...)
-		}
-		if a.ContextWindow != nil && *a.ContextWindow > 0 {
-			m.Context = *a.ContextWindow
-		}
-		if a.MaxOutputTokens != nil && *a.MaxOutputTokens > 0 {
-			m.Output = *a.MaxOutputTokens
-		}
-		if a.SupportsReasoning != nil {
-			m.Reasoning = *a.SupportsReasoning
-		}
-		if a.SupportsVision != nil {
-			m.Inputs = withVision(m.Inputs, *a.SupportsVision)
-		}
+		m := Describe(a)
+		m.Kind = Chat
 		out = append(out, m)
 	}
 	return out
 }
 
-// FromIDs is FromAPI for a list of bare ids, which is all the inference API's
-// own /models says.
-func FromIDs(ids []string) []Model {
-	list := make([]api.AgentModel, 0, len(ids))
-	for _, id := range ids {
-		list = append(list, api.AgentModel{Name: id})
+// Describe is one entry of a model list as this CLI reads it. A figure the
+// entry does not report is left at zero, which the writers read as "unknown"
+// and leave out of the config rather than guess: a guessed window written
+// short makes a tool compact early; one written long fills the conversation
+// until the model refuses it.
+func Describe(a api.AgentModel) Model {
+	m := Model{ID: a.Name, Kind: KindOf(a.Mode), Name: a.Name, Inputs: []string{InputText}}
+	if displayable(a.DisplayName) {
+		m.Name = a.DisplayName
 	}
-	return FromAPI(list)
+	if a.ContextWindow != nil && *a.ContextWindow > 0 {
+		m.Context = *a.ContextWindow
+	}
+	if a.MaxOutputTokens != nil && *a.MaxOutputTokens > 0 {
+		m.Output = *a.MaxOutputTokens
+	}
+	if a.SupportsVision != nil && *a.SupportsVision {
+		m.Inputs = append(m.Inputs, InputImage)
+	}
+	if a.SupportsAudioInput != nil && *a.SupportsAudioInput {
+		m.Inputs = append(m.Inputs, InputAudio)
+	}
+	m.Reasoning = a.SupportsReasoning
+	m.ToolCall = a.SupportsFunctionCalling
+	return m
 }
 
-// The platform's list carries a mode, empty for a chat model. Everything else
-// (embedding, speech, images) has no place in a coding agent's picker.
-func chatMode(mode string) bool {
-	return mode == "" || mode == "chat" || mode == "completion"
-}
-
-func withVision(inputs []string, vision bool) []string {
-	out := make([]string, 0, len(inputs)+1)
-	for _, in := range inputs {
-		if in != InputImage {
-			out = append(out, in)
+// A display name ends up in pickers and in the dashboard, so one that is
+// empty, overlong or carries anything but printable text is not used: the
+// id names the model instead.
+func displayable(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		if !unicode.IsPrint(r) {
+			return false
 		}
 	}
-	if !vision {
-		return out
-	}
-	// After text, before audio, where the table writes it.
-	if len(out) > 0 && out[0] == InputText {
-		return append([]string{InputText, InputImage}, out[1:]...)
-	}
-	return append([]string{InputImage}, out...)
+	return true
+}
+
+// Any mode other than chat (embedding, speech, image or video generation)
+// has no place in a coding agent's picker. No mode at all is taken as chat.
+func chatMode(mode string) bool {
+	return mode == "" || mode == "chat"
 }
 
 // Pick is the model a tool is left pointing at: the first of preferred (what
@@ -130,11 +121,11 @@ func Pick(list []Model, preferred ...string) string {
 }
 
 // Load is the list Setup configures from: the models the key can call, as the
-// inference API's own /models says, each described by the platform's list
-// when the member has a session. Only when the key's list cannot be read is
-// the platform's list used as is, so a machine with a flaky route to the
-// cluster still sets up. A key that lists nothing gets nothing written. When
-// neither answers it fails and nothing should be written.
+// inference API's own /models says and describes them. Only when the key's
+// list cannot be read is the platform's list used as is, so a machine with a
+// flaky route to the cluster still sets up. A key that lists nothing gets
+// nothing written. When neither answers it fails and nothing should be
+// written.
 func Load(ctx context.Context, c *api.Client, key string) ([]Model, error) {
 	var (
 		platform    []api.AgentModel
@@ -143,40 +134,79 @@ func Load(ctx context.Context, c *api.Client, key string) ([]Model, error) {
 	if c != nil && c.Token() != "" {
 		platform, platformErr = c.AgentModels(ctx)
 	}
-	keyIDs, keyErr := api.ListModels(ctx, key)
+	keyList, keyErr := api.ListModels(ctx, key)
 	if keyErr == nil {
-		if m := FromAPI(describe(keyIDs, platform)); len(m) > 0 {
+		if m := FromAPI(describe(keyList, platform)); len(m) > 0 {
 			return m, nil
 		}
 		return nil, ErrNoModels
 	}
-	if platformErr == nil {
-		if m := FromAPI(platform); len(m) > 0 {
-			return m, nil
-		}
-	}
 	if platformErr != nil {
 		return nil, fmt.Errorf("the platform said: %w; the cluster said: %w", platformErr, keyErr)
+	}
+	if m := FromAPI(platform); len(m) > 0 {
+		return m, nil
 	}
 	return nil, keyErr
 }
 
-// describe is the key's ids, in the key's order, each with what the platform
-// says about it; an id the platform does not describe is a bare entry.
-func describe(ids []string, platform []api.AgentModel) []api.AgentModel {
+// describe is the key's list, in the key's order, and never less: every id
+// it returns stays, however little it says about it. What it says about a
+// model wins; the platform's list, when it names the same id, only fills in
+// what the key's list left out. An id is kept out of the tools only by a mode
+// that says it is not a chat model (see FromAPI), never for lack of one.
+func describe(keyList, platform []api.AgentModel) []api.AgentModel {
 	byName := make(map[string]api.AgentModel, len(platform))
 	for _, a := range platform {
 		if _, ok := byName[a.Name]; !ok {
 			byName[a.Name] = a
 		}
 	}
-	out := make([]api.AgentModel, 0, len(ids))
-	for _, id := range ids {
-		if a, ok := byName[id]; ok {
-			out = append(out, a)
-			continue
+	out := make([]api.AgentModel, 0, len(keyList))
+	for _, a := range keyList {
+		if p, ok := byName[a.Name]; ok {
+			a = filled(a, p)
 		}
-		out = append(out, api.AgentModel{Name: id})
+		out = append(out, a)
 	}
 	return out
+}
+
+// filled is a with each field it does not report taken from b. A figure of
+// zero or less is not a report.
+func filled(a, b api.AgentModel) api.AgentModel {
+	str := func(v *string, w string) {
+		if *v == "" {
+			*v = w
+		}
+	}
+	num := func(v **int, w *int) {
+		if *v == nil || **v <= 0 {
+			*v = w
+		}
+	}
+	flag := func(v **bool, w *bool) {
+		if *v == nil {
+			*v = w
+		}
+	}
+	str(&a.Mode, b.Mode)
+	str(&a.DisplayName, b.DisplayName)
+	str(&a.MaxTokensSemantics, b.MaxTokensSemantics)
+	num(&a.ContextWindow, b.ContextWindow)
+	num(&a.MaxOutputTokens, b.MaxOutputTokens)
+	flag(&a.SupportsVision, b.SupportsVision)
+	flag(&a.SupportsAudioInput, b.SupportsAudioInput)
+	flag(&a.SupportsFunctionCalling, b.SupportsFunctionCalling)
+	flag(&a.SupportsParallelFunctionCalling, b.SupportsParallelFunctionCalling)
+	flag(&a.SupportsToolChoice, b.SupportsToolChoice)
+	flag(&a.SupportsResponseSchema, b.SupportsResponseSchema)
+	flag(&a.SupportsJSONObject, b.SupportsJSONObject)
+	flag(&a.SupportsMidConversationSystem, b.SupportsMidConversationSystem)
+	flag(&a.SupportsReasoning, b.SupportsReasoning)
+	flag(&a.SupportsNoneReasoningEffort, b.SupportsNoneReasoningEffort)
+	if len(a.ReasoningEffortLevels) == 0 {
+		a.ReasoningEffortLevels = b.ReasoningEffortLevels
+	}
+	return a
 }

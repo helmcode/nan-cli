@@ -43,7 +43,7 @@ func TestCodexProfileGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Dir(path)
-	m := catalog.ChatModels()[0]
+	m := testCatalogue()[0]
 	got := readFile(t, filepath.Join(home, codexProfileName(m.ID)+".config.toml"))
 	want := fmt.Sprintf(`# Written by the NaN CLI. Disconnecting Codex removes it.
 model = %q
@@ -68,7 +68,7 @@ func TestCodexProfilesOnAnOlderCodexKeepMultiAgent(t *testing.T) {
 	if err := writeCodexConfig(path, testKey, testCatalogue()); err != nil {
 		t.Fatal(err)
 	}
-	m := catalog.ChatModels()[0]
+	m := testCatalogue()[0]
 	body := readFile(t, filepath.Join(filepath.Dir(path), codexProfileName(m.ID)+".config.toml"))
 	if !strings.Contains(body, "[features]\nmulti_agent = false") || strings.Contains(body, "[agents]") {
 		t.Errorf("profile for Codex 0.159:\n%s", body)
@@ -129,7 +129,7 @@ func TestCodexVersionProbeThatHangsGivesUpAtTheTimeout(t *testing.T) {
 // leaves exactly the switch that Codex reads in the profiles.
 func TestCodexProfilesFollowAnUpgradeAndADowngrade(t *testing.T) {
 	path := tempConfig(t, "config.toml")
-	m := catalog.ChatModels()[0]
+	m := testCatalogue()[0]
 	profile := filepath.Join(filepath.Dir(path), codexProfileName(m.ID)+".config.toml")
 	for _, s := range []struct{ version, has, hasNot string }{
 		{"codex-cli 0.167.0", "multi_agent", "[agents]"},
@@ -156,7 +156,7 @@ func TestCodexStarterConfigGolden(t *testing.T) {
 	if err := writeCodexConfig(path, testKey, testCatalogue()); err != nil {
 		t.Fatal(err)
 	}
-	codexModel, _ := catalog.Get(catalog.Coding)
+	codexModel, _ := testGet(catalog.Coding)
 	want := fmt.Sprintf(`model = %q
 model_provider = "nan"
 %s
@@ -212,11 +212,11 @@ func TestCodexMemberRootGetsNoNaNOnlyKeys(t *testing.T) {
 // A member configured by an earlier version has the starter config without
 // these keys; their next configure adds them, and the one after adds nothing.
 func TestCodexStarterConfigOfAnEarlierVersionIsBroughtUpToDate(t *testing.T) {
-	codexModel, _ := catalog.Get(catalog.Coding)
+	codexModel, _ := testGet(catalog.Coding)
 	path := tempConfig(t, "config.toml")
 	old := fmt.Sprintf("model = %q\nmodel_provider = \"nan\"\nmodel_context_window = %d\n\n"+
 		"[model_providers.nan]\nname = \"NaN\"\nbase_url = \"https://api.nan.builders/v1\"\n"+
-		"experimental_bearer_token = %q\nwire_api = \"responses\"\n", codexModel.ID, codexModel.Context, testKey)
+		"experimental_bearer_token = %q\nwire_api = \"responses\"\n", codexModel.ID, catalog.LegacyCodingContext, testKey)
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestCodexRemovalAfterTheRootWasSwitchedToTheMembersProvider(t *testing.T) {
 			}
 			home := filepath.Dir(path)
 			content := strings.Replace(readFile(t, path), `model_provider = "nan"`, `model_provider = "openai"`, 1)
-			content = strings.Replace(content, fmt.Sprintf("model = %q", func() string { m, _ := catalog.Get(catalog.Coding); return m.ID }()), `model = "gpt-5"`, 1)
+			content = strings.Replace(content, fmt.Sprintf("model = %q", func() string { m, _ := testGet(catalog.Coding); return m.ID }()), `model = "gpt-5"`, 1)
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
