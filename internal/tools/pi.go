@@ -28,8 +28,8 @@ func writePiConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 		providers = map[string]any{}
 	}
 
-	// What this entry said before, so a model the catalogue gives no figures
-	// for keeps the ones it had instead of losing them.
+	// What this entry said before: the member's file, and what the member
+	// may have changed in it, is the starting point for each model.
 	before := map[string]map[string]any{}
 	if old, ok := providers["nan"].(map[string]any); ok {
 		if list, ok := old["models"].([]any); ok {
@@ -45,22 +45,7 @@ func writePiConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 
 	models := make([]map[string]any, 0, len(cat))
 	for _, m := range cat {
-		entry := map[string]any{
-			"id":        m.ID,
-			"name":      m.Name,
-			"input":     piInputs(m),
-			"reasoning": m.Reasoning,
-		}
-		// A figure nobody reported is left out, not written as a guess: Pi
-		// has its own default for a model without one.
-		for key, v := range map[string]int{"contextWindow": m.Context, "maxTokens": m.Output} {
-			if v > 0 {
-				entry[key] = v
-			} else if prev, ok := before[m.ID][key]; ok {
-				entry[key] = prev
-			}
-		}
-		models = append(models, entry)
+		models = append(models, piEntry(m, before[m.ID]))
 	}
 
 	providers["nan"] = map[string]any{
@@ -127,9 +112,63 @@ func piSettingsPath(cfgPath string) string {
 	return filepath.Join(filepath.Dir(cfgPath), "settings.json")
 }
 
-// Pi's schema takes "text" and "image" and nothing else, so mimo-v2.6-flash goes in
-// without its audio: a third value fails validation, and Pi then refuses the
-// whole file with every other provider in it.
+// piEntry is one model as Pi's models.json spells it, built on the entry the
+// file already has for it. Every value already there stays, other settings
+// included: a value nobody reported is left out rather than guessed, and one
+// the file has is never lowered or replaced because the list says nothing.
+// What the list reports goes in where the entry has nothing. Three things
+// are recognisably this CLI's and are brought up to date: a name that is just
+// the id, an input the list says the model also accepts, and a window or
+// answer budget an earlier version wrote.
+func piEntry(m catalog.Model, prev map[string]any) map[string]any {
+	entry := make(map[string]any, len(prev)+6)
+	for k, v := range prev {
+		entry[k] = v
+	}
+	entry["id"] = m.ID
+
+	if name, _ := entry["name"].(string); name == "" || name == m.ID {
+		entry["name"] = m.Name
+	}
+	entry["input"] = piInputsWith(entry["input"], m)
+
+	if !fillFigure(entry, "contextWindow", m.Context) {
+		updateWrittenFigure(entry, "contextWindow", m.Context, func(v int) bool { return catalog.WrittenContext(m.ID, v) })
+	}
+	if !fillFigure(entry, "maxTokens", m.Output) {
+		updateWrittenFigure(entry, "maxTokens", m.Output, func(v int) bool { return catalog.WrittenOutput(m.ID, v) })
+	}
+	if _, present := entry["reasoning"]; !present && m.Reasoning != nil {
+		entry["reasoning"] = *m.Reasoning
+	}
+	return entry
+}
+
+// piInputsWith is what the entry already accepts plus what the list says the
+// model accepts, in Pi's order. Nothing is taken away: a model the list does
+// not describe keeps the image input the file gave it.
+func piInputsWith(prev any, m catalog.Model) []string {
+	has := map[string]bool{}
+	if list, ok := prev.([]any); ok {
+		for _, v := range list {
+			if s, ok := v.(string); ok {
+				has[s] = true
+			}
+		}
+	}
+	for _, in := range piInputs(m) {
+		has[in] = true
+	}
+	out := []string{catalog.InputText}
+	if has[catalog.InputImage] {
+		out = append(out, catalog.InputImage)
+	}
+	return out
+}
+
+// Pi's schema takes "text" and "image" and nothing else, so a model that also
+// accepts audio goes in without it: a third value fails validation, and Pi
+// then refuses the whole file with every other provider in it.
 func piInputs(m catalog.Model) []string {
 	out := make([]string, 0, len(m.Inputs))
 	for _, in := range m.Inputs {

@@ -18,7 +18,7 @@ func intp(v int) *int { return &v }
 // platform did not list it.
 func memberCatalogue() []catalog.Model {
 	return catalogueOf(
-		api.AgentModel{Name: "deepseek-v4-flash"},
+		api.AgentModel{Name: "deepseek-v4-flash", DisplayName: "DeepSeek V4 Flash"},
 		api.AgentModel{Name: "brand-new", ContextWindow: intp(500_000), MaxOutputTokens: intp(16_000)},
 	)
 }
@@ -83,10 +83,8 @@ func TestOpenCodeKeepsGoodLimitsWhenThePlatformSendsNoMetadata(t *testing.T) {
 	if limit["context"] != float64(500_000) || limit["output"] != float64(16_000) {
 		t.Errorf("a metadata-less answer lowered a good limit: %v", limit)
 	}
-	known, _ := catalog.Get("glm5.3-flash")
-	limit = modelsOf(t, models["glm5.3-flash"].(map[string]any), "limit")
-	if limit["context"] != float64(known.Context) {
-		t.Errorf("a known model lost its window: %v", limit)
+	if _, has := models["glm5.3-flash"].(map[string]any)["limit"]; has {
+		t.Errorf("a limit was invented for a model nobody described: %v", models["glm5.3-flash"])
 	}
 }
 

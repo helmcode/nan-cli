@@ -13,8 +13,10 @@ import (
 // at the window and compacts a 1M-token session as if it were a small one. An
 // unknown key (this used to be written as `contextWindow`) raises nothing
 // anyone sees, which is why nan.builders/docs/opencode spells the field out
-// and why this writes it. A figure nobody reported is left out rather than
-// written as a guess.
+// and why this writes it. OpenCode's schema requires both `context` and
+// `output` in a `limit`, so it is written only when both are known. A value
+// nobody reported is left out rather than written as a guess, `reasoning`
+// and `tool_call` included.
 func opencodeEntry(m catalog.Model) map[string]any {
 	entry := map[string]any{
 		"name": m.Name,
@@ -23,15 +25,14 @@ func opencodeEntry(m catalog.Model) map[string]any {
 			"output": []string{"text"},
 		},
 	}
-	limit := map[string]any{}
-	if m.Context > 0 {
-		limit["context"] = m.Context
+	if m.Context > 0 && m.Output > 0 {
+		entry["limit"] = map[string]any{"context": m.Context, "output": m.Output}
 	}
-	if m.Output > 0 {
-		limit["output"] = m.Output
+	if m.Reasoning != nil {
+		entry["reasoning"] = *m.Reasoning
 	}
-	if len(limit) > 0 {
-		entry["limit"] = limit
+	if m.ToolCall != nil {
+		entry["tool_call"] = *m.ToolCall
 	}
 	return entry
 }
@@ -48,8 +49,10 @@ func writeOpencodeConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 	}
 
 	nanModels := map[string]map[string]any{}
+	byID := map[string]catalog.Model{}
 	for _, m := range cat {
 		nanModels[m.ID] = opencodeEntry(m)
+		byID[m.ID] = m
 	}
 
 	if nan, ok := providers["nan"].(map[string]any); ok {
@@ -82,7 +85,7 @@ func writeOpencodeConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 					// `limit` at all. Filling it in is the only way those
 					// configs ever stop compacting early; anything the member
 					// set themselves is left exactly as it is.
-					for _, field := range []string{"limit", "modalities"} {
+					for _, field := range []string{"limit", "modalities", "reasoning", "tool_call"} {
 						if _, present := found[field]; !present {
 							if v, ok := m[field]; ok {
 								found[field] = v
@@ -90,14 +93,24 @@ func writeOpencodeConfig(cfgPath, apiKey string, cat []catalog.Model) error {
 							}
 						}
 					}
+					// A figure an earlier version of this CLI wrote is brought
+					// up to the one the platform reports, each on its own; a
+					// figure the platform does not report, and any value the
+					// member set, stay as they are.
 					if limit, ok := found["limit"].(map[string]any); ok {
-						if ctx, ok := limit["context"].(float64); ok {
-							for _, stale := range catalog.StaleContexts[id] {
-								if want, has := m["limit"].(map[string]any)["context"]; has && int(ctx) == stale {
-									limit["context"] = want
-									changed = true
-								}
-							}
+						// A limit holding one figure is completed with the
+						// other once it is reported: OpenCode needs both.
+						if fillFigure(limit, "context", byID[id].Context) {
+							changed = true
+						}
+						if fillFigure(limit, "output", byID[id].Output) {
+							changed = true
+						}
+						if updateWrittenFigure(limit, "context", byID[id].Context, func(v int) bool { return catalog.WrittenContext(id, v) }) {
+							changed = true
+						}
+						if updateWrittenFigure(limit, "output", byID[id].Output, func(v int) bool { return catalog.WrittenOutput(id, v) }) {
+							changed = true
 						}
 					}
 				}
@@ -170,3 +183,25 @@ func removeOpencodeConfig(cfgPath string) error {
 // back to the panel to find the other two yourself. Four numbered lines cost
 // almost nothing and answer "how much is left", which is the question someone
 // halfway through a setup is actually holding.
+
+// updateWrittenFigure replaces obj[key] with known when known is reported
+// (above 0), differs, and the value there is one written reports as this
+// CLI's own. It says whether it changed anything.
+func updateWrittenFigure(obj map[string]any, key string, known int, written func(int) bool) bool {
+	v, ok := obj[key].(float64)
+	if !ok || known <= 0 || v != float64(int(v)) || int(v) == known || !written(int(v)) {
+		return false
+	}
+	obj[key] = known
+	return true
+}
+
+// fillFigure sets obj[key] to known when the key is missing and known is
+// reported (above 0). It says whether it changed anything.
+func fillFigure(obj map[string]any, key string, known int) bool {
+	if _, present := obj[key]; present || known <= 0 {
+		return false
+	}
+	obj[key] = known
+	return true
+}

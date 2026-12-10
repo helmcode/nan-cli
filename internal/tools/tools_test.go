@@ -77,11 +77,11 @@ func TestOpencodeConfigPublishesEveryModelWithItsWindow(t *testing.T) {
 	}
 
 	written := nan["models"].(map[string]any)
-	if len(written) != len(catalog.ChatModels()) {
-		t.Errorf("wrote %d models, the cluster serves %d", len(written), len(catalog.ChatModels()))
+	if len(written) != len(testCatalogue()) {
+		t.Errorf("wrote %d models, the cluster serves %d", len(written), len(testCatalogue()))
 	}
 
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		entry, ok := written[m.ID].(map[string]any)
 		if !ok {
 			t.Errorf("%s: not written", m.ID)
@@ -221,7 +221,7 @@ func TestPiConfigIsAModelsJsonWithTheRealWindows(t *testing.T) {
 	}
 
 	written := piModels(t, path)
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		entry, ok := written[m.ID]
 		if !ok {
 			t.Errorf("%s: missing from the Pi provider", m.ID)
@@ -313,7 +313,7 @@ func TestCodexConfigSpeaksAWireProtocolCodexStillLoads(t *testing.T) {
 	if !strings.Contains(content, `wire_api = "responses"`) {
 		t.Error(`wire_api is not "responses", so Codex will refuse to start`)
 	}
-	model, _ := catalog.Get(catalog.Coding)
+	model, _ := testGet(catalog.Coding)
 	if !strings.Contains(content, `model = "`+model.ID+`"`) {
 		t.Errorf("the default model is not %s", model.ID)
 	}
@@ -442,7 +442,6 @@ func TestCodexConfigDoesNotTouchAnExistingChoice(t *testing.T) {
 // which is both a duplicate key and, after a [projects.*] header, not a root
 // key at all. Repairing only the wire_api left that member exactly as stuck.
 func TestCodexConfigOpensAFileItLeftUnloadable(t *testing.T) {
-	codexModel, _ := catalog.Get(catalog.Coding)
 	path := tempConfig(t, "config.toml")
 	existing := fmt.Sprintf(`model = "gpt-5"
 model_provider = "nan"
@@ -458,7 +457,7 @@ model_context_window = %d
 name = "NaN"
 base_url = "https://api.nan.builders/v1"
 wire_api = "chat"
-`, codexModel.Context, codexModel.Context)
+`, catalog.LegacyCodingContext, catalog.LegacyCodingContext)
 	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +510,6 @@ wire_api = "responses"
 // no meaning without it, and leaving two of them behind would hand back a
 // file Codex does not open with nothing in it left to blame.
 func TestCodexRemovalTakesTheWindowItWrote(t *testing.T) {
-	codexModel, _ := catalog.Get(catalog.Coding)
 	path := tempConfig(t, "config.toml")
 	existing := fmt.Sprintf(`model = "gpt-5"
 
@@ -523,7 +521,7 @@ model_context_window = %d
 [model_providers.nan]
 base_url = "https://api.nan.builders/v1"
 wire_api = "responses"
-`, codexModel.Context)
+`, catalog.LegacyCodingContext)
 	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +553,7 @@ func TestCodexProfilesGiveEveryModelItsOwnWindow(t *testing.T) {
 	}
 	home := filepath.Dir(path)
 
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		profile := filepath.Join(home, codexProfileName(m.ID)+".config.toml")
 		data, err := os.ReadFile(profile)
 		if err != nil {
@@ -607,7 +605,7 @@ func TestCodexProfilesLeaveOutTheToolsTheClusterCannotStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Dir(path)
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		data, err := os.ReadFile(filepath.Join(home, codexProfileName(m.ID)+".config.toml"))
 		if err != nil {
 			t.Fatal(err)
@@ -627,7 +625,7 @@ func TestCodexProfilesLeaveOutTheToolsTheClusterCannotStream(t *testing.T) {
 }
 
 func TestCodexProfileNamesAreNamesCodexAccepts(t *testing.T) {
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		name := codexProfileName(m.ID)
 		if strings.Contains(name, ".") {
 			t.Errorf("%s -> %s: Codex rejects this outright", m.ID, name)
@@ -649,7 +647,7 @@ func TestCodexProfilesCarryNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Dir(path)
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		data, err := os.ReadFile(filepath.Join(home, codexProfileName(m.ID)+".config.toml"))
 		if err != nil {
 			t.Fatal(err)
@@ -675,7 +673,7 @@ func TestCodexRemovalTakesTheProfilesAndNothingElse(t *testing.T) {
 	if err := removeCodexConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		profile := filepath.Join(home, codexProfileName(m.ID)+".config.toml")
 		if _, err := os.Stat(profile); !os.IsNotExist(err) {
 			t.Errorf("%s: the profile outlived the disconnect", m.ID)
@@ -750,7 +748,7 @@ func TestCodexRemovalTakesTheProfilesWithNoSectionLeft(t *testing.T) {
 	if err := removeCodexConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		profile := filepath.Join(home, codexProfileName(m.ID)+".config.toml")
 		if _, err := os.Stat(profile); !os.IsNotExist(err) {
 			t.Errorf("%s: the profile outlived a disconnect with no section to find", m.ID)
@@ -771,7 +769,7 @@ func TestCodexRemovalTakesTheProfilesWithNoConfigLeft(t *testing.T) {
 	if err := removeCodexConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		profile := filepath.Join(home, codexProfileName(m.ID)+".config.toml")
 		if _, err := os.Stat(profile); !os.IsNotExist(err) {
 			t.Errorf("%s: the profile outlived a disconnect with no config left", m.ID)
@@ -787,7 +785,6 @@ func TestCodexRemovalTakesTheProfilesWithNoConfigLeft(t *testing.T) {
 // The member here is one who is already connected - the only one the pruning
 // runs for - and who has since written a profile of their own.
 func TestCodexConfigLeavesAMemberProfileWindowAlone(t *testing.T) {
-	codexModel, _ := catalog.Get(catalog.Coding)
 	path := tempConfig(t, "config.toml")
 	existing := fmt.Sprintf(`model = "gpt-5"
 
@@ -798,7 +795,7 @@ wire_api = "chat"
 [profiles.big]
 model = "gpt-5"
 model_context_window = %d
-`, codexModel.Context)
+`, catalog.LegacyCodingContext)
 	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -830,13 +827,13 @@ func TestFactoryConfigMarksWhatCannotSeeImages(t *testing.T) {
 	}
 	cfg := readJSON(t, path)
 	custom := cfg["customModels"].([]any)
-	if len(custom) != len(catalog.ChatModels()) {
-		t.Errorf("wrote %d models, the cluster serves %d", len(custom), len(catalog.ChatModels()))
+	if len(custom) != len(testCatalogue()) {
+		t.Errorf("wrote %d models, the cluster serves %d", len(custom), len(testCatalogue()))
 	}
 	for _, raw := range custom {
 		entry := raw.(map[string]any)
 		id := entry["model"].(string)
-		m, ok := catalog.Get(id)
+		m, ok := testGet(id)
 		if !ok {
 			t.Errorf("%s: not a model the cluster serves", id)
 			continue
@@ -926,7 +923,7 @@ func TestEveryModelIsWrittenTheSameEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		if _, ok := opencode[m.ID]; !ok {
 			t.Errorf("%s: missing from opencode", m.ID)
 		}
@@ -1740,7 +1737,7 @@ func TestCodexProfilesPointAtACatalogOfTheClustersModels(t *testing.T) {
 	for _, e := range cat.Models {
 		bySlug[e["slug"].(string)] = e
 	}
-	for _, m := range catalog.ChatModels() {
+	for _, m := range testCatalogue() {
 		e, ok := bySlug[m.ID]
 		if !ok {
 			t.Errorf("%s is not in the catalogue, so /model cannot reach it", m.ID)
@@ -2019,7 +2016,7 @@ func TestCodexRemovalRefusalKeepsProfilesAndCatalog(t *testing.T) {
 	}
 	home := filepath.Dir(path)
 	before, _ := os.ReadDir(home)
-	codexModel, _ := catalog.Get(catalog.Coding)
+	codexModel, _ := testGet(catalog.Coding)
 	content := strings.Replace(readFile(t, path), fmt.Sprintf("model = %q", codexModel.ID),
 		"model = \"\"\"\n"+codexModel.ID+"\n\"\"\"", 1)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -2058,9 +2055,8 @@ func TestCodexRemovalReportsASectionItCouldNotTakeOut(t *testing.T) {
 // The window cleanup is checked the same way: it may only touch
 // model_context_window keys. A multi-line string holding such a line is not one.
 func TestCodexRemovalLeavesAStringThatLooksLikeTheWindow(t *testing.T) {
-	codexModel, _ := catalog.Get(catalog.Coding)
 	path := tempConfig(t, "config.toml")
-	notes := fmt.Sprintf("notes = \"\"\"\nmodel_context_window = %d\n\"\"\"\n", codexModel.Context)
+	notes := fmt.Sprintf("notes = \"\"\"\nmodel_context_window = %d\n\"\"\"\n", catalog.LegacyCodingContext)
 	in := notes + "\n[model_providers.nan]\nbase_url = \"https://api.nan.builders/v1\"\n"
 	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
 		t.Fatal(err)
@@ -2069,7 +2065,7 @@ func TestCodexRemovalLeavesAStringThatLooksLikeTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc, ok := codexTOML(readFile(t, path))
-	if !ok || doc["notes"] != fmt.Sprintf("model_context_window = %d\n", codexModel.Context) {
+	if !ok || doc["notes"] != fmt.Sprintf("model_context_window = %d\n", catalog.LegacyCodingContext) {
 		t.Errorf("the member's string was edited:\n%s", readFile(t, path))
 	}
 }

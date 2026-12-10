@@ -21,12 +21,12 @@ func InferenceURL() string {
 // ErrKeyRefused is the inference API turning a key down.
 var ErrKeyRefused = errors.New("the API key in Setup is not valid")
 
-// ListModels returns the ids from GET /v1/models, which is the list the docs
-// call definitive: the platform's /agents/models answers with deployment
-// names instead, so it carries routing aliases (`-fallback`) and models that
-// are on their way out. It is also how a pasted key is checked: an answer
-// here is the cluster accepting it.
-func ListModels(ctx context.Context, apiKey string) ([]string, error) {
+// ListModels returns GET /v1/models: the models this key can call, in the
+// API's order, each with what the API says about it (Name holds the `id`).
+// It is the list the docs call definitive, and also how a pasted key is
+// checked: an answer here is the cluster accepting it. A model the API does
+// not describe comes back with only its Name.
+func ListModels(ctx context.Context, apiKey string) ([]AgentModel, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, InferenceURL()+"/models", nil)
 	if err != nil {
 		return nil, err
@@ -53,16 +53,32 @@ func ListModels(ctx context.Context, apiKey string) ([]string, error) {
 	}
 
 	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("the inference API sent something this version cannot read: %w", err)
 	}
-	ids := make([]string, 0, len(parsed.Data))
-	for _, m := range parsed.Data {
-		ids = append(ids, m.ID)
+	out := make([]AgentModel, 0, len(parsed.Data))
+	for _, entry := range parsed.Data {
+		out = append(out, decodeListedModel(entry))
 	}
-	return ids, nil
+	return out, nil
+}
+
+// decodeListedModel reads one /v1/models entry. A description this version
+// cannot read costs the description, never the model: the id still counts.
+func decodeListedModel(raw json.RawMessage) AgentModel {
+	var full struct {
+		ID string `json:"id"`
+		AgentModel
+	}
+	if json.Unmarshal(raw, &full) == nil {
+		full.Name = full.ID
+		return full.AgentModel
+	}
+	var bare struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &bare)
+	return AgentModel{Name: bare.ID}
 }

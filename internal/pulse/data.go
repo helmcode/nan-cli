@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -52,10 +51,30 @@ type snapshot struct {
 	err error
 }
 
-// modelInfo is one model as Models lists it: its id and what kind it is.
+// modelInfo is one model as Models lists it: its id, what kind it is, and
+// what the platform says about it.
 type modelInfo struct {
-	id   string
-	kind string
+	id    string
+	kind  string
+	about catalog.Model
+}
+
+// listedModel is one entry of a model list, made safe to print.
+func listedModel(a api.AgentModel) modelInfo {
+	about := catalog.Describe(a)
+	about.Name = runs.SanitizeLine(about.Name)
+	return modelInfo{id: runs.SanitizeLine(a.Name), kind: runs.SanitizeLine(string(about.Kind)), about: about}
+}
+
+// listedModels reads either list the same way: a model the list reports no
+// mode for is shown as unknown, worth showing rather than hiding, because that
+// is how a model nobody described gets noticed.
+func listedModels(list []api.AgentModel) []modelInfo {
+	out := make([]modelInfo, 0, len(list))
+	for _, m := range list {
+		out = append(out, listedModel(m))
+	}
+	return out
 }
 
 type loadedMsg struct{ snap snapshot }
@@ -183,19 +202,14 @@ func (s snapshot) daily(now time.Time) (dates []string, totals []float64) {
 // there is no key to ask with.
 func loadModels(ctx context.Context, c *api.Client, apiKey string) ([]modelInfo, bool, error) {
 	if apiKey != "" {
-		ids, err := api.ListModels(ctx, apiKey)
+		list, err := api.ListModels(ctx, apiKey)
 		if errors.Is(err, api.ErrKeyRefused) {
 			return nil, true, err
 		}
 		if err != nil {
 			return nil, false, err
 		}
-		out := make([]modelInfo, 0, len(ids))
-		for _, id := range ids {
-			id = runs.SanitizeLine(id)
-			out = append(out, modelInfo{id: id, kind: kindOf(id)})
-		}
-		return out, false, nil
+		return listedModels(list), false, nil
 	}
 	if c.Token() == "" {
 		return nil, false, nil
@@ -204,34 +218,17 @@ func loadModels(ctx context.Context, c *api.Client, apiKey string) ([]modelInfo,
 	if err != nil {
 		return nil, false, err
 	}
-	out := make([]modelInfo, 0, len(list))
-	for _, m := range list {
-		kind := modeLabel[m.Mode]
-		if kind == "" {
-			kind = strings.ReplaceAll(m.Mode, "_", " ")
+	return listedModels(list), false, nil
+}
+
+// model is what Models has on one id; an id it does not list is unknown.
+func (s snapshot) model(id string) modelInfo {
+	for _, m := range s.models {
+		if m.id == id {
+			return m
 		}
-		out = append(out, modelInfo{id: runs.SanitizeLine(m.Name), kind: runs.SanitizeLine(kind)})
 	}
-	return out, false, nil
-}
-
-// kindOf is what the catalogue says an id is, or "unknown": worth showing
-// rather than hiding, because that is how a model nobody documented gets
-// noticed.
-func kindOf(id string) string {
-	m, ok := catalog.Get(id)
-	if !ok {
-		return "unknown"
-	}
-	return string(m.Kind)
-}
-
-// The platform's modes, in words.
-var modeLabel = map[string]string{
-	"":                    "text generation",
-	"audio_speech":        "audio speech",
-	"audio_transcription": "audio transcription",
-	"embedding":           "embedding",
+	return modelInfo{id: id, kind: string(catalog.Unknown)}
 }
 
 // ── derived views of the snapshot ────────────────────────────────────────

@@ -188,14 +188,12 @@ func kindBadge(kind string) string {
 }
 
 var kindColor = map[string]color.Color{
-	"text generation":     lipgloss.Color("#3B82F6"),
-	"audio speech":        lipgloss.Color("#8B5CF6"),
-	"audio transcription": lipgloss.Color("#F59E0B"),
-	"embedding":           lipgloss.Color("#10B981"),
-	"chat":                lipgloss.Color("#3B82F6"),
-	"rerank":              lipgloss.Color("#10B981"),
-	"text to speech":      lipgloss.Color("#8B5CF6"),
-	"speech to text":      lipgloss.Color("#F59E0B"),
-	"image":               lipgloss.Color("#EC4899"),
-	"unknown":             lipgloss.Color("#71717A"),
+	"embedding":      lipgloss.Color("#10B981"),
+	"chat":           lipgloss.Color("#3B82F6"),
+	"rerank":         lipgloss.Color("#10B981"),
+	"text to speech": lipgloss.Color("#8B5CF6"),
+	"speech to text": lipgloss.Color("#F59E0B"),
+	"image":          lipgloss.Color("#EC4899"),
+	"video":          lipgloss.Color("#06B6D4"),
+	"unknown":        lipgloss.Color("#71717A"),
 }

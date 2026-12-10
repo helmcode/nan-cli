@@ -138,26 +138,56 @@ func (c *Client) KeyStatus(ctx context.Context) (*KeyStatus, error) {
 	return &out, nil
 }
 
-// AgentModel is one entry of the platform's own model list: a deployment
-// name and what it does. It is what Setup configures the tools from, and what
-// Models falls back to when there is no API key to ask the inference API with.
+// AgentModel is one model and what the platform says about it. The platform's
+// own list (/api/agents/models) names it in `name`; the inference API's list
+// (/v1/models, read by ListModels) names it in `id`, which ListModels puts here.
 //
-// The four metadata fields are optional: an older platform does not send
-// them, and one that does may not know a given model. nil is "not reported",
-// never a zero. ContextWindow is the whole window, input and output together.
+// Every field after Name is optional: an older platform does not send them,
+// and one that does may not know a given model. A nil pointer, an empty
+// string or an empty list is "not reported", never a zero or a false.
 type AgentModel struct {
-	Name              string `json:"name"`
-	Mode              string `json:"mode"`
-	ContextWindow     *int   `json:"context_window,omitempty"`
-	MaxOutputTokens   *int   `json:"max_output_tokens,omitempty"`
-	SupportsVision    *bool  `json:"supports_vision,omitempty"`
-	SupportsReasoning *bool  `json:"supports_reasoning,omitempty"`
+	Name string `json:"name"`
+	// What the model is for: chat, embedding, rerank, audio_speech,
+	// audio_transcription, image_generation, video_generation.
+	Mode string `json:"mode"`
+	// The model's name, for a picker.
+	DisplayName string `json:"display_name,omitempty"`
+	// The context window, prompt and answer together.
+	ContextWindow *int `json:"context_window,omitempty"`
+	// The answer budget to plan one turn with; keep it free in the window.
+	MaxOutputTokens *int `json:"max_output_tokens,omitempty"`
+	// Accepts images.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
+	// Accepts audio.
+	SupportsAudioInput *bool `json:"supports_audio_input,omitempty"`
+	// Calls tools.
+	SupportsFunctionCalling *bool `json:"supports_function_calling,omitempty"`
+	// Several tool calls in one turn.
+	SupportsParallelFunctionCalling *bool `json:"supports_parallel_function_calling,omitempty"`
+	// Honours a forced tool.
+	SupportsToolChoice *bool `json:"supports_tool_choice,omitempty"`
+	// Returns JSON that follows a schema.
+	SupportsResponseSchema *bool `json:"supports_response_schema,omitempty"`
+	// Returns a JSON object.
+	SupportsJSONObject *bool `json:"supports_json_object,omitempty"`
+	// Accepts system messages after the first turn.
+	SupportsMidConversationSystem *bool `json:"supports_mid_conversation_system,omitempty"`
+	// Reasons before answering.
+	SupportsReasoning *bool `json:"supports_reasoning,omitempty"`
+	// The reasoning_effort values accepted: none, minimal, low, medium, high,
+	// xhigh, max.
+	ReasoningEffortLevels []string `json:"reasoning_effort_levels,omitempty"`
+	// Whether `none` turns reasoning off.
+	SupportsNoneReasoningEffort *bool `json:"supports_none_reasoning_effort,omitempty"`
+	// Whether max_tokens counts reasoning (`total`) or only the visible
+	// answer (`visible_answer`).
+	MaxTokensSemantics string `json:"max_tokens_semantics,omitempty"`
 }
 
 // AgentModels fetches the platform's list of the models NaN serves, each with
-// its window, output, vision and reasoning. It describes models; it does not
-// say which ones this member can call - the key's own /models does. It answers either `{"models":
-// [...]}` or the bare array, and both are read.
+// what the platform knows about it. It describes models; it does not say
+// which ones this member can call - the key's own /models does. It answers
+// either `{"models": [...]}` or the bare array, and both are read.
 func (c *Client) AgentModels(ctx context.Context) ([]AgentModel, error) {
 	var raw json.RawMessage
 	if err := c.get(ctx, "/api/agents/models", &raw); err != nil {

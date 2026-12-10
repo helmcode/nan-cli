@@ -74,29 +74,22 @@ func figures(width int, cells ...string) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, styled...)
 }
 
-// modelCard is a model: what the catalogue knows of it, and what the member
+// modelCard is a model: what the platform says about it, and what the member
 // spent on it in each window, input and output apart.
 func modelCard(s snapshot, id string, width int, reveal float64) card {
 	c := card{title: id}
 	var b strings.Builder
 
-	if m, ok := catalog.Get(id); ok {
-		b.WriteString(kindBadge(kindOf(id)) + "   " + ui.Faint(m.Name) + "\n")
-		if m.Context > 0 {
-			facts := []string{
-				ui.Count(float64(m.Context)) + " tokens of context",
-				ui.Count(float64(m.Output)) + " out",
-				"takes " + strings.Join(m.Inputs, ", "),
-			}
-			if m.Reasoning {
-				facts = append(facts, "reasons")
-			}
-			b.WriteString(ui.Faint(strings.Join(facts, " · ")) + "\n")
-		}
-		b.WriteString("\n")
-	} else {
-		b.WriteString(kindBadge(kindOf(id)) + "\n\n")
+	mi := s.model(id)
+	b.WriteString(kindBadge(mi.kind))
+	if mi.about.Name != "" && mi.about.Name != id {
+		b.WriteString("   " + ui.Faint(mi.about.Name))
 	}
+	b.WriteString("\n")
+	if facts := modelFacts(mi.about); len(facts) > 0 {
+		b.WriteString(ui.Faint(strings.Join(facts, " · ")) + "\n")
+	}
+	b.WriteString("\n")
 
 	found := false
 	for _, p := range s.periods() {
@@ -120,6 +113,25 @@ func modelCard(s snapshot, id string, width int, reveal float64) card {
 	}
 	c.body = b.String()
 	return c
+}
+
+// modelFacts is what is known of a model, in words; an unknown figure is left
+// out, not shown as a zero.
+func modelFacts(m catalog.Model) []string {
+	var facts []string
+	if m.Context > 0 {
+		facts = append(facts, ui.Count(float64(m.Context))+" tokens of context")
+	}
+	if m.Output > 0 {
+		facts = append(facts, ui.Count(float64(m.Output))+" out")
+	}
+	if len(facts) > 0 || len(m.Inputs) > 1 {
+		facts = append(facts, "takes "+strings.Join(m.Inputs, ", "))
+	}
+	if m.Reasons() {
+		facts = append(facts, "reasons")
+	}
+	return facts
 }
 
 func barWidth(width int) int { return min(max(width-40, 10), 40) }
