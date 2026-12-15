@@ -36,6 +36,7 @@ type fakePlatform struct {
 	dropFirst    bool     // close the first stream after its events, without `end`
 	streamStatus int
 	cancelStatus int
+	runBody      string // replaces the run object of GET /v1/runs and /v1/runs/{id}
 
 	created      map[string]any
 	idemKey      string
@@ -47,6 +48,9 @@ type fakePlatform struct {
 }
 
 func (f *fakePlatform) run(state string) string {
+	if f.runBody != "" {
+		return f.runBody
+	}
 	ec := "null"
 	if f.finalError != "" && api.Terminal(state) {
 		ec = fmt.Sprintf("%q", f.finalError)

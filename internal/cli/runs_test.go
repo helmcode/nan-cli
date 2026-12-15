@@ -212,3 +212,47 @@ func TestRunsNotFoundExits64(t *testing.T) {
 		}
 	}
 }
+
+// Ephemeral runs and agent contexts are retired, but the platform keeps the
+// runs that used them and still lists them: an ad-hoc run with no workspace,
+// `executor: "ephemeral"` and a `contexts` array. Listing and showing one
+// must still work.
+func TestRunsLsAndShowARetiredEphemeralRun(t *testing.T) {
+	defer resetRunsFlags()
+	legacy := `{"id":"` + testRunID + `","object":"run","workspace":null,"executor":"ephemeral",` +
+		`"contexts":[{"id":"c1","name":"acme-web","version":3}],"agent":"pi","model":null,"trigger":"cli",` +
+		`"state":"succeeded","queue_position":null,"prompt_preview":"old review","cwd":"/home/nan","git_isolation":null,` +
+		`"timeout_seconds":1800,"cancel_requested":false,"exit_code":0,"error_code":null,"result":null,` +
+		`"usage":null,"last_seq":2,"created_at":"2026-10-10T12:00:00Z","started_at":null,"finished_at":null}`
+
+	resetRunsFlags()
+	h := newHarness(t, &fakePlatform{runBody: legacy})
+	if err := doRunsLs(context.Background(), h.env); err != nil {
+		t.Fatalf("ls: %v", err)
+	}
+	for _, want := range []string{testRunID, "succeeded", "old review"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("ls lacks %q:\n%s", want, h.stdout.String())
+		}
+	}
+
+	resetRunsFlags()
+	h = newHarness(t, &fakePlatform{runBody: legacy})
+	if err := doRunsShow(context.Background(), h.env, testRunID); err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	if !strings.Contains(h.stdout.String(), testRunID) || strings.Contains(h.stdout.String(), "acme-web") {
+		t.Errorf("show:\n%s", h.stdout.String())
+	}
+
+	resetRunsFlags()
+	h = newHarness(t, &fakePlatform{runBody: legacy})
+	showJSON = true
+	if err := doRunsShow(context.Background(), h.env, testRunID); err != nil {
+		t.Fatalf("show --json: %v", err)
+	}
+	var run api.Run
+	if err := json.Unmarshal(h.stdout.Bytes(), &run); err != nil || run.ID != testRunID {
+		t.Errorf("--json: %v %q", err, h.stdout.String())
+	}
+}

@@ -305,32 +305,6 @@ A platform token needs `notifications:read` to read and
 notifications on your account, these commands exit 64 and point at the
 portal. Docs: <https://nan.builders/docs/notifications>.
 
-### Agent contexts
-
-Keep instructions (`AGENTS.md`), skills (`skills/<name>/SKILL.md`) and
-reference files (`files/...`) on NaN as a versioned context for your runs and
-automations:
-
-```bash
-nan context ls [--json]
-nan context show <NAME|id> [--json]
-nan context create NAME [--description TEXT] [--from DIR] [--json]
-nan context push <NAME|id> DIR [--create] [--dry-run] [--force] [--allow-secrets] [--skip-invalid] [--allow-empty] [--json]
-nan context pull <NAME|id> DIR [--force]
-nan context edit <NAME|id> [--name NEW] [--description TEXT] [--json]
-nan context rm <NAME|id> [--yes]
-```
-
-`push` checks every file name before uploading anything (dotfiles are
-skipped; other refused names are listed with their reason and the push exits
-65 unless `--skip-invalid`), uploads only what NaN does not already hold
-(large files in resumable 16 MiB parts) and publishes a new version. Text
-that looks like a credential is refused unless `--allow-secrets`, and an
-empty folder never empties a context unless `--allow-empty`. `pull`
-writes into an empty folder only, after checking every path with the same
-rules. Without contexts on your account, these commands exit 64 and point at
-the portal. Docs: <https://nan.builders/docs/contexts>.
-
 ### Exit codes
 
 `nan run`, `nan runs logs -f` and `nan automations run` exit with the run's outcome, so a script can
@@ -345,7 +319,7 @@ branch on it without parsing text:
 | 4 | the workspace is not set up for it: agent not installed, no inference key, bad configuration |
 | 10 | awaiting approval: an automation run whose proposed actions wait for you (`nan runs proposal <id>`, approve in the portal) |
 | 64 | usage error (also: more than one workspace and no `--ws`) |
-| 65 | not signed in, session expired, or not allowed; for `nan context push`, files it refuses |
+| 65 | not signed in, session expired, or not allowed |
 | 69 | nan.builders unavailable, or the stream was lost after retries (the run goes on; the id is printed) |
 | 75 | `--detach`, or Ctrl-C: the run was accepted and is still going |
 
