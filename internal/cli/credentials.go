@@ -165,7 +165,9 @@ func resolveCredential(getenv func(string) string, tokenFile string) (credential
 }
 
 func notSignedIn() *ExitError {
-	return exitf(exitAuth, "not signed in: run nan auth login, or set %s (see: nan run --help)", tokenEnvVar)
+	e := exitf(exitAuth, "not signed in: run nan auth login, or set %s (see: nan run --help)", tokenEnvVar)
+	e.Kind = "not_logged_in" // its text is its own, so the kind is named, not wrapped
+	return e
 }
 
 // readTokenFile reads the token from the first line of path.

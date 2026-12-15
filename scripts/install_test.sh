@@ -135,6 +135,182 @@ if [ "$(id -u)" != 0 ]; then
   expect_has "$out" "$sh_line" "unwritable profile: prints the line"
 fi
 
+# --- report_install ----------------------------------------------------------
+# A fake curl, defined after the installer is sourced, writes down each call
+# and the body it was given. Nothing leaves the machine.
+fake_curl='curl() {
+  echo call >> "$HOME/calls"
+  while [ $# -gt 0 ]; do
+    case "$1" in --data) printf %s "$2" > "$HOME/body"; shift ;; http*) printf %s "$1" > "$HOME/url" ;; esac
+    shift
+  done
+}'
+uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+
+# A first install: one request, the four fields and nothing else, and the new
+# id kept where the CLI reads it.
+h="$tmp/report"
+out="$(run "$h" /bin/zsh Darwin "$fake_curl"'; report_install v0.2.1 darwin arm64')" || fail "report: report_install failed"
+expect_eq "$out" "" "report: prints nothing"
+expect_eq "$(wc -l < "$h/calls" | tr -d ' ')" 1 "report: one request"
+id="$(cat "$h/.config/nan/install_id")"
+[[ $id =~ $uuid_re ]] || fail "report: install_id '$id' is not a lowercase v4 UUID"
+expect_eq "$(cat "$h/body")" "{\"install_id\":\"$id\",\"app_version\":\"0.2.1\",\"os\":\"macos\",\"arch\":\"arm64\"}" "report: only the four fields"
+expect_eq "$(cat "$h/url")" "https://cloud-api.nan.builders/api/cli/install" "report: the install endpoint"
+expect_eq "$(ls -ld "$h/.config/nan" | cut -c1-10)" "drwx------" "report: the config dir is the member's only"
+expect_eq "$(ls -l "$h/.config/nan/install_id" | cut -c1-10)" "-rw-------" "report: install_id is the member's only"
+
+# A reinstall or an update reuses the id: it is not a new install.
+rm -f "$h/calls"
+run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.2 linux amd64' >/dev/null || fail "reinstall: report_install failed"
+expect_eq "$(cat "$h/.config/nan/install_id")" "$id" "reinstall: the id is kept"
+expect_eq "$(cat "$h/body")" "{\"install_id\":\"$id\",\"app_version\":\"0.2.2\",\"os\":\"linux\",\"arch\":\"amd64\"}" "reinstall: same id, new version"
+
+# An id the CLI wrote (no trailing newline) is reused too; garbage is replaced.
+h="$tmp/report-cli"; mkdir -p "$h/.config/nan"
+printf '0f8fad5b-d9cb-469f-a165-70867728950e' > "$h/.config/nan/install_id"
+run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null
+expect_has "$(cat "$h/body")" '"install_id":"0f8fad5b-d9cb-469f-a165-70867728950e"' "cli id: reused"
+h="$tmp/report-bad"; mkdir -p "$h/.config/nan"
+printf '/home/someone\n' > "$h/.config/nan/install_id"
+run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null
+[[ $(cat "$h/.config/nan/install_id") =~ $uuid_re ]] || fail "bad id: not replaced"
+case "$(cat "$h/body")" in *someone*) fail "bad id: sent" ;; esac
+
+# Something other than a regular file at the id's path (a FIFO nobody writes
+# to, a link to /dev/zero) must not hang the install: it is replaced by a new
+# id. A watchdog kills the run after five seconds so a regression fails here
+# instead of hanging the suite.
+for kind in fifo zero; do
+  h="$tmp/report-$kind"; mkdir -p "$h/.config/nan"
+  if [ "$kind" = fifo ]; then mkfifo "$h/.config/nan/install_id"; else ln -s /dev/zero "$h/.config/nan/install_id"; fi
+  run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null &
+  run_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$run_pid" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$run_pid" 2>/dev/null; then
+    pkill -P "$run_pid" 2>/dev/null || true; kill "$run_pid" 2>/dev/null || true
+    fail "$kind at the id path: the install hung"
+  fi
+  wait "$run_pid" 2>/dev/null || true
+  [ -f "$h/.config/nan/install_id" ] && [[ $(head -c 64 "$h/.config/nan/install_id") =~ $uuid_re ]] || fail "$kind at the id path: not replaced by a new id"
+done
+
+# A link to a directory at the id's path is replaced by the new id, not
+# written through into the directory it points to.
+h="$tmp/report-linkdir"; mkdir -p "$h/.config/nan" "$h/elsewhere"
+ln -s "$h/elsewhere" "$h/.config/nan/install_id"
+run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64' >/dev/null || fail "link to a directory: report_install failed"
+[ ! -L "$h/.config/nan/install_id" ] && [ -f "$h/.config/nan/install_id" ] || fail "link to a directory: the link was not replaced"
+[ -z "$(ls -A "$h/elsewhere")" ] || fail "link to a directory: wrote into its target: $(ls -A "$h/elsewhere")"
+[ -e "$h/calls" ] || fail "link to a directory: no request was sent"
+
+# The id is written only into a HOME the running user owns. Root with its
+# own HOME (a container, `sudo -H`) creates and sends one like anyone.
+as_root='id() { if [ "${1:-}" = -u ]; then echo 0; else command id "$@"; fi; }'
+h="$tmp/report-root"
+out="$(run "$h" /bin/zsh Linux "$fake_curl; $as_root"'; report_install v0.2.1 linux amd64')" || fail "root: report_install failed"
+expect_eq "$out" "" "root: prints nothing"
+id="$(cat "$h/.config/nan/install_id")"
+[[ $id =~ $uuid_re ]] || fail "root with its own HOME: no id created"
+expect_has "$(cat "$h/body")" "\"install_id\":\"$id\"" "root with its own HOME: the id is sent"
+
+# Under `sudo` $HOME can still be the member's, and a root-owned
+# ~/.config/nan there would lock the CLI out of its own directory: nothing
+# is written, and an id that is not kept is not sent, so two such installs
+# never count twice.
+expect_eq "$(run "$tmp/mine" /bin/zsh Linux 'home_is_mine && echo yes')" yes "home_is_mine: a HOME the user owns"
+if [ "$(id -u)" != 0 ]; then
+  expect_eq "$(HOME=/ bash -c 'source "$1"; home_is_mine || echo no' _ "$installer")" no "home_is_mine: a HOME someone else owns"
+fi
+foreign_home='home_is_mine() { return 1; }'
+h="$tmp/report-foreign"
+for _ in 1 2; do
+  out="$(run "$h" /bin/zsh Linux "$fake_curl; $as_root; $foreign_home"'; report_install v0.2.1 linux amd64')" || fail "foreign HOME: report_install failed"
+  expect_eq "$out" "" "foreign HOME: prints nothing"
+done
+[ ! -e "$h/calls" ] || fail "foreign HOME without an id: a request was sent"
+[ ! -e "$h/.config" ] || fail "foreign HOME without an id: a file was written"
+# An id the member already keeps is sent from there too, the same every time.
+mkdir -p "$h/.config/nan"
+printf '0f8fad5b-d9cb-469f-a165-70867728950e\n' > "$h/.config/nan/install_id"
+for _ in 1 2; do
+  run "$h" /bin/zsh Linux "$fake_curl; $as_root; $foreign_home"'; report_install v0.2.1 linux amd64' >/dev/null
+  expect_has "$(cat "$h/body")" '"install_id":"0f8fad5b-d9cb-469f-a165-70867728950e"' "foreign HOME with an id: reused"
+done
+expect_eq "$(wc -l < "$h/calls" | tr -d ' ')" 2 "foreign HOME with an id: one request per install"
+
+# An id that cannot be kept is not sent: the next install would send another.
+if [ "$(id -u)" != 0 ]; then
+  h="$tmp/report-readonly"; mkdir -p "$h/.config"; chmod 500 "$h/.config"
+  out="$(run "$h" /bin/zsh Linux "$fake_curl"'; report_install v0.2.1 linux amd64; echo "rc=$?"')" || true
+  expect_eq "$out" "rc=0" "unwritable config: status 0 and silent"
+  [ ! -e "$h/calls" ] || fail "unwritable config: an id that was not kept was sent"
+  chmod 700 "$h/.config"
+fi
+
+# Installs at once agree on one id: the first to create the file wins and
+# the others read it back.
+h="$tmp/report-race"; mkdir -p "$h"
+record_id='curl() { while [ $# -gt 0 ]; do case "$1" in --data) printf "%s\n" "$2" >> "$HOME/sent" ;; esac; shift; done; }'
+for _ in 1 2 3 4 5 6 7 8; do
+  run "$h" /bin/zsh Linux "$record_id"'; report_install v0.2.1 linux amd64' >/dev/null &
+done
+wait
+id="$(cat "$h/.config/nan/install_id")"
+expect_eq "$(wc -l < "$h/sent" | tr -d ' ')" 8 "race: one request per install"
+expect_eq "$(grep -vc "\"install_id\":\"$id\"" "$h/sent" || true)" 0 "race: every install sent the id that was kept"
+ls "$h/.config/nan" | grep -q '\.' && fail "race: temporary files left: $(ls -a "$h/.config/nan")"
+
+# Opt-out: no request, nothing printed, nothing written.
+for optout in NAN_TELEMETRY=0 DO_NOT_TRACK=1; do
+  h="$tmp/optout-$optout"
+  out="$(run "$h" /bin/zsh Linux "$fake_curl; $optout report_install v0.2.1 linux amd64")" || fail "$optout: report_install failed"
+  expect_eq "$out" "" "$optout: prints nothing"
+  [ ! -e "$h/calls" ] || fail "$optout: a request was sent"
+  [ ! -e "$h/.config" ] || fail "$optout: a file was written"
+done
+
+# The endpoint is https, or http on this machine only (as the CLI's own
+# NAN_API_URL override); any other base sends nothing, and the URL reaches
+# curl as the value of --url.
+for base in http://example.com http://127.0.0.1.evil.test ftp://example.com file:///etc/passwd -oops \
+  http://127.0.0.1:80@example.com http://localhost:@example.com/ 'http://[::1]:1@example.com' https://user@example.com; do
+  h="$tmp/report-base-$(printf %s "$base" | tr -c 'A-Za-z0-9' _)"
+  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL='$base' report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
+  [ ! -e "$h/calls" ] || fail "base $base: a request was sent"
+done
+for base in http://127.0.0.1:8080 http://localhost:9 https://staging.example.com/ http://[::1]:7; do
+  h="$tmp/report-base-ok-$(printf %s "$base" | tr -c 'A-Za-z0-9' _)"
+  run "$h" /bin/zsh Linux "$fake_curl; NAN_API_URL='$base' report_install v0.2.1 linux amd64" >/dev/null || fail "base $base: report_install failed"
+  expect_eq "$(cat "$h/url" 2>/dev/null)" "${base%/}/api/cli/install" "base $base: sent to it"
+done
+h="$tmp/report-url-flag"
+run "$h" /bin/zsh Linux 'curl() { printf "%s\n" "$@" > "$HOME/args"; }; report_install v0.2.1 linux amd64' >/dev/null
+expect_eq "$(grep -A1 -x -- --url "$h/args" | tail -1)" "https://cloud-api.nan.builders/api/cli/install" "the URL is the value of --url"
+
+# A failing endpoint changes nothing: status 0, nothing printed.
+h="$tmp/report-fail"
+out="$(run "$h" /bin/zsh Linux 'curl() { echo "curl: (22) The requested URL returned error: 500" >&2; return 22; }; report_install v0.2.1 linux amd64; echo "rc=$?"')" || true
+expect_eq "$out" "rc=0" "failing endpoint: status 0 and silent"
+
+# A slow endpoint: the real curl against a socket that never answers gives
+# up after two seconds, silently. Needs python3 for the socket.
+if command -v python3 >/dev/null 2>&1; then
+  h="$tmp/report-slow"; mkdir -p "$h"
+  python3 -c 'import socket,sys,time
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(8)
+open(sys.argv[1],"w").write(str(s.getsockname()[1])); time.sleep(30)' "$h/port" &
+  slow_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$h/port" ] && break; sleep 0.2; done
+  started=$SECONDS
+  out="$(run "$h" /bin/zsh Linux "NAN_API_URL=http://127.0.0.1:$(cat "$h/port") report_install v0.2.1 linux amd64; echo \"rc=\$?\"")" || true
+  elapsed=$((SECONDS - started))
+  kill "$slow_pid" 2>/dev/null || true
+  wait "$slow_pid" 2>/dev/null || true
+  expect_eq "$out" "rc=0" "slow endpoint: status 0 and silent"
+  [ "$elapsed" -le 4 ] || fail "slow endpoint: took ${elapsed}s, want at most 4"
+fi
+
 if [ "$failures" -ne 0 ]; then
   printf '%d failure(s)\n' "$failures" >&2
   exit 1

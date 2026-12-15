@@ -32,6 +32,9 @@ const (
 type ExitError struct {
 	Code int
 	Err  error
+	// Kind, when set, is the telemetry error kind (one of
+	// telemetry.ErrorKinds) for codes that more than one kind shares.
+	Kind string
 }
 
 func (e *ExitError) Error() string {
@@ -46,6 +49,14 @@ func (e *ExitError) Unwrap() error { return e.Err }
 func exitf(code int, format string, args ...any) *ExitError {
 	return &ExitError{Code: code, Err: fmt.Errorf(format, args...)}
 }
+
+// flagError is cobra refusing a flag. It prints and exits exactly as the
+// error it wraps, and tells telemetry it was a usage mistake even on
+// commands that exit 1.
+type flagError struct{ err error }
+
+func (e *flagError) Error() string { return e.err.Error() }
+func (e *flagError) Unwrap() error { return e.err }
 
 func usageErrorf(format string, args ...any) *ExitError {
 	return exitf(exitUsage, format, args...)
@@ -118,7 +129,7 @@ func apiExit(err error, cred credential) *ExitError {
 		}
 		return usageErrorf("%s", msg)
 	case 401:
-		return exitf(exitAuth, "%v", session.ErrNotLoggedIn)
+		return exitf(exitAuth, "%w", session.ErrNotLoggedIn)
 	case 403:
 		return exitf(exitAuth, "%s", msg)
 	case 404:

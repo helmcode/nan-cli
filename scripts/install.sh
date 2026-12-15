@@ -301,6 +301,102 @@ warn_if_shadowed() {
   fi
 }
 
+# new_uuid prints a random (version 4) UUID in lowercase, the form the CLI
+# reads back. od and tr, so it works on bash 3.2 and without uuidgen.
+new_uuid() {
+  local h
+  h="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || return 1
+  [ "${#h}" -eq 32 ] || return 1
+  printf '%s-%s-4%s-%x%s-%s\n' "${h:0:8}" "${h:8:4}" "${h:13:3}" \
+    $(((0x${h:16:1} & 3) | 8)) "${h:17:3}" "${h:20:12}"
+}
+
+# read_install_id <file> prints the id in <file> when it is a valid,
+# lowercase, non-nil UUID, and nothing otherwise. Always status 0. Only a
+# regular file is read, and at most 64 bytes of it, so a FIFO or a link to
+# /dev/zero left at that path cannot hang the install.
+read_install_id() {
+  local id="" uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  if [ -f "$1" ] && [ -r "$1" ]; then
+    id="$(head -c 64 "$1" 2>/dev/null | head -n 1 | tr -d '[:space:]')" || id=""
+  fi
+  if [[ $id =~ $uuid_re ]] && [ "$id" != 00000000-0000-0000-0000-000000000000 ]; then
+    printf '%s' "$id"
+  fi
+  return 0
+}
+
+# home_is_mine succeeds when $HOME belongs to whoever runs the installer.
+# Under `sudo` it can still be the member's, and a root-owned ~/.config/nan
+# there would lock the CLI out of its own directory, so the installer writes
+# no id into a HOME it does not own. Root with its own HOME (a container,
+# `sudo -H`) passes, and creating the id there is as safe as for anyone.
+home_is_mine() { [ -O "$HOME" ]; }
+
+# create_install_id <file> writes a new id to <file>, only for the member
+# (umask 077), unless a valid one is already there. A missing file is created
+# with a hard link, which fails instead of overwriting when another install
+# or the CLI (which creates it the same way) got there first: that id is the
+# one kept. Read the file back for the id that won. Always status 0.
+create_install_id() {
+  (
+    umask 077
+    mkdir -p "$(dirname "$1")" || exit 1
+    new_uuid > "$1.$$" || { rm -f "$1.$$"; exit 1; }
+    # Existence first: a file that exists only ever goes from invalid to
+    # valid, so checking it before its content never replaces an id another
+    # run has just linked.
+    if [ -e "$1" ] || [ -L "$1" ]; then
+      if [ -z "$(read_install_id "$1")" ]; then
+        # mv onto a link to a directory would move into the directory:
+        # replace the link itself, as the CLI does.
+        if [ -L "$1" ] && [ -d "$1" ]; then rm -f "$1"; fi
+        mv -f "$1.$$" "$1"
+      fi
+    else
+      ln "$1.$$" "$1"
+    fi
+    rm -f "$1.$$"
+  ) >/dev/null 2>&1 || true
+}
+
+# report_install <version> <os> <arch> tells nan.builders that the CLI was
+# installed, so installs that never sign in are counted. The request carries
+# a random install id, the version, the OS and the architecture, and nothing
+# else. The id is the one in ~/.config/nan/install_id, shared with the CLI,
+# so a reinstall or an update is not a new install; an id that cannot be kept
+# there is never sent, because the next install would send another. Best
+# effort: two seconds at most, every failure ignored, nothing printed.
+# NAN_TELEMETRY=0 or DO_NOT_TRACK=1 turns it off.
+report_install() {
+  local version="${1#v}" os="$2" arch="$3" id_file="$HOME/.config/nan/install_id" install_id
+  local version_re='^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'
+  local base="${NAN_API_URL:-https://cloud-api.nan.builders}"
+  local local_re='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/|$)'
+  [ "${NAN_TELEMETRY:-}" != 0 ] || return 0
+  [ "${DO_NOT_TRACK:-}" != 1 ] || return 0
+  [[ $version =~ $version_re ]] || return 0
+  [ "$os" != darwin ] || os=macos
+  # Like the CLI's own override: https, or http only on this machine. Anything
+  # else sends nothing. No user info: curl would read
+  # http://127.0.0.1:80@host as a login for host.
+  [[ $base != *@* ]] || return 0
+  [[ $base == https://* || $base =~ $local_re ]] || return 0
+  base="${base%/}"
+
+  install_id="$(read_install_id "$id_file")"
+  if [ -z "$install_id" ]; then
+    home_is_mine || return 0
+    create_install_id "$id_file"
+    install_id="$(read_install_id "$id_file")"
+    [ -n "$install_id" ] || return 0
+  fi
+
+  curl -fsS -o /dev/null --max-time 2 -X POST -H 'Content-Type: application/json' \
+    --data "{\"install_id\":\"$install_id\",\"app_version\":\"$version\",\"os\":\"$os\",\"arch\":\"$arch\"}" \
+    --url "$base/api/cli/install" >/dev/null 2>&1 || true
+}
+
 main() {
   local os arch version archive url checksums_url expected_checksum existing_nan
 
@@ -345,6 +441,7 @@ main() {
   log "installed ${BOLD}${version}${RESET} to ${INSTALL_DIR}/nan"
   warn_if_shadowed "$existing_nan" "$INSTALL_DIR"
   check_path "$INSTALL_DIR"
+  report_install "$version" "$os" "$arch" || true
 }
 
 if [ -z "${BASH_SOURCE[0]:-}" ] || [ "${BASH_SOURCE[0]}" = "$0" ]; then
