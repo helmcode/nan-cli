@@ -41,19 +41,19 @@ var background = func(f func()) { go f() }
 // fire-and-forget.
 var sends, signIns sync.WaitGroup
 
-// Wait holds the process, for at most max, until the sends that follow a
+// Wait holds the process, for at most limit, until the sends that follow a
 // sign-in are done, so a short `nan auth login` does not exit before its
 // cli_start reaches the platform. It returns at once when none is pending.
-func Wait(max time.Duration) { waitFor(&signIns, max) }
+func Wait(limit time.Duration) { waitFor(&signIns, limit) }
 
 // Drain waits, at most flushTimeout, for every background send, the
 // ordinary ones included. For tests, so that no send outlives them.
 func Drain() { waitFor(&sends, flushTimeout+time.Second) }
 
-func waitFor(wg *sync.WaitGroup, max time.Duration) {
+func waitFor(wg *sync.WaitGroup, limit time.Duration) {
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
-	t := time.NewTimer(max)
+	t := time.NewTimer(limit)
 	defer t.Stop()
 	select {
 	case <-done:
