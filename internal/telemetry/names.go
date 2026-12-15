@@ -14,8 +14,6 @@ var Commands = []string{
 	"automations ls", "automations rm", "automations run", "automations show",
 	"automations triggers", "automations triggers add", "automations triggers edit",
 	"automations triggers ls", "automations triggers rm", "automations triggers rotate",
-	"context", "context create", "context edit", "context ls", "context pull",
-	"context push", "context rm", "context show",
 	"me",
 	"metrics", "metrics usage",
 	"notifications", "notifications add", "notifications deliveries",

@@ -91,8 +91,6 @@ func TestErrorKindReadsTheErrorNotItsText(t *testing.T) {
 		// Not being signed in is its own kind, however the error was built.
 		{notSignedIn(), exitAuth, "not_logged_in"},
 		{apiExit(&api.APIError{Status: 401}, credential{}), exitAuth, "not_logged_in"},
-		// exitDataErr shares exitAuth's code but is not an auth error.
-		{dataErrorf("too many files"), exitDataErr, "other"},
 		// A flag error on a command that exits 1 is still a usage mistake.
 		{&flagError{err: errors.New("unknown flag: --bogus")}, 1, "usage"},
 		{exitf(exitConfig, "no key"), exitConfig, "config"},

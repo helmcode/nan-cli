@@ -50,15 +50,6 @@ func exitf(code int, format string, args ...any) *ExitError {
 	return &ExitError{Code: code, Err: fmt.Errorf(format, args...)}
 }
 
-// dataErrorf is a refusal of content (exitDataErr). Its exit code is also
-// exitAuth's, so it names its own telemetry kind instead of being read as
-// an auth error.
-func dataErrorf(format string, args ...any) *ExitError {
-	e := exitf(exitDataErr, format, args...)
-	e.Kind = "other"
-	return e
-}
-
 // flagError is cobra refusing a flag. It prints and exits exactly as the
 // error it wraps, and tells telemetry it was a usage mistake even on
 // commands that exit 1.
