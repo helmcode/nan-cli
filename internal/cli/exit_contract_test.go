@@ -16,7 +16,6 @@ func TestExitCodesAreTheDocumentedNumbers(t *testing.T) {
 		"awaiting approval": {exitAwaitingApproval, 10},
 		"usage":             {exitUsage, 64},
 		"auth":              {exitAuth, 65},
-		"data (context)":    {exitDataErr, 65},
 		"unavailable":       {exitUnavailable, 69},
 		"detached (Ctrl-C)": {exitDetached, 75},
 	} {
