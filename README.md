@@ -459,7 +459,7 @@ was waiting. `NAN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off.
 
 ## Build from source
 
-Requires Go 1.26.11+ ([mise](https://mise.jdx.dev/) recommended), the version
+Requires Go 1.26.12+ ([mise](https://mise.jdx.dev/) recommended), the version
 in `go.mod`, which is where the standard library carries the current security
 fixes:
 
