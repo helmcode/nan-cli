@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -226,6 +227,7 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // Keep the full public wire shape for agents. The terminal uses just the
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
+	Events                         []gpuObservation `json:"startup_events"`
 	ID, Model, Region, GPU         string
 	Status, Compatibility, Failure string
 	FailureCode                    string `json:"failure_code"`
@@ -360,7 +362,7 @@ func gpuPublicField(field string) bool {
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
 		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
 		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
-		"learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "has_checkpoint":
+		"learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "has_checkpoint":
 		return true
 	}
 	return false
@@ -398,6 +400,10 @@ func gpuPublicValue(value any, depth int) bool {
 		for key, item := range v {
 			if !gpuPublicField(key) {
 				delete(v, key)
+				continue
+			}
+			if key == "startup_events" {
+				v[key] = gpuObservations(item)
 				continue
 			}
 			if text, ok := item.(string); ok {
@@ -460,6 +466,50 @@ func (v gpuViewData) offer(p *Printer) {
 	v.warnings(p)
 }
 
+// Observations are public codes and timestamps, never infrastructure logs.
+type gpuObservation struct {
+	Code string    `json:"code"`
+	At   time.Time `json:"at"`
+}
+
+var gpuActivity = map[string]string{
+	"image_download":  "Downloading runtime files",
+	"image_extract":   "Preparing runtime files",
+	"runtime_started": "Runtime started",
+	"engine_init":     "Initializing inference engine",
+	"weights_loading": "Loading model weights",
+	"weights_loaded":  "Model weights loaded",
+	"compiling":       "Compiling model",
+	"warmup":          "Warming up",
+	"adapter_loaded":  "Adapter loaded",
+	"gpu_memory":      "Insufficient GPU memory",
+	"disk_full":       "Insufficient disk space",
+	"context_memory":  "Insufficient memory for the chosen context",
+	"adapter_error":   "Adapter could not load",
+	"model_access":    "Model access failed",
+	"comms_error":     "GPU communication failed",
+	"weights_error":   "Model weights could not load",
+}
+
+func gpuObservations(value any) []gpuObservation {
+	items, _ := value.([]any)
+	events := make([]gpuObservation, 0, len(items))
+	for _, item := range items {
+		row, _ := item.(map[string]any)
+		code, _ := row["code"].(string)
+		stamp, _ := row["at"].(string)
+		if _, ok := gpuActivity[code]; !ok {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			continue
+		}
+		events = append(events, gpuObservation{Code: code, At: at.UTC()})
+	}
+	return events
+}
+
 func (v gpuViewData) progress(p *Printer) {
 	if v.FailureCode != "" {
 		v.Failure = v.FailureCode
@@ -470,7 +520,15 @@ func (v gpuViewData) progress(p *Printer) {
 	}
 	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
 	if v.Job != nil {
-		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s  %d/%d  checkpoint %t  artifact %d bytes", v.Job.Kind, v.JobState, v.Step, v.Total, v.Checkpoint, v.Bytes)))
+		steps := ""
+		if v.Total > 0 {
+			steps = fmt.Sprintf("  %d/%d", v.Step, v.Total)
+		}
+		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s%s  checkpoint %t  artifact %d bytes", v.Job.Kind, v.JobState, steps, v.Checkpoint, v.Bytes)))
+		if (v.JobState == "loading" || v.JobState == "failed") && len(v.Events) > 0 {
+			last := v.Events[len(v.Events)-1]
+			p.Line(fmt.Sprintf("  Last startup activity  %s  %s", last.At.Format("2006-01-02 15:04:05 UTC"), gpuActivity[last.Code]))
+		}
 	} else if validGPUID(v.EndpointID) {
 		p.Line("  dedicated/" + v.EndpointID)
 	}
