@@ -1,0 +1,174 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestGPUApprovalCode(t *testing.T) {
+	for _, code := range []string{"00000012ABCD", "not-a-code", "00000012ABCDE"} {
+		t.Run(code, func(t *testing.T) {
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(403)
+				_, _ = fmt.Fprintf(w, `{"error":"gpu_cli_approval_required","session_code":"%s"}`, code)
+			}, "status", "--json")
+			if err == nil || out != "" || strings.Contains(err.Error(), code) != (len(code) == 12) || !strings.Contains(err.Error(), "CLI access") {
+				t.Errorf("guidance %v", err)
+			}
+		})
+	}
+}
+
+func TestGPUJobQuote(t *testing.T) {
+	for _, tc := range []struct{ name, args, model, job string }{
+		{"simulation", "simulation --diffusion 0.000001 --seed 0 --steps 10", "", `{"kind":"simulation","diffusion":1e-6,"seed":0,"steps":10}`},
+		{"quantize", "quantize test/model", `"model":"test/model",`, `{"kind":"quantize"}`},
+		{"training", "train test/model --steps 10 --sequence-length 512 --learning-rate 0.001 --data-id " + gpuID, `"model":"test/model",`, `{"kind":"train","steps":10,"sequence_length":512,"learning_rate":0.001,"data_id":"` + gpuID + `"}`},
+		{"fine tuning", "finetune test/model --rank 8 --data-id " + gpuID, `"model":"test/model",`, `{"kind":"finetune","rank":8,"data_id":"` + gpuID + `"}`},
+		{"pairs", "abliterate test/model --sequence-length 768 --data-id " + gpuID, `"model":"test/model",`, `{"kind":"abliterate","sequence_length":768,"data_id":"` + gpuID + `"}`},
+		{"resume", "train --resume-from " + gpuID, "", `{"kind":"train","resume_from":"` + gpuID + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := `{` + tc.model + `"currency":"eur","billing_mode":"allocation","minutes":5,"spot":true,"job":` + tc.job + `}`
+			args := append([]string{"jobs", "quote", "--minutes", "5", "--spot"}, strings.Fields(tc.args)...)
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if r.Method != "POST" || r.URL.RequestURI() != "/api/gpu/jobs/quotes?regions=2" || !sameGPUJSON(string(body), want) {
+					t.Errorf("job quote %s, want %s", body, want)
+				}
+				_, _ = io.WriteString(w, `{"currency":"eur","quotes":[{"id":"`+gpuID+`","max_cost_micros":342000,"job":`+tc.job+`}]}`)
+			}, args...)
+			if err != nil || !strings.Contains(out, "0.342000") {
+				t.Errorf("quote %q, err %v", out, err)
+			}
+		})
+	}
+}
+
+func TestGPUUpload(t *testing.T) {
+	var pairs strings.Builder
+	for i := range 128 {
+		_, _ = fmt.Fprintf(&pairs, `{"positive":"a%d","negative":"b%d"}`+"\n", i, i)
+	}
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"training", `{"text":"private"}` + "\n", true},
+		{"pairs", pairs.String(), true},
+		{"empty", "", false},
+		{"oversize", strings.Repeat("x", 8<<20+1), false},
+		{"wrong schema", `{"secret":"private"}`, false},
+		{"missing pair", `{"positive":"aa","negative":"bb"}`, false},
+		{"duplicate pairs", pairs.String() + pairs.String(), false},
+		{"blank line", `{"text":"private"}` + "\n\n", false},
+		{"overlong line", `{"text":"` + strings.Repeat("a", 65536) + `"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "private.jsonl")
+			if err := os.WriteFile(file, []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if !tc.ok || r.Method != "POST" || r.URL.Path != "/api/gpu/jobs/data" || r.Header.Get("Content-Type") != "application/octet-stream" || r.Header.Get("Authorization") != "Bearer session" || string(body) != tc.data {
+					t.Error("wrong upload")
+				}
+				w.WriteHeader(201)
+				_, _ = io.WriteString(w, `{"id":"`+gpuID+`"}`)
+			}, "jobs", "upload", file, "--json")
+			if (err == nil) != tc.ok || tc.ok && !strings.Contains(out, gpuID) || strings.Contains(out+fmt.Sprint(err), "private") {
+				t.Errorf("upload %q, err %v", out, err)
+			}
+		})
+	}
+}
+
+func TestGPUArtifact(t *testing.T) {
+	const part = 8 << 20
+	block := bytes.Repeat([]byte{1}, part)
+	for _, mode := range []string{"ok", "short", "oversize", "unavailable", "wrong type", "redirect", "existing", "running"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "archive.tar")
+			if mode == "existing" {
+				if err := os.WriteFile(dest, []byte("original"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if mode == "existing" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer session" {
+					t.Error("unexpected request")
+				}
+				switch r.URL.RequestURI() {
+				case "/api/gpu/jobs/" + gpuID:
+					size := part + 3
+					if mode == "unavailable" {
+						size = 0
+					}
+					state := "done"
+					if mode == "running" {
+						state = "running"
+					}
+					_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job_state":"%s","artifact_bytes":%d}}`, gpuID, state, size)
+				case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+					if mode == "redirect" {
+						http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+						return
+					}
+					if mode == "wrong type" {
+						w.Header().Set("Content-Type", "text/html")
+					} else {
+						w.Header().Set("Content-Type", "application/octet-stream")
+					}
+					_, _ = w.Write(block)
+				case "/api/gpu/jobs/" + gpuID + "/artifact?part=1":
+					w.Header().Set("Content-Type", "application/octet-stream")
+					switch mode {
+					case "short":
+						_, _ = io.WriteString(w, "ab")
+					case "oversize":
+						_, _ = io.WriteString(w, "abcd")
+					default:
+						_, _ = io.WriteString(w, "abc")
+					}
+				default:
+					t.Errorf("unexpected artifact route %s", r.URL.RequestURI())
+				}
+			}
+			out, err := runGPU(t, "session", serve, "jobs", "download", gpuID, "--out", dest, "--json")
+			b, readErr := os.ReadFile(dest)
+			switch mode {
+			case "ok":
+				if err != nil || readErr != nil || len(b) != part+3 || !bytes.Equal(b[:part], block) || string(b[part:]) != "abc" || !strings.Contains(out, "8388611") {
+					t.Errorf("invalid artifact %q, error %v", out, err)
+				}
+			case "existing":
+				if err == nil || string(b) != "original" {
+					t.Error("overwrote the destination")
+				}
+			default:
+				files, _ := os.ReadDir(dir)
+				if err == nil || out != "" || !os.IsNotExist(readErr) || len(files) != 0 {
+					t.Errorf("download left partial file or reported success: %v, %v", files, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGPUJobFailureCode(t *testing.T) {
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job":{"kind":"train"},"job_state":"failed","failure_code":"invalid_dataset"}}`, gpuID)
+	}, "jobs", "show", gpuID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "failed job", out, "failed", "invalid_dataset")
+}

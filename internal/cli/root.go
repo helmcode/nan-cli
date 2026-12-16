@@ -100,6 +100,7 @@ func NewRootCmd() *cobra.Command {
 		meCmd,
 		metricsCmd,
 		newSetupCmd(get),
+		newGPUCmd(get),
 		runCmd,
 		runsCmd,
 		automationsCmd,
