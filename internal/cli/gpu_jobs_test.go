@@ -170,7 +170,7 @@ func TestGPUJobFailureCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "failed job", out, "failed", "invalid_dataset")
+	wantAll(t, "failed job", out, "failed", "invalid_dataset", "at least two tokens")
 }
 
 func TestGPUJobObservations(t *testing.T) {
@@ -210,5 +210,25 @@ func TestGPUJobObservationTime(t *testing.T) {
 	}, "jobs", "show", gpuID)
 	if err != nil || !strings.Contains(out, "09:00:02 UTC") || !strings.Contains(out, "Runtime started") {
 		t.Errorf("%q %v", out, err)
+	}
+}
+
+func TestGPUJobDataGuidance(t *testing.T) {
+	for _, kind := range []string{"train", "finetune", "abliterate"} {
+		handler := func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job":{"kind":"%s"},"job_state":"failed","failure_code":"invalid_dataset"}}`, gpuID, kind)
+		}
+		out, err := runGPU(t, "session", handler, "jobs", "show", gpuID)
+		want := "at least two tokens"
+		if kind == "abliterate" {
+			want = "--sequence-length. Remove every occurrence of <|"
+		}
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("%q %v", out, err)
+		}
+		out, err = runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
+		if err != nil || strings.Contains(out, want) || !strings.Contains(out, "invalid_dataset") {
+			t.Errorf("%q %v", out, err)
+		}
 	}
 }

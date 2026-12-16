@@ -207,6 +207,8 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{400, "invalid_checkpoint", "checkpoint"},
 		{409, "quote_type_mismatch", "jobs launch"},
 		{400, "invalid_job_inputs", "dataset"},
+		{400, "invalid_dataset", "For abliteration only"},
+		{422, "architecture_unsupported", "tokenizer"},
 		{503, "job_storage_unavailable", "storage"},
 		{409, "job_storage_unavailable", "128 GiB"},
 	} {

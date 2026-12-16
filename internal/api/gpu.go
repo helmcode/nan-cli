@@ -106,8 +106,12 @@ func (c *Client) gpuError(resp *http.Response) error {
 		err.Message = "check Hugging Face repository access and the token saved in Dedicated GPU"
 	case "no_capacity", "no_capacity_for_hardware_floor":
 		err.Message = "no compatible GPU available, try another region or quote later"
-	case "invalid_dataset", "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",
-		"architecture_unsupported", "invalid_lora", "lora_unsupported", "lora_mismatch",
+	case "invalid_dataset":
+		err.Message = "invalid dataset. Use UTF-8 JSONL without a BOM, no duplicate JSON keys and nonempty text. Limit each line to 64 KiB and the file to 8 MiB. For training or fine-tuning, use one text field per row with at least two tokens. For abliteration only, use 128 to 512 positive/negative pairs without <| and keep all prompts distinct after tokenization. Each prompt including the chat template must fit within --sequence-length"
+	case "architecture_unsupported":
+		err.Message = "the selected model or tokenizer is incompatible with this operation. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
+	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",
+		"invalid_lora", "lora_unsupported", "lora_mismatch",
 		"invalid_region", "invalid_minutes", "invalid_key_name", "rate_limited", "key_limit", "endpoint_limit",
 		"context_exceeds_model", "not_found", "checkpoint_unavailable", "artifact_unavailable":
 		err.Message = strings.ReplaceAll(wire.Error, "_", " ")
