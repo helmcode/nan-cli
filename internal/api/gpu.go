@@ -1,0 +1,172 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Dedicated GPUs use the CLI session as a bearer. The browser grants this
+// particular session access. Never fall back to a cookie or inference key.
+func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, binary bool) (*http.Response, error) {
+	if c.token == "" {
+		return nil, ErrSessionExpired
+	}
+	var payload io.Reader
+	contentType := "application/json"
+	switch value := body.(type) {
+	case []byte:
+		payload = bytes.NewReader(value)
+		contentType = "application/octet-stream"
+	case nil:
+	default:
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		payload = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/api/gpu"+path, payload)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", userAgent())
+	req.Header.Set("Accept", "application/json")
+	if binary {
+		req.Header.Set("Accept", "application/octet-stream")
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, unreachable(err)
+	}
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+		return resp, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
+	}
+	return nil, c.gpuError(resp)
+}
+
+var gpuSessionCode = regexp.MustCompile(`^[0-9A-F]{12}$`)
+
+func (c *Client) gpuError(resp *http.Response) error {
+	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
+	var wire struct {
+		Error       string
+		SessionCode string `json:"session_code"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&wire)
+	err := &Error{Status: resp.StatusCode}
+	switch wire.Error {
+	case "gpu_cli_approval_required":
+		code := ""
+		if gpuSessionCode.MatchString(wire.SessionCode) {
+			code = " " + wire.SessionCode
+		}
+		err.Message = "approve this CLI session" + code + " for up to 24 hours at " + c.AppURL() + "/gpu under Dedicated GPU > API Keys > CLI access"
+	case "browser_session_required":
+		err.Message = "run nan auth login and approve the new session under Dedicated GPU > API Keys > CLI access"
+	case "quote_expired", "quote_terms_outdated":
+		err.Message = "quote expired or changed, request a new quote and review the price"
+	case "quote_type_mismatch":
+		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote"
+	case "invalid_checkpoint":
+		err.Message = "resume requires a failed or stopped job with an available checkpoint of the same kind"
+	case "invalid_job_inputs":
+		err.Message = "check dataset and checkpoint ownership, format and expiry (more than three hours must remain)"
+	case "job_storage_unavailable":
+		err.Message = "job storage unavailable, try again later"
+	case "spend_limit_required":
+		err.Message = "quote exceeds --max-eur or allows renewal, request a capped quote within your approved budget"
+	case "insufficient_balance":
+		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"
+	case "compatibility_consent_required":
+		err.Message = "unverified model, review compatibility before using --accept-unverified"
+	case "hf_consent_required":
+		err.Message = "restricted weights, review the sharing terms before using --accept-restricted"
+	case "hf_access_required", "hf_gated", "hf_invalid_token":
+		err.Message = "check Hugging Face repository access and the token saved in Dedicated GPU"
+	case "no_capacity", "no_capacity_for_hardware_floor":
+		err.Message = "no compatible GPU available, try another region or quote later"
+	case "invalid_dataset", "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",
+		"architecture_unsupported", "invalid_lora", "lora_unsupported", "lora_mismatch",
+		"invalid_region", "invalid_minutes", "invalid_key_name", "rate_limited", "key_limit", "endpoint_limit",
+		"context_exceeds_model", "not_found", "checkpoint_unavailable", "artifact_unavailable":
+		err.Message = strings.ReplaceAll(wire.Error, "_", " ")
+	default:
+		err.Message = fmt.Sprintf("Dedicated GPU request failed (HTTP %d). Check nan gpu status", resp.StatusCode)
+	}
+	return err
+}
+
+func (c *Client) GPU(ctx context.Context, method, path string, body, out any) error {
+	resp, err := c.gpuRequest(ctx, method, path, body, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxResponseBytes || json.Unmarshal(b, out) != nil {
+		return errors.New("invalid response from Dedicated GPU")
+	}
+	return nil
+}
+
+const GPUChunkSize = 8 << 20
+
+func (c *Client) GPUArtifact(ctx context.Context, id string, size int64, dst io.Writer) error {
+	if size <= 0 {
+		return errors.New("no artifact available for this job")
+	}
+	// Match the job store limit of 8192 parts per object.
+	if size > 8192*int64(GPUChunkSize) {
+		return errors.New("artifact exceeds the 64 GiB limit")
+	}
+	for part := 0; size > 0; part++ {
+		path := "/jobs/" + url.PathEscape(id) + "/artifact?part=" + strconv.Itoa(part)
+		want := min(size, GPUChunkSize)
+		if err := c.copyGPUPart(ctx, path, dst, want); err != nil {
+			return fmt.Errorf("artifact part %d: %w", part, err)
+		}
+		size -= want
+	}
+	return nil
+}
+
+func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, want int64) error {
+	resp, err := c.gpuRequest(ctx, http.MethodGet, path, nil, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/octet-stream" || resp.StatusCode != http.StatusOK {
+		return errors.New("expected a binary response")
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, want+1))
+	if err != nil {
+		return err
+	}
+	if n != want {
+		return errors.New("unexpected size")
+	}
+	return nil
+}

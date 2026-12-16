@@ -152,6 +152,90 @@ nan setup status                            # what is configured right now
 nan setup remove                            # take NaN back out of every tool
 ```
 
+## Dedicated GPUs
+
+Run `nan auth login`, then `nan gpu status`. Match the session code under
+[Dedicated GPU](https://cloud.nan.builders/gpu) > API Keys > CLI access.
+Approval lasts up to 24 hours and ends when the session expires or is revoked.
+GPU commands use this CLI session even when `NAN_TOKEN` is set. Manage credit
+and Hugging Face access in the portal.
+
+### Inference
+
+```bash
+nan gpu status
+nan gpu check owner/model
+nan gpu quote owner/model --minutes 15 --region Europe --json
+```
+
+A quote reserves no credit. Inspect the GPU, region, expiry and total
+`max_cost_micros` before choosing an offer. One EUR is 1,000,000 micros.
+For an adapter, use `--lora owner/adapter` on both check and quote.
+
+**Launch spends GPU credit.** Pass the chosen quote ID and a maximum total
+in EUR, with up to six decimal places. Billing includes startup from
+allocation and release until verified. The CLI accepts 5 to 120 minutes.
+Spot can be interrupted. There is no automatic replacement or renewal.
+For restricted weights or unverified compatibility, review the warnings and
+the consent flags in `nan gpu launch --help` before proceeding.
+
+**If a launch times out or returns an unreadable response, billing may have
+started.** Run `nan gpu status` for inference or `nan gpu jobs ls` for jobs.
+Check for an existing allocation before retrying or requesting a new quote.
+
+```bash
+nan gpu launch QUOTE_ID --max-eur 1.25
+nan gpu status --json
+nan gpu stop DEPLOYMENT_ID
+```
+
+Check status until the endpoint is ready or the stop is confirmed. Send your
+dedicated inference key only to `https://api.nan.builders/dedicated/v1` with
+model `dedicated/ENDPOINT_ID`. A key can access your dedicated endpoints.
+Creation requires a new file, mode 0600 on Unix. The CLI never prints the key,
+even with `--json`. Keep the file outside repositories.
+
+```bash
+nan gpu keys ls
+nan gpu keys create workstation --out "$HOME/.config/nan/gpu.key"
+nan gpu keys revoke KEY_ID
+```
+
+### Managed jobs
+
+```bash
+nan gpu jobs upload ./train.jsonl --json
+nan gpu jobs quote finetune owner/model --minutes 30 --data-id DATA_ID --rank 8
+nan gpu jobs quote simulation --minutes 5 --steps 100 --seed 7
+```
+
+Only upload data you may share with the rented GPU. Use UTF-8 JSONL without
+a BOM, up to 8 MiB total and 64 KiB per line including the newline. Use one `{"text":"..."}` per line for `train` and `finetune`. For
+`abliterate`, supply 128 to 512 `{"positive":"...","negative":"..."}`
+pairs with unique prompts. `quantize` needs a model only. The Monte Carlo
+simulation runs without a model or dataset. See `nan gpu jobs quote --help`
+for settings.
+
+Choose a quote and approve its cost before the paid launch.
+
+```bash
+nan gpu jobs launch QUOTE_ID --max-eur 1.25
+nan gpu jobs ls
+nan gpu jobs show JOB_ID --json
+nan gpu jobs download JOB_ID --out result.tar
+```
+
+Use `nan gpu jobs stop JOB_ID` to request a final stop. Download when
+`job_state` is `done` and `artifact_bytes` is positive. The CLI checks each
+part's size and content type and never overwrites or extracts the archive.
+Save keys and archives on a filesystem that supports hard links.
+After an interruption, wait until the rental's `status` is `failed` or
+`stopped`. If `has_checkpoint` is true, request a new quote with
+`nan gpu jobs quote KIND --resume-from JOB_ID --minutes 15`.
+This reuses saved settings and requires a separate paid launch.
+Completed uploads, checkpoints and artifacts expire after 24 hours.
+Job inputs need more than three hours remaining at quote and launch.
+
 ## Agent runs
 
 `nan run` starts an agent (Pi, Pi + Gentle Shell or Hermes) in one of your

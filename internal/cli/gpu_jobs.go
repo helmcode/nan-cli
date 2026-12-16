@@ -1,0 +1,230 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/api"
+)
+
+type gpuJobSpec struct {
+	Kind      string  `json:"kind"`
+	DataID    string  `json:"data_id,omitempty"`
+	Resume    string  `json:"resume_from,omitempty"`
+	Steps     int     `json:"steps,omitempty"`
+	Length    int     `json:"sequence_length,omitempty"`
+	Rate      float64 `json:"learning_rate,omitempty"`
+	Rank      int     `json:"rank,omitempty"`
+	Seed      *int    `json:"seed,omitempty"`
+	Diffusion float64 `json:"diffusion,omitempty"`
+}
+
+func (g gpuCommands) jobs() *cobra.Command {
+	jobs := &cobra.Command{
+		Use:   "jobs",
+		Short: "Manage training, fine-tuning, simulation, quantization and abliteration",
+		Example: `  nan gpu jobs upload ./train.jsonl
+  nan gpu jobs quote finetune owner/model --minutes 30 --data-id DATA_ID
+  nan gpu jobs quote simulation --minutes 5 --steps 100
+  nan gpu jobs launch QUOTE_ID --max-eur 1.25
+  nan gpu jobs show JOB_ID
+  nan gpu jobs download JOB_ID --out result.tar`,
+	}
+	list := g.command("ls", "List jobs, checkpoints and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		return gpuQuery(c.Context(), a, "/jobs", nil)
+	})
+	show := g.command("show JOB_ID", "Show job progress and artifact availability", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		return gpuQuery(c.Context(), a, "/jobs/"+args[0], nil)
+	})
+	upload := g.command("upload FILE", "Upload JSONL data up to 8 MiB", cobra.ExactArgs(1), gpuUpload)
+	upload.Long = `Upload JSONL with one {"text":"..."} per line for train or finetune.
+For abliterate use 128 to 512 distinct {"positive":"...","negative":"..."}
+pairs. Only upload data you have permission to share with the rented GPU.`
+	var out string
+	download := g.command("download JOB_ID", "Save the artifact as a private tar archive without extracting it", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		var result struct{ Job gpuViewData }
+		err := gpuSave(out, func(f *os.File) error {
+			if err := a.client.GPU(c.Context(), http.MethodGet, "/jobs/"+args[0], nil, &result); err != nil {
+				return err
+			}
+			if !strings.EqualFold(result.Job.ID, args[0]) {
+				return errors.New("job ID mismatch")
+			}
+			if result.Job.JobState != "done" {
+				return errors.New("artifact not ready, check nan gpu jobs show " + args[0])
+			}
+			return a.client.GPUArtifact(c.Context(), args[0], result.Job.Bytes, f)
+		})
+		if err != nil {
+			return err
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(map[string]any{"id": args[0], "artifact_bytes": result.Job.Bytes})
+		}
+		a.p.Success("Saved %d bytes to the requested file", result.Job.Bytes)
+		return nil
+	})
+	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
+	jobs.AddCommand(list, show, upload, g.jobQuote(), g.launch(true), g.stop(true), download)
+	return jobs
+}
+
+func (g gpuCommands) jobQuote() *cobra.Command {
+	var q gpuQuote
+	var job gpuJobSpec
+	var seed int
+	cmd := g.command("quote KIND [MODEL]", "Price a new job or a checkpoint resume", cobra.RangeArgs(1, 2), func(a *app, c *cobra.Command, args []string) error {
+		job.Kind = args[0]
+		if c.Flags().Changed("seed") {
+			job.Seed = &seed
+		}
+		if err := job.validate(c, args); err != nil {
+			return err
+		}
+		if len(args) == 2 {
+			model, err := gpuModel(args[1])
+			if err != nil {
+				return err
+			}
+			q.Model = model
+		}
+		q.Job = &job
+		return q.request(c.Context(), a, "/jobs")
+	})
+	cmd.Long = `Choose train, finetune, simulation, quantize or abliterate.
+Supply a Hugging Face model except for simulation. Train, finetune and
+abliterate also require a dataset ID from nan gpu jobs upload.
+
+For a checkpoint, keep the same kind and pass --resume-from JOB_ID.
+Omit the model, dataset and settings. Review and launch the new quote
+separately. Spot interruptions never trigger a new purchase automatically.`
+	q.flags(cmd)
+	flags := cmd.Flags()
+	flags.StringVar(&job.DataID, "data-id", "", "uploaded dataset UUID")
+	flags.StringVar(&job.Resume, "resume-from", "", "job UUID with a saved checkpoint")
+	flags.IntVar(&job.Steps, "steps", 0, "number of steps (1 to 10000)")
+	flags.IntVar(&job.Length, "sequence-length", 0, "training or paired prompt length (32 to 2048)")
+	flags.Float64Var(&job.Rate, "learning-rate", 0, "learning rate (0.0000001 to 0.01)")
+	flags.IntVar(&job.Rank, "rank", 0, "LoRA rank (4, 8, 16, 32 or 64)")
+	flags.IntVar(&seed, "seed", 0, "random seed (0 to 2147483647)")
+	flags.Float64Var(&job.Diffusion, "diffusion", 0, "simulation diffusion (0.000001 to 10000)")
+	return cmd
+}
+
+func (j gpuJobSpec) validate(c *cobra.Command, args []string) error {
+	changed := c.Flags().Changed
+	switch j.Kind {
+	case "train", "finetune", "simulation", "quantize", "abliterate":
+	default:
+		return errors.New("choose train, finetune, simulation, quantize or abliterate")
+	}
+	if changed("resume-from") {
+		if !validGPUID(j.Resume) || len(args) != 1 || changed("data-id") || changed("steps") || changed("sequence-length") || changed("learning-rate") || changed("rank") || changed("seed") || changed("diffusion") {
+			return errors.New("resume with KIND --resume-from JOB_ID and the rental options only")
+		}
+		return nil
+	}
+	training := j.Kind == "train" || j.Kind == "finetune"
+	simulation := j.Kind == "simulation"
+	switch {
+	case simulation != (len(args) == 1):
+		return errors.New("supply a model for all jobs except simulation")
+	case (training || j.Kind == "abliterate") && !validGPUID(j.DataID):
+		return errors.New("set --data-id to the UUID returned by nan gpu jobs upload")
+	case (simulation || j.Kind == "quantize") && changed("data-id"):
+		return errors.New("this job does not take --data-id")
+	case changed("steps") && ((!training && !simulation) || j.Steps < 1 || j.Steps > 10000):
+		return errors.New("--steps requires train, finetune or simulation and a value from 1 to 10000")
+	case changed("sequence-length") && ((!training && j.Kind != "abliterate") || j.Length < 32 || j.Length > 2048):
+		return errors.New("--sequence-length requires train, finetune or abliterate and a value from 32 to 2048")
+	case changed("learning-rate") && (!training || !(j.Rate >= 1e-7 && j.Rate <= 0.01)):
+		return errors.New("--learning-rate requires train or finetune and a value from 0.0000001 to 0.01")
+	case changed("rank") && (j.Kind != "finetune" || j.Rank < 4 || j.Rank > 64 || j.Rank&(j.Rank-1) != 0):
+		return errors.New("--rank requires finetune and a value of 4, 8, 16, 32 or 64")
+	case j.Seed != nil && (*j.Seed < 0 || *j.Seed > 2147483647):
+		return errors.New("set --seed between 0 and 2147483647")
+	case changed("diffusion") && (!simulation || !(j.Diffusion >= 1e-6 && j.Diffusion <= 10000)):
+		return errors.New("--diffusion requires simulation and a value from 0.000001 to 10000")
+	}
+	return nil
+}
+
+func gpuUpload(a *app, c *cobra.Command, args []string) error {
+	f, err := os.Open(args[0]) //nolint:gosec // G304: the member selects the input file
+	if err != nil {
+		return fmt.Errorf("cannot open dataset: %w", unwrapPath(err))
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, api.GPUChunkSize+1))
+	if err != nil {
+		return fmt.Errorf("cannot read dataset: %w", unwrapPath(err))
+	}
+	if err := validateGPUData(data); err != nil {
+		return err
+	}
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := a.client.GPU(c.Context(), http.MethodPost, "/jobs/data", data, &result); err != nil {
+		return err
+	}
+	if !validGPUID(result.ID) {
+		return errors.New("invalid dataset ID returned")
+	}
+	if a.p.JSONMode() {
+		return a.p.JSON(result)
+	}
+	a.p.Success("Dataset uploaded, use --data-id %s", result.ID)
+	return nil
+}
+
+func validateGPUData(data []byte) error {
+	if len(data) > api.GPUChunkSize || len(data) == 0 {
+		return errors.New("provide a nonempty JSONL file up to 8 MiB")
+	}
+	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
+		return errors.New("save the JSONL file as UTF-8 without a BOM")
+	}
+	var columns, line int
+	prompts := make(map[string]bool)
+	for b := range bytes.Lines(data) {
+		line++
+		var row map[string]string
+		if len(b) > 65536 || !utf8.Valid(b) || json.Unmarshal(b, &row) != nil || (columns != 0 && columns != len(row)) {
+			return fmt.Errorf("invalid JSONL at line %d, use matching rows of up to 64 KiB including the newline", line)
+		}
+		columns = len(row)
+		switch {
+		case columns == 1 && strings.TrimSpace(row["text"]) != "":
+			if line > 100000 {
+				return errors.New("upload at most 100000 text samples")
+			}
+		case columns == 2 && strings.TrimSpace(row["positive"]) != "" && strings.TrimSpace(row["negative"]) != "":
+			if line > 512 {
+				return errors.New("upload at most 512 pairs")
+			}
+			for _, key := range []string{"positive", "negative"} {
+				prompt := strings.TrimSpace(row[key])
+				if prompts[prompt] {
+					return fmt.Errorf("use unique positive and negative prompts at line %d", line)
+				}
+				prompts[prompt] = true
+			}
+		default:
+			return fmt.Errorf("invalid dataset at line %d, use text or positive and negative strings", line)
+		}
+	}
+	if columns == 2 && line < 128 {
+		return errors.New("provide at least 128 distinct pairs")
+	}
+	return nil
+}

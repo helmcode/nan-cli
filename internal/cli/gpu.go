@@ -1,0 +1,477 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/api"
+	"github.com/helmcode/nan-cli/internal/runs"
+	"github.com/helmcode/nan-cli/internal/session"
+)
+
+type gpuCommands func() *app
+
+func newGPUCmd(get func() *app) *cobra.Command {
+	g := gpuCommands(get)
+	cmd := &cobra.Command{
+		Use: "gpu", Short: "Manage dedicated GPU endpoints, keys and batch jobs",
+		Long: `Sign in with nan auth login, then run nan gpu status. Approve this session
+under Dedicated GPU > API Keys > CLI access in the portal.
+
+Checking a model and requesting quotes do not reserve credit. Launching with
+a quote ID and a maximum total in EUR is a paid action. Billing starts at
+allocation and includes startup and release. Use --json for automation.`,
+	}
+	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		return gpuQuery(c.Context(), a, "", nil)
+	})
+	cmd.AddCommand(status, g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
+	return cmd
+}
+
+func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, run func(*app, *cobra.Command, []string) error) *cobra.Command {
+	return &cobra.Command{Use: use, Short: short, Args: validate, RunE: func(c *cobra.Command, args []string) error {
+		a := g()
+		if !a.session.SignedIn() {
+			return session.ErrNotLoggedIn
+		}
+		// Let a cancelled download remove its temporary file and an interrupted
+		// launch explain how to check for a billable allocation.
+		switch c.Name() {
+		case "launch", "download", "create":
+			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
+			defer cancel()
+			c.SetContext(ctx)
+		}
+		return run(a, c, args)
+	}}
+}
+
+func validGPUID(id string) bool {
+	return runIDPattern.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
+}
+
+func gpuIDArg(_ *cobra.Command, args []string) error {
+	if len(args) != 1 || !validGPUID(args[0]) {
+		return errors.New("provide one nonzero UUID")
+	}
+	return nil
+}
+
+var gpuRepo = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}$`)
+
+func gpuModel(input string) (string, error) {
+	s := strings.TrimPrefix(strings.TrimSpace(input), "https://huggingface.co/")
+	if !gpuRepo.MatchString(s) || strings.Contains(s, "..") || strings.Contains(s, "--") || strings.HasSuffix(s, ".git") {
+		return "", errors.New("use a Hugging Face owner/repository ID")
+	}
+	return s, nil
+}
+
+type gpuQuote struct {
+	Model     string      `json:"model,omitempty"`
+	LoRA      string      `json:"lora,omitempty"`
+	TextOnly  bool        `json:"text_only,omitempty"`
+	Minutes   int         `json:"minutes,omitempty"`
+	Currency  string      `json:"currency,omitempty"`
+	Billing   string      `json:"billing_mode,omitempty"`
+	Region    string      `json:"region,omitempty"`
+	Spot      bool        `json:"spot,omitempty"`
+	Context   int         `json:"context_length,omitempty"`
+	Sequences int         `json:"max_sequences,omitempty"`
+	Job       *gpuJobSpec `json:"job,omitempty"`
+}
+
+func (q *gpuQuote) flags(c *cobra.Command) {
+	q.Currency, q.Billing = "eur", "allocation"
+	c.Flags().IntVar(&q.Minutes, "minutes", 0, "required time limit in minutes (5 to 120)")
+	c.Flags().StringVar(&q.Region, "region", "", "Africa, Asia, Europe, Latam, North America or Oceania")
+	c.Flags().BoolVar(&q.Spot, "spot", false, "request interruptible capacity without automatic replacement")
+}
+
+func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
+	if q.Minutes < 5 || q.Minutes > 120 {
+		return errors.New("set --minutes between 5 and 120")
+	}
+	return gpuQuery(ctx, a, path+"/quotes?regions=2", q)
+}
+
+func (g gpuCommands) model(quote bool) *cobra.Command {
+	use, short := "check MODEL", "Check Hugging Face model compatibility without reserving credit"
+	if quote {
+		use, short = "quote MODEL", "Compare time-limited GPU offers without reserving credit"
+	}
+	var q gpuQuote
+	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
+		var err error
+		q.Model, err = gpuModel(args[0])
+		if err != nil {
+			return err
+		}
+		if c.Flags().Changed("lora") {
+			q.LoRA, err = gpuModel(q.LoRA)
+			if err != nil {
+				return err
+			}
+		}
+		if !quote {
+			return gpuQuery(c.Context(), a, "/model-info", q)
+		}
+		if c.Flags().Changed("context-length") && q.Context < 1 || c.Flags().Changed("max-sequences") && q.Sequences < 1 {
+			return errors.New("context length and max sequences must be positive")
+		}
+		return q.request(c.Context(), a, "")
+	})
+	cmd.Flags().StringVar(&q.LoRA, "lora", "", "Hugging Face owner/adapter ID")
+	cmd.Flags().BoolVar(&q.TextOnly, "text-only", false, "disable image inputs")
+	if quote {
+		q.flags(cmd)
+		cmd.Flags().IntVar(&q.Context, "context-length", 0, "context length in tokens")
+		cmd.Flags().IntVar(&q.Sequences, "max-sequences", 0, "maximum concurrent sequences")
+	}
+	return cmd
+}
+
+var euroPattern = regexp.MustCompile(`^[0-9]{1,13}(\.[0-9]{1,6})?$`)
+
+// Never round a spending limit through floating point.
+func gpuMicros(eur string) (int64, error) {
+	if euroPattern.MatchString(eur) {
+		whole, fraction, _ := strings.Cut(eur, ".")
+		micros, err := strconv.ParseInt(whole+fraction+strings.Repeat("0", 6-len(fraction)), 10, 64)
+		if err == nil && micros > 0 {
+			return micros, nil
+		}
+	}
+	return 0, errors.New("set --max-eur to a positive total in EUR with up to six decimal places")
+}
+
+func (g gpuCommands) launch(job bool) *cobra.Command {
+	path := "/deployments"
+	if job {
+		path = "/jobs"
+	}
+	var eur string
+	var in struct {
+		ID         string `json:"quote_id"`
+		Billing    string `json:"billing_mode"`
+		Max        int64  `json:"max_micros"`
+		Restricted bool   `json:"accept_restricted,omitempty"`
+		Unverified bool   `json:"accept_unverified,omitempty"`
+	}
+	cmd := g.command("launch QUOTE_ID", "Start a paid allocation with an explicit spending limit", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		limit, err := gpuMicros(eur)
+		if err != nil {
+			return err
+		}
+		in.ID, in.Billing, in.Max = args[0], "allocation", limit
+		err = gpuQuery(c.Context(), a, path, in)
+		var refusal *api.Error
+		// Only definitive client rejections are safe to present without a
+		// billing warning. A proxy timeout can hide a successful launch.
+		if err == nil || errors.Is(err, api.ErrSessionExpired) ||
+			(errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout) {
+			return err
+		}
+		check := "nan gpu status"
+		if job {
+			check = "nan gpu jobs ls"
+		}
+		return fmt.Errorf("launch outcome unknown, billing may have started. Run %s before retrying or requesting a new quote. %w", check, err)
+	})
+	cmd.Flags().StringVar(&eur, "max-eur", "", "required maximum total cost in EUR including startup and release")
+	cmd.Flags().BoolVar(&in.Restricted, "accept-restricted", false, "allow restricted weights to be shared with the rented GPU")
+	cmd.Flags().BoolVar(&in.Unverified, "accept-unverified", false, "accept startup charges even if the unverified model fails to load")
+	return cmd
+}
+
+func (g gpuCommands) stop(job bool) *cobra.Command {
+	return g.command("stop ID", "Request a final stop, billable until release is verified", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		check := "nan gpu status"
+		if job {
+			check = "nan gpu jobs show " + args[0]
+		}
+		return gpuChange(c.Context(), a, http.MethodPost, "/deployments/"+args[0]+"/stop", "stop requested, run "+check+" until release is confirmed")
+	})
+}
+
+func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	if err := a.client.GPU(ctx, method, path, nil, &result); err != nil {
+		return err
+	}
+	if !result.OK {
+		return errors.New("GPU change was not confirmed")
+	}
+	if a.p.JSONMode() {
+		return a.p.JSON(result)
+	}
+	a.p.Success("%s", msg)
+	return nil
+}
+
+// Keep the full public wire shape for agents. The terminal uses just the
+// fields needed to compare offers and to check progress.
+type gpuViewData struct {
+	ID, Model, Region, GPU         string
+	Status, Compatibility, Failure string
+	FailureCode                    string `json:"failure_code"`
+	Unlimited                      bool
+	Recovery                       string
+	GPUCount                       int    `json:"gpu_count"`
+	EndpointID                     string `json:"endpoint_id"`
+	Phase                          string `json:"startup_phase"`
+	Cost                           int64  `json:"cost_micros"`
+	MaxCost                        int64  `json:"max_cost_micros"`
+	Hourly                         int64  `json:"hourly_micros"`
+	Expires                        string `json:"expires_at"`
+	Startup                        int    `json:"startup_seconds"`
+	Release                        int    `json:"release_seconds"`
+	Minutes                        int
+	Restricted, Spot               bool
+	Consent                        bool     `json:"requires_consent"`
+	Reasons                        []string `json:"compatibility_reasons"`
+	Context                        int      `json:"supported_context_length"`
+	Images                         bool     `json:"supports_images"`
+	Job                            *gpuJobSpec
+	JobState                       string `json:"job_state"`
+	Step, Total                    int
+	Checkpoint                     bool  `json:"has_checkpoint"`
+	Bytes                          int64 `json:"artifact_bytes"`
+}
+
+func gpuQuery(ctx context.Context, a *app, path string, body any) error {
+	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+	}
+	var raw json.RawMessage
+	if err := a.client.GPU(ctx, method, path, body, &raw); err != nil {
+		return err
+	}
+	var r struct {
+		Currency                  string
+		Balance                   int64 `json:"balance_micros"`
+		Available                 int64 `json:"available_micros"`
+		ActiveJobs                int   `json:"active_jobs"`
+		UnavailableJobs           int   `json:"unavailable_jobs"`
+		Deployments, Quotes, Jobs []gpuViewData
+		Deployment, Job           *gpuViewData
+	}
+	var info gpuViewData
+	var public map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&public) != nil || !gpuPublicValue(public, 0) {
+		return errors.New("invalid GPU response")
+	}
+	// Render both the terminal and JSON from the same filtered response.
+	raw, err := json.Marshal(public)
+	if err != nil || json.Unmarshal(raw, &r) != nil {
+		return errors.New("invalid GPU response")
+	}
+	p := a.p
+	switch {
+	case path == "/model-info" && json.Unmarshal(raw, &info) == nil && info.Model != "":
+		if !p.JSONMode() {
+			p.Line(fmt.Sprintf("%s   context %d tokens   images %t   %s", runs.SanitizeLine(info.Model), info.Context, info.Images, runs.SanitizeLine(info.Compatibility)))
+			info.warnings(p)
+		}
+	case strings.Contains(path, "/quotes?") && r.Quotes != nil && r.Currency == "eur":
+		if len(r.Quotes) == 0 {
+			return errors.New("no offers match, try another region, duration or capacity type")
+		}
+		for _, q := range r.Quotes {
+			if !validGPUID(q.ID) || q.MaxCost <= 0 || q.Unlimited || q.Recovery != "" && q.Recovery != "none" {
+				return errors.New("expected a capped GPU quote without automatic recovery")
+			}
+		}
+		if !p.JSONMode() {
+			for _, q := range r.Quotes {
+				q.offer(p)
+			}
+		}
+	case path == "" && r.Deployments != nil && r.Currency == "eur":
+		if !p.JSONMode() {
+			p.Line("GPU balance " + gpuEUR(r.Balance) + "   available " + gpuEUR(r.Available))
+			if r.ActiveJobs > 0 {
+				label := "jobs"
+				if r.ActiveJobs == 1 {
+					label = "job"
+				}
+				p.Note("%d active %s - see nan gpu jobs ls", r.ActiveJobs, label)
+			}
+			gpuList(p, r.Deployments)
+		}
+	case path == "/jobs" && method == http.MethodGet && r.Jobs != nil:
+		if !p.JSONMode() {
+			if r.UnavailableJobs > 0 {
+				label := "jobs"
+				if r.UnavailableJobs == 1 {
+					label = "job"
+				}
+				p.Note("%d %s unavailable. GPU billing may still be active. Check again before launching.", r.UnavailableJobs, label)
+			}
+			gpuList(p, r.Jobs)
+		}
+	case strings.HasPrefix(path, "/jobs/") && r.Job != nil && validGPUID(r.Job.ID):
+		if !p.JSONMode() {
+			r.Job.progress(p)
+		}
+	case (path == "/jobs" || path == "/deployments") && method == http.MethodPost && r.Deployment != nil && validGPUID(r.Deployment.ID):
+		if !p.JSONMode() {
+			r.Deployment.progress(p)
+		}
+	default:
+		return errors.New("unexpected GPU response, check status before retrying")
+	}
+	if p.JSONMode() {
+		return p.JSON(public)
+	}
+	return nil
+}
+
+// Keep the GPU wire format, including optional and zero-valued fields, but
+// only publish reviewed metadata. Engine settings can themselves contain
+// "tokens" in a field name (for instance max_num_batched_tokens).
+func gpuPublicField(field string) bool {
+	switch field {
+	case "request_id", "currency", "balance_micros", "available_micros", "active_jobs", "unavailable_jobs", "deployments", "deployment", "quotes", "jobs", "job",
+		"id", "model", "region", "gpu", "gpu_count", "vram_gb", "status", "endpoint_id", "platform_model", "base_url",
+		"context_length", "max_sequences", "max_context_length", "supported_context_length", "supports_images", "runtime_profile",
+		"restricted", "text_only", "lora", "revision", "compatibility", "compatibility_reasons", "requires_consent", "min_hardware",
+		"recipe", "url", "successful_engine_config", "engine_config", "max_model_len", "max_num_seqs", "max_num_batched_tokens",
+		"gpu_memory_utilization", "enable_prefix_caching", "enable_chunked_prefill", "enforce_eager", "dtype", "kv_cache_dtype",
+		"generation_config", "scheduling_policy", "cost_micros", "max_cost_micros", "first_window_cost_micros", "hourly_micros",
+		"spot", "recovery", "spot_cap_micros", "demand_cap_micros", "unlimited", "minutes", "reservation_minutes", "billing_mode",
+		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
+		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
+		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
+		"learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "has_checkpoint":
+		return true
+	}
+	return false
+}
+
+// Also reject recognizable credentials embedded in a public string. Short
+// Hugging Face names and status codes such as hf_access_lost are public.
+var gpuCredential = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:bearer[[:space:]]+|nan_session=|nan_pat_|ngpu_|hf_[a-z0-9]{20,}|sk-[a-z0-9_-]{8,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.)`)
+
+// A repository name can start with sk- or ngpu_. Check for full key
+// formats there so a classifier named sk-classifier-v2 remains visible.
+var (
+	gpuRepoCredential = regexp.MustCompile(`(?i)(?:^|/)(?:nan_pat_|ngpu_[0-9a-f]{64}|hf_[a-z0-9]{20,}|sk-[a-z0-9_-]{20,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.)`)
+	gpuFailureCode    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+)
+
+func gpuPublicText(field, value string) string {
+	if field == "model" || field == "lora" {
+		if model, err := gpuModel(value); err == nil && !gpuRepoCredential.MatchString(model) {
+			return model
+		}
+	}
+	if gpuCredential.MatchString(value) || (field == "failure" || field == "failure_code") && !gpuFailureCode.MatchString(value) {
+		return "[redacted]"
+	}
+	return value
+}
+
+func gpuPublicValue(value any, depth int) bool {
+	if depth > 12 {
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			if !gpuPublicField(key) {
+				delete(v, key)
+				continue
+			}
+			if text, ok := item.(string); ok {
+				v[key] = gpuPublicText(key, text)
+			} else if !gpuPublicValue(item, depth+1) {
+				return false
+			}
+		}
+	case []any:
+		for i, item := range v {
+			if text, ok := item.(string); ok {
+				v[i] = gpuPublicText("", text)
+			} else if !gpuPublicValue(item, depth+1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func gpuEUR(micros int64) string {
+	whole, fraction := micros/1000000, micros%1000000
+	sign := ""
+	if micros < 0 {
+		whole, fraction, sign = -whole, -fraction, "-"
+	}
+	return fmt.Sprintf("EUR %s%d.%06d", sign, whole, fraction)
+}
+
+func gpuList(p *Printer, list []gpuViewData) {
+	if len(list) == 0 {
+		p.Note("No entries yet.")
+	}
+	for _, item := range list {
+		item.progress(p)
+	}
+}
+
+func (v gpuViewData) warnings(p *Printer) {
+	if v.Restricted {
+		p.Warn("Restricted weights require --accept-restricted")
+	}
+	if v.Consent || v.Compatibility == "unverified" {
+		p.Warn("Unverified model %s requires --accept-unverified", runs.SanitizeLine(strings.Join(v.Reasons, ", ")))
+	}
+}
+
+func (v gpuViewData) offer(p *Printer) {
+	mode := "on-demand"
+	if v.Spot {
+		mode = "interruptible Spot"
+	}
+	label := v.Model
+	if v.Job != nil {
+		label = strings.TrimSpace(v.Job.Kind + " " + label)
+	}
+	p.Line(runs.SanitizeLine(fmt.Sprintf("%s  %s  %dx %s  %s  %s", v.ID, label, v.GPUCount, v.GPU, v.Region, mode)))
+	p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), v.Minutes, runs.SanitizeLine(v.Expires)))
+	p.Line(fmt.Sprintf("  Billed from allocation, including up to %ds startup and %ds release.", v.Startup, v.Release))
+	v.warnings(p)
+}
+
+func (v gpuViewData) progress(p *Printer) {
+	if v.FailureCode != "" {
+		v.Failure = v.FailureCode
+	}
+	fields := []string{v.ID, v.Model, v.Status, v.Phase, v.Failure, v.GPU, gpuEUR(v.Cost)}
+	if v.Expires != "" {
+		fields = append(fields, "expires", v.Expires)
+	}
+	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
+	if v.Job != nil {
+		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s  %d/%d  checkpoint %t  artifact %d bytes", v.Job.Kind, v.JobState, v.Step, v.Total, v.Checkpoint, v.Bytes)))
+	} else if validGPUID(v.EndpointID) {
+		p.Line("  dedicated/" + v.EndpointID)
+	}
+}
