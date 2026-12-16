@@ -91,6 +91,9 @@ func (c *Client) gpuError(resp *http.Response) error {
 		err.Message = "check dataset and checkpoint ownership, format and expiry (more than three hours must remain)"
 	case "job_storage_unavailable":
 		err.Message = "job storage unavailable, try again later"
+		if resp.StatusCode == http.StatusConflict {
+			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
+		}
 	case "spend_limit_required":
 		err.Message = "quote exceeds --max-eur or allows renewal, request a capped quote within your approved budget"
 	case "insufficient_balance":

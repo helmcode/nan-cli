@@ -208,6 +208,7 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{409, "quote_type_mismatch", "jobs launch"},
 		{400, "invalid_job_inputs", "dataset"},
 		{503, "job_storage_unavailable", "storage"},
+		{409, "job_storage_unavailable", "128 GiB"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
@@ -330,7 +331,7 @@ func TestGPUNoFalseSuccess(t *testing.T) {
 func TestGPUPublicJSON(t *testing.T) {
 	t.Setenv("NAN_TOKEN", "nan_pat_not_the_session")
 	for _, tc := range []struct{ name, args, body string }{
-		{"engine", "status", `{"currency":"eur","active_jobs":0,"balance_micros":100,"available_micros":90,"deployments":[{"id":"` + gpuID + `","model":"hf_internal/test-tokenizer","failure":"hf_access_lost","engine_config":{"max_num_batched_tokens":8192,"seed":7,"enable_prefix_caching":true,"kv_cache_dtype":"fp8","max_model_len":4096,"gpu_memory_utilization":0.92},"startup_events":[{"at":"2026-12-01T10:00:00Z","code":"loading"}]}]}`},
+		{"engine", "status", `{"currency":"eur","active_jobs":0,"balance_micros":100,"available_micros":90,"deployments":[{"id":"` + gpuID + `","model":"hf_internal/test-tokenizer","failure":"hf_access_lost","engine_config":{"max_num_batched_tokens":8192,"seed":7,"enable_prefix_caching":true,"kv_cache_dtype":"fp8","max_model_len":4096,"gpu_memory_utilization":0.92},"startup_events":[{"at":"2026-12-01T10:00:00Z","code":"weights_loading"}]}]}`},
 		{"recipe", "check hf-internal-testing/tiny-random-llama", `{"model":"hf-internal-testing/tiny-random-llama","request_id":"0123","recipe":{"url":"https://recipes.vllm.ai/HuggingFace/model","engine_config":{"max_num_batched_tokens":8192}},"successful_engine_config":{"max_num_seqs":8},"lora":{"model":"owner/secret","revision":"abcdef","rank":8},"supports_images":false}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

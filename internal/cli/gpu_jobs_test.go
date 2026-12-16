@@ -172,3 +172,43 @@ func TestGPUJobFailureCode(t *testing.T) {
 	}
 	wantAll(t, "failed job", out, "failed", "invalid_dataset")
 }
+
+func TestGPUJobObservations(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"loading", "Preparing runtime files"},
+		{"running", "2/10"},
+		{"failed", "Last startup activity"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job":{"kind":"train"},"job_state":"%s","step":2,"total":10,"artifact_parts":0,"startup_events":[{"at":"2026-12-01T10:00:00Z","code":"image_download"},{"at":"2026-12-01T10:00:02Z","code":"image_extract"},{"at":"2026-12-01T10:00:03Z","code":"internal_host_999","log":"private text"}]}}`, gpuID, tc.state)
+			}
+			out, err := runGPU(t, "session", handler, "jobs", "show", gpuID)
+			if err != nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal_host") || strings.Contains(out, "private text") || (tc.state == "running" && strings.Contains(out, "Last startup activity")) {
+				t.Errorf("%q %v", out, err)
+			}
+			out, err = runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
+			if err != nil || !strings.Contains(out, "image_extract") || !strings.Contains(out, "artifact_parts") || strings.Contains(out, "internal_host") || strings.Contains(out, "private text") {
+				t.Errorf("%q %v", out, err)
+			}
+		})
+	}
+}
+
+func TestGPUJobStartupNoInventedProgress(t *testing.T) {
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job":{"kind":"train"},"job_state":"loading","startup_events":[{"code":"runtime_started","at":"not a timestamp"}]}}`, gpuID)
+	}, "jobs", "show", gpuID)
+	if err != nil || strings.Contains(out, "0/0") || strings.Contains(out, "Last startup activity") || strings.Contains(out, "timestamp") {
+		t.Errorf("%q %v", out, err)
+	}
+}
+
+func TestGPUJobObservationTime(t *testing.T) {
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","job":{"kind":"train"},"job_state":"loading","startup_events":[{"code":"runtime_started","at":"2026-12-01T10:00:02+01:00"},{"code":"loading","at":"2026-12-01T10:00:03+01:00"}]}}`, gpuID)
+	}, "jobs", "show", gpuID)
+	if err != nil || !strings.Contains(out, "09:00:02 UTC") || !strings.Contains(out, "Runtime started") {
+		t.Errorf("%q %v", out, err)
+	}
+}
