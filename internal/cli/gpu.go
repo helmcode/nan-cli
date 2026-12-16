@@ -525,6 +525,14 @@ func (v gpuViewData) progress(p *Printer) {
 			steps = fmt.Sprintf("  %d/%d", v.Step, v.Total)
 		}
 		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s%s  checkpoint %t  artifact %d bytes", v.Job.Kind, v.JobState, steps, v.Checkpoint, v.Bytes)))
+		if v.JobState == "failed" && v.Failure == "invalid_dataset" {
+			switch v.Job.Kind {
+			case "train", "finetune":
+				p.Note("Each text must encode to at least two tokens with the selected tokenizer. Check short examples and upload the corrected dataset.")
+			case "abliterate":
+				p.Note("Use 128 to 512 positive/negative pairs. Keep all prompts distinct after tokenization. Each prompt including the chat template must fit within --sequence-length. Remove every occurrence of <| and upload the corrected pairs.")
+			}
+		}
 		if (v.JobState == "loading" || v.JobState == "failed") && len(v.Events) > 0 {
 			last := v.Events[len(v.Events)-1]
 			p.Line(fmt.Sprintf("  Last startup activity  %s  %s", last.At.Format("2006-01-02 15:04:05 UTC"), gpuActivity[last.Code]))
