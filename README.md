@@ -106,7 +106,12 @@ at `/usr/local/bin/nan` on version 0.2.8 or later, use `sudo /usr/local/bin/nan 
 To install a personal copy, run `curl -fsSL https://nan.builders/install | bash`.
 Put `$HOME/.local/bin` before the old directory on PATH. In Bash or Zsh, run
 `export PATH="$HOME/.local/bin:$PATH"` and keep that order in your shell
-profile. In Fish use `fish_add_path --move "$HOME/.local/bin"`. On Windows, if the file is locked, close other nan processes
+profile. In Fish use `fish_add_path --move "$HOME/.local/bin"`.
+
+On Windows the updater uses a hard link on NTFS. If Windows keeps the old
+executable locked, the command reports the backup path and retries cleanup
+on the next installation. If `nan.exe` is missing after an interruption,
+rename the newest verified `.nan-previous-*.bak` backup to `nan.exe`. If the file is locked, close other nan processes
 and run `irm https://nan.builders/install.ps1 | iex` from PowerShell.
 
 The updater downloads the archive for your OS and architecture from the

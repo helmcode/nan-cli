@@ -14,6 +14,7 @@ import (
 // Result describes the copy that started the command. Available means
 // a newer release was found, Updated means it was installed on disk.
 type Result struct {
+	Backup    string `json:"backup,omitempty"`
 	Current   string `json:"current"`
 	Latest    string `json:"latest"`
 	Available bool   `json:"available"`
@@ -92,7 +93,7 @@ func install(ctx context.Context, exe, current string, check bool, latest func(c
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if err := replace(exe, original, binary); err != nil {
+	if err := result.replace(exe, original, binary); err != nil {
 		return result, err
 	}
 	result.Updated = true

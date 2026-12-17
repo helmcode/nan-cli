@@ -83,6 +83,9 @@ func newUpdateCmd(run func(context.Context, bool) (update.Result, error)) *cobra
 			switch {
 			case result.Updated:
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated nan from %s to %s.\n", result.Current, result.Latest)
+				if result.Backup != "" {
+					cmd.PrintErrf("Windows kept the previous executable at %q. The next update will retry cleanup.\n", result.Backup)
+				}
 			case result.Available:
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "nan %s is available (installed %s). Install with %s\n", result.Latest, result.Current, update.Command())
 			case result.Current != result.Latest:

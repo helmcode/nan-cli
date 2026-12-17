@@ -67,7 +67,7 @@ func TestReplace(t *testing.T) {
 			if err := os.Link(exe, other); err != nil {
 				t.Fatal(err)
 			}
-			if err := replace(exe, original, []byte("new")); err != nil {
+			if err := (&Result{}).replace(exe, original, []byte("new")); err != nil {
 				t.Fatal(err)
 			}
 			wantContents(t, exe, "new")
@@ -80,7 +80,7 @@ func TestReplace(t *testing.T) {
 				t.Fatalf("mode = %o, want %o", info.Mode().Perm(), tt.after)
 			}
 			// A second update that downloaded in parallel must not win.
-			if err := replace(exe, original, []byte("stale")); err == nil {
+			if err := (&Result{}).replace(exe, original, []byte("stale")); err == nil {
 				t.Fatal("overwrote a newer install")
 			}
 			wantContents(t, exe, "new")
@@ -95,14 +95,14 @@ func TestReplace(t *testing.T) {
 func TestReplaceRefusesUnsafeTarget(t *testing.T) {
 	t.Run("empty download", func(t *testing.T) {
 		exe, original := installedCopy(t, 0o700)
-		if err := replace(exe, original, nil); err == nil {
+		if err := (&Result{}).replace(exe, original, nil); err == nil {
 			t.Fatal("installed an empty binary")
 		}
 		wantContents(t, exe, "old")
 	})
 	t.Run("directory", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := replace(dir, installedSnapshot(t, dir), []byte("new")); err == nil {
+		if err := (&Result{}).replace(dir, installedSnapshot(t, dir), []byte("new")); err == nil {
 			t.Fatal("accepted a directory as an executable")
 		}
 	})
@@ -111,7 +111,7 @@ func TestReplaceRefusesUnsafeTarget(t *testing.T) {
 		if err := os.WriteFile(exe, []byte("changed"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := replace(exe, original, []byte("new")); err == nil {
+		if err := (&Result{}).replace(exe, original, []byte("new")); err == nil {
 			t.Fatal("overwrote a modified executable")
 		}
 		wantContents(t, exe, "changed")
@@ -122,7 +122,7 @@ func TestReplaceRefusesUnsafeTarget(t *testing.T) {
 		if err := os.Symlink(exe, link); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
-		if err := replace(link, original, []byte("new")); err == nil {
+		if err := (&Result{}).replace(link, original, []byte("new")); err == nil {
 			t.Fatal("replaced a symlink")
 		}
 		if _, err := os.Readlink(link); err != nil {
@@ -136,7 +136,7 @@ func TestReplaceRefusesUnsafeTarget(t *testing.T) {
 		if err := os.WriteFile(staged, []byte("pending"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := replace(exe, original, []byte("new")); err == nil || !strings.Contains(err.Error(), ".nan-update.tmp") || !strings.Contains(err.Error(), "remove") {
+		if err := (&Result{}).replace(exe, original, []byte("new")); err == nil || !strings.Contains(err.Error(), ".nan-update.tmp") || !strings.Contains(err.Error(), "remove") {
 			t.Fatalf("expected a pending update error, got %v", err)
 		}
 		wantContents(t, staged, "pending")
@@ -150,7 +150,7 @@ func TestReplaceRefusesUnsafeTarget(t *testing.T) {
 		if err := os.Chmod(filepath.Dir(exe), 0o777); err != nil {
 			t.Fatal(err)
 		}
-		if err := replace(exe, original, []byte("new")); err == nil {
+		if err := (&Result{}).replace(exe, original, []byte("new")); err == nil {
 			t.Fatal("updated inside a world-writable directory")
 		}
 		wantContents(t, exe, "old")
@@ -237,11 +237,69 @@ func TestUnsafeDirectoryGuidance(t *testing.T) {
 			if got := commandForDir(dir); !strings.Contains(got, "https://nan.builders/install") || !strings.Contains(got, `export PATH="$HOME/.local/bin:$PATH"`) {
 				t.Errorf("unexpected fallback %q", got)
 			}
-			err := replace(exe, original, []byte("new"))
+			err := (&Result{}).replace(exe, original, []byte("new"))
 			if err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), "https://nan.builders/install") || !strings.Contains(err.Error(), "PATH") {
 				t.Errorf("missing guidance: %v", err)
 			}
 			wantContents(t, exe, "old")
 		})
+	}
+}
+
+func TestPublishWithBackup(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		exe, original := installedCopy(t, 0o700)
+		dir, err := os.OpenRoot(filepath.Dir(exe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if staged {
+			if err := dir.WriteFile("stage", []byte("new"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = (&Result{}).publishWithBackup(dir, "stage", "nan.exe", original)
+		if staged {
+			_ = dir.Remove("stage")
+		}
+		if (err == nil) != staged {
+			t.Fatalf("stage %v: %v", staged, err)
+		}
+		if staged {
+			wantContents(t, exe, "new")
+		} else {
+			wantContents(t, exe, "old")
+		}
+		_ = dir.Close()
+		entries, err := os.ReadDir(filepath.Dir(exe))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("backup left behind: %v %v", entries, err)
+		}
+	}
+}
+
+func TestBackupCleanup(t *testing.T) {
+	exe, _ := installedCopy(t, 0o700)
+	dir, err := os.OpenRoot(filepath.Dir(exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	name, err := backupName(dir, "nan.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := ".nan-previous-" + strings.Repeat("a", 64) + ".bak"
+	for _, file := range []string{name, foreign, ".nan-previous-custom.bak"} {
+		if e := dir.WriteFile(file, []byte("old"), 0o600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	cleanupBackups(dir)
+	if _, err := dir.Lstat(name); !os.IsNotExist(err) {
+		t.Fatal("old backup not removed")
+	}
+	for _, file := range []string{"nan.exe", foreign, ".nan-previous-custom.bak"} {
+		wantContents(t, filepath.Join(dir.Name(), file), "old")
 	}
 }
