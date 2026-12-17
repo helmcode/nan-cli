@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
-	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/helmcode/nan-cli/internal/runs"
 	"github.com/helmcode/nan-cli/internal/session"
 )
@@ -32,7 +32,8 @@ GPU commands use your signed-in session even when NAN_TOKEN is set.
 
 Checking a model and requesting quotes do not reserve credit. Launching with
 a quote ID and a maximum total in EUR is a paid action. Billing starts at
-allocation and includes startup and release. Use --json for automation.`,
+allocation and includes startup and release. With --json, read successful
+results from stdout and errors from stderr. Check the exit code first.`,
 	}
 	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		return gpuQuery(c.Context(), a, "", nil)
@@ -42,7 +43,27 @@ allocation and includes startup and release. Use --json for automation.`,
 }
 
 func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, run func(*app, *cobra.Command, []string) error) *cobra.Command {
-	return &cobra.Command{Use: use, Short: short, Args: validate, RunE: func(c *cobra.Command, args []string) error {
+	return &cobra.Command{Use: use, Short: short, Args: func(c *cobra.Command, args []string) error {
+		// Do not create a key or download a file literally named --json if
+		// a caller forgot the preceding flag's required value.
+		var missing error
+		c.Flags().Visit(func(f *pflag.Flag) {
+			if f.NoOptDefVal == "" && (f.Value.String() == "--json" || strings.HasPrefix(f.Value.String(), "--json=")) {
+				missing = gpuInvalid("--" + f.Name + " requires a value before --json")
+			}
+		})
+		if missing != nil {
+			return missing
+		}
+		if err := validate(c, args); err != nil {
+			var local *gpuReportedError
+			if errors.As(err, &local) {
+				return err
+			}
+			return gpuProblem("invalid_arguments", "check the command arguments with --help", err)
+		}
+		return nil
+	}, RunE: func(c *cobra.Command, args []string) error {
 		a := g()
 		if !a.session.SignedIn() {
 			return session.ErrNotLoggedIn
@@ -65,7 +86,7 @@ func validGPUID(id string) bool {
 
 func gpuIDArg(_ *cobra.Command, args []string) error {
 	if len(args) != 1 || !validGPUID(args[0]) {
-		return errors.New("provide one nonzero UUID")
+		return gpuInvalid("provide one nonzero UUID")
 	}
 	return nil
 }
@@ -75,7 +96,7 @@ var gpuRepo = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}/[a-zA-Z0-9_]
 func gpuModel(input string) (string, error) {
 	s := strings.TrimPrefix(strings.TrimSpace(input), "https://huggingface.co/")
 	if !gpuRepo.MatchString(s) || strings.Contains(s, "..") || strings.Contains(s, "--") || strings.HasSuffix(s, ".git") {
-		return "", errors.New("use a Hugging Face owner/repository ID")
+		return "", gpuInvalid("use a Hugging Face owner/repository ID")
 	}
 	return s, nil
 }
@@ -103,7 +124,7 @@ func (q *gpuQuote) flags(c *cobra.Command) {
 
 func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
 	if q.Minutes < 5 || q.Minutes > 120 {
-		return errors.New("set --minutes between 5 and 120")
+		return gpuInvalid("set --minutes between 5 and 120")
 	}
 	return gpuQuery(ctx, a, path+"/quotes?regions=2", q)
 }
@@ -130,7 +151,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 			return gpuQuery(c.Context(), a, "/model-info", q)
 		}
 		if c.Flags().Changed("context-length") && q.Context < 1 || c.Flags().Changed("max-sequences") && q.Sequences < 1 {
-			return errors.New("context length and max sequences must be positive")
+			return gpuInvalid("context length and max sequences must be positive")
 		}
 		return q.request(c.Context(), a, "")
 	})
@@ -155,7 +176,7 @@ func gpuMicros(eur string) (int64, error) {
 			return micros, nil
 		}
 	}
-	return 0, errors.New("set --max-eur to a positive total in EUR with up to six decimal places")
+	return 0, gpuInvalid("set --max-eur to a positive total in EUR with up to six decimal places")
 }
 
 func (g gpuCommands) launch(job bool) *cobra.Command {
@@ -178,18 +199,15 @@ func (g gpuCommands) launch(job bool) *cobra.Command {
 		}
 		in.ID, in.Billing, in.Max = args[0], "allocation", limit
 		err = gpuQuery(c.Context(), a, path, in)
-		var refusal *api.Error
-		// Only definitive client rejections are safe to present without a
-		// billing warning. A proxy timeout can hide a successful launch.
-		if err == nil || errors.Is(err, api.ErrSessionExpired) ||
-			(errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout) {
+		if !gpuOutcomeUnknown(err) {
 			return err
 		}
 		check := "nan gpu status"
 		if job {
 			check = "nan gpu jobs ls"
 		}
-		return fmt.Errorf("launch outcome unknown, billing may have started. Run %s before retrying or requesting a new quote. %w", check, err)
+		hint := "launch outcome unknown, billing may have started. Run " + check + " before retrying or requesting a new quote"
+		return gpuProblem("launch_outcome_unknown", hint, fmt.Errorf("%s. %w", hint, err))
 	})
 	cmd.Flags().StringVar(&eur, "max-eur", "", "required maximum total cost in EUR including startup and release")
 	cmd.Flags().BoolVar(&in.Restricted, "accept-restricted", false, "allow restricted weights to be shared with the rented GPU")
@@ -294,7 +312,7 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 		}
 	case strings.Contains(path, "/quotes?") && r.Quotes != nil && r.Currency == "eur":
 		if len(r.Quotes) == 0 {
-			return errors.New("no offers match, try another region, duration or capacity type")
+			return gpuProblem("no_capacity", "no offers match, try another region, duration or capacity type", nil)
 		}
 		for _, q := range r.Quotes {
 			if !validGPUID(q.ID) || q.MaxCost <= 0 || q.Unlimited || q.Recovery != "" && q.Recovery != "none" {

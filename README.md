@@ -155,7 +155,7 @@ nan setup remove                            # take NaN back out of every tool
 ## Dedicated GPUs
 
 Start with the [nan-gpu skill](https://github.com/helmcode/community-skills/tree/main/skills/nan-gpu)
-for Claude Code or Pi. It helps your agent compare live prices, prepare training
+for your favorite agent. It helps you compare live prices, prepare training
 jobs and follow a deployment through release. [Install it in your project](https://github.com/helmcode/community-skills#nan-gpu)
 and sign in from the same environment your agent uses.
 
@@ -174,6 +174,25 @@ Manage credit and Hugging Face access in [Dedicated GPU](https://cloud.nan.build
 A token with read access to the selected repository is enough. Prefer a
 fine-grained token restricted to it. For gated weights, request access or
 accept the terms on Hugging Face with the account that owns the token.
+
+### Handling errors in an agent
+
+With `nan gpu ... --json`, read stdout on success. A failed command exits
+with code 1 and prints one JSON object to stderr. Branch on `error` and use
+`message` for the user. HTTP failures also include `status`.
+
+```json
+{"error":"quote_expired","message":"quote expired or changed, request a new quote and review the price","status":409}
+```
+
+- For `quote_expired`, obtain a new quote and ask for approval again.
+- For `launch_outcome_unknown`, billing may already have started. Check
+  `nan gpu status --json` or `nan gpu jobs ls --json` before any retry.
+- For `key_outcome_unknown`, check `nan gpu keys ls --json`. A key may have
+  been issued. For `key_not_saved`, the message identifies the key to revoke.
+- For `invalid_arguments` or `invalid_dataset`, correct the inputs first.
+  A `gpu_request_failed` or unrecognized error is not permission to retry.
+  If stderr is missing or unreadable, treat a purchase as unconfirmed.
 
 ### Inference
 

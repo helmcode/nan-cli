@@ -60,7 +60,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 				return errors.New("job ID mismatch")
 			}
 			if result.Job.JobState != "done" {
-				return errors.New("artifact not ready, check nan gpu jobs show " + args[0])
+				return gpuProblem("artifact_not_ready", "artifact not ready, check nan gpu jobs show "+args[0], nil)
 			}
 			return a.client.GPUArtifact(c.Context(), args[0], result.Job.Bytes, f)
 		})
@@ -88,7 +88,7 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 			job.Seed = &seed
 		}
 		if err := job.validate(c, args); err != nil {
-			return err
+			return gpuInvalid(err.Error())
 		}
 		if len(args) == 2 {
 			model, err := gpuModel(args[1])
@@ -98,7 +98,17 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 			q.Model = model
 		}
 		q.Job = &job
-		return q.request(c.Context(), a, "/jobs")
+		err := q.request(c.Context(), a, "/jobs")
+		var refusal *api.Error
+		if errors.As(err, &refusal) {
+			switch {
+			case refusal.GPUCode == "architecture_unsupported" && job.Kind == "abliterate":
+				refusal.Message = "incompatible architecture or tokenizer. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
+			case refusal.GPUCode == "unsupported_weights":
+				refusal.Message = "could not validate the job weights. Check the Safetensors format, file sizes and shard layout. Choose a repository with config.json, a compatible tokenizer.json and one model.safetensors file or a complete set of numbered shards at the repository root"
+			}
+		}
+		return err
 	})
 	cmd.Long = `Choose train, finetune, simulation, quantize or abliterate.
 Supply a Hugging Face model except for simulation. Train, finetune and
@@ -161,15 +171,15 @@ func (j gpuJobSpec) validate(c *cobra.Command, args []string) error {
 func gpuUpload(a *app, c *cobra.Command, args []string) error {
 	f, err := os.Open(args[0]) //nolint:gosec // G304: the member selects the input file
 	if err != nil {
-		return fmt.Errorf("cannot open dataset: %w", unwrapPath(err))
+		return gpuProblem("dataset_unreadable", "cannot open dataset", fmt.Errorf("cannot open dataset: %w", unwrapPath(err)))
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, api.GPUChunkSize+1))
 	if err != nil {
-		return fmt.Errorf("cannot read dataset: %w", unwrapPath(err))
+		return gpuProblem("dataset_unreadable", "cannot read dataset", fmt.Errorf("cannot read dataset: %w", unwrapPath(err)))
 	}
 	if err := validateGPUData(data); err != nil {
-		return err
+		return gpuProblem("invalid_dataset", err.Error(), err)
 	}
 	var result struct {
 		ID string `json:"id"`

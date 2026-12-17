@@ -218,3 +218,22 @@ func TestGPUJobDataGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUJobQuoteSpecificGuidance(t *testing.T) {
+	for _, tc := range []struct{ kind, code, want, avoid string }{
+		{"train", "architecture_unsupported", "config.json", "abliteration"},
+		{"finetune", "architecture_unsupported", "config.json", "abliteration"},
+		{"abliterate", "architecture_unsupported", "untied embeddings", "LoRA"},
+		{"finetune", "unsupported_weights", "shard layout", "abliteration"},
+	} {
+		t.Run(tc.kind+"_"+tc.code, func(t *testing.T) {
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = fmt.Fprintf(w, `{"error":"%s","message":"canary"}`, tc.code)
+			}, "jobs", "quote", tc.kind, "test/model", "--data-id", gpuID, "--minutes", "5")
+			if out != "" || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.avoid) || strings.Contains(err.Error(), "canary") {
+				t.Fatalf("output %q, err %v", out, err)
+			}
+		})
+	}
+}

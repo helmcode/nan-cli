@@ -65,7 +65,7 @@ func gpuError(resp *http.Response) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct{ Error string }
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&wire)
-	err := &Error{Status: resp.StatusCode}
+	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	switch wire.Error {
 	case "gpu_cli_approval_required":
 		// Older servers can still return a session code during a rollout.
@@ -110,13 +110,18 @@ func gpuError(resp *http.Response) error {
 	case "job_model_too_large":
 		err.Message = "the model exceeds the input limit for this job. Choose a smaller model within the 128 GiB LoRA limit"
 	case "architecture_unsupported":
-		err.Message = "the selected model or tokenizer is incompatible with this operation. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
-	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",
-		"invalid_lora", "lora_unsupported", "lora_mismatch",
+		err.Message = "the model architecture or tokenizer is incompatible with this operation. Check the model type in config.json and choose a supported checkpoint"
+	case "unsupported_weights":
+		err.Message = "could not validate the weights. Check the Safetensors format, shard layout, file sizes and checkpoint metadata"
+	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model",
+		"invalid_lora", "lora_unsupported", "lora_mismatch", "lora_changed", "model_mismatch",
+		"vision_layout_unsupported", "context_metadata_missing", "invalid_engine_config", "conflicting_engine_config",
+		"billing_mode_required", "currency_required", "invalid_recovery", "no_recovery_capacity", "unavailable",
 		"invalid_region", "invalid_minutes", "invalid_key_name", "rate_limited", "key_limit", "endpoint_limit",
 		"context_exceeds_model", "not_found", "checkpoint_unavailable", "artifact_unavailable":
 		err.Message = strings.ReplaceAll(wire.Error, "_", " ")
 	default:
+		err.GPUCode = "gpu_request_failed"
 		err.Message = fmt.Sprintf("Dedicated GPU request failed (HTTP %d). Check nan gpu status", resp.StatusCode)
 	}
 	return err

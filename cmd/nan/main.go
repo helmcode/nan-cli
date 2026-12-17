@@ -53,7 +53,7 @@ func run(args []string) int {
 	err := fang.Execute(ctx, root,
 		fang.WithVersion(build.Version),
 		fang.WithColorSchemeFunc(cli.ColorScheme),
-		fang.WithErrorHandler(cli.ErrorHandler),
+		fang.WithErrorHandler(cli.CommandErrorHandler(root, args)),
 	)
 	cmd, _, findErr := root.Find(args)
 	code := 0
