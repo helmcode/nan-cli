@@ -1,8 +1,6 @@
 package update
 
 import (
-	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -64,29 +62,9 @@ func TestTheCheckIsDailyAtMost(t *testing.T) {
 	}
 }
 
-// The update command is the one that replaces THIS copy: the same install
-// method, and the same place.
-func TestTheCommandMatchesHowItWasInstalled(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	cases := map[string]struct {
-		goos, exe, gopath, want string
-	}{
-		"windows":     {"windows", `C:\tools\helmcode.exe`, "", "irm https://nan.builders/install.ps1 | iex"},
-		"go install":  {"linux", filepath.Join(home, "go", "bin", "helmcode"), "", "go install github.com/helmcode/nan-cli/cmd/nan@latest"},
-		"GOPATH":      {"linux", "/opt/gopath/bin/helmcode", "/opt/gopath", "go install github.com/helmcode/nan-cli/cmd/nan@latest"},
-		"script":      {"darwin", "/usr/local/bin/helmcode", "", "curl -fsSL https://nan.builders/install | bash"},
-		"script, dir": {"linux", filepath.Join(home, ".local", "bin", "helmcode"), "", "INSTALL_DIR=" + filepath.Join(home, ".local", "bin") + " curl -fsSL https://nan.builders/install | bash"},
-	}
-	for name, c := range cases {
-		// Paths are the host's: Unix layouts cannot be reproduced on a
-		// Windows host, nor the other way round.
-		if (c.goos == "windows") != (runtime.GOOS == "windows") && name != "windows" {
-			continue
-		}
-		if got := commandFor(c.goos, c.exe, c.gopath); got != c.want {
-			t.Errorf("%s: %q, want %q", name, got, c.want)
-		}
+func TestUpdateCommandIsPortable(t *testing.T) {
+	if got := commandForDir(t.TempDir()); got != "nan update" {
+		t.Errorf("wrong update hint %q", got)
 	}
 }
 

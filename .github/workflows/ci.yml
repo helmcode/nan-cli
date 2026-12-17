@@ -81,7 +81,7 @@ jobs:
             echo "not gofmt'd:" >&2
             echo "$unformatted" >&2
             echo >&2
-            gofmt -d $unformatted >&2
+            gofmt -d . >&2
             exit 1
           fi
 
@@ -230,6 +230,18 @@ jobs:
             $depth += ([regex]::Matches($line, '{')).Count - ([regex]::Matches($line, '}')).Count
           }
           Write-Host "installer parses, web requests basic-parsed, no unguarded exit, arch survives without .NET, no preference leaks"
+
+  updater-windows:
+    name: Update a running Windows executable
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Verify the ZIP and replace a running test copy
+        run: go test -count=1 -v -run '^TestReplaceRunning$' ./internal/update
 
   # Four vulnerabilities in the standard library this repo compiled against
   # went unnoticed until somebody ran this by hand. Nothing here was looking,

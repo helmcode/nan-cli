@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/spf13/cobra"
 
 	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/helmcode/nan-cli/internal/build"
@@ -56,4 +58,44 @@ func recordCheck(st *update.State, now time.Time, release *api.Release, err erro
 	if err == nil && release != nil {
 		st.Latest = release.Version
 	}
+}
+
+func newUpdateCmd(run func(context.Context, bool) (update.Result, error)) *cobra.Command {
+	var check bool
+	cmd := &cobra.Command{
+		Use:     "update",
+		Short:   "Update this copy of nan to the latest stable release",
+		Long:    "Update this executable from github.com/helmcode/nan-cli after SHA-256 verification. Your login and settings are preserved. Use --check to preview and --json for machine-readable output.",
+		Example: "  nan update\n  nan update --check\n  nan update --check --json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			asJSON, _ := cmd.Flags().GetBool("json")
+			if !asJSON && !check && term.IsTerminal(os.Stderr.Fd()) {
+				cmd.PrintErrln("Checking for a newer release and installing it if available...")
+			}
+			result, err := run(cmd.Context(), check)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			}
+			switch {
+			case result.Updated:
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated nan from %s to %s.\n", result.Current, result.Latest)
+				if result.Backup != "" {
+					cmd.PrintErrf("Windows kept the previous executable at %q. The next update will retry cleanup.\n", result.Backup)
+				}
+			case result.Available:
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "nan %s is available (installed %s). Install with %s\n", result.Latest, result.Current, update.Command())
+			case result.Current != result.Latest:
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Installed nan %s (latest stable %s). No change.\n", result.Current, result.Latest)
+			default:
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "nan %s is up to date.\n", result.Current)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&check, "check", false, "check for a new release without installing it")
+	return cmd
 }

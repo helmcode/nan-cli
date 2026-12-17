@@ -10,6 +10,7 @@ package update
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,39 +155,42 @@ func parse(v string) (nums [3]int, pre string, ok bool) {
 	return nums, pre, true
 }
 
-// Command is what to run to update, worked out from how this copy was
-// installed. The server cannot know that; only the binary's own path can
-// tell.
+// Command is shared by the dashboard and the terminal notice.
 func Command() string {
-	exe, _ := os.Executable()
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
+	exe, err := os.Executable()
+	if err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			return commandForDir(filepath.Dir(resolved))
+		}
 	}
-	return commandFor(runtime.GOOS, exe, os.Getenv("GOPATH"))
+	return build.Name + " update"
 }
 
-func commandFor(goos, exe, gopath string) string {
-	dir := filepath.Dir(exe)
+// A system-wide copy may still win on PATH even after the installer adds
+// the personal directory to the shell profile. Prefer it in this shell too.
+const personalInstall = `curl -fsSL https://nan.builders/install | INSTALL_DIR="$HOME/.local/bin" bash && export PATH="$HOME/.local/bin:$PATH"`
+
+func commandForDir(dir string) string {
+	info, err := os.Stat(dir)
+	if runtime.GOOS != "windows" && (err != nil || directoryProblem(dir, info) != nil) {
+		return personalInstall
+	}
+	return build.Name + " update"
+}
+
+func directoryProblem(dir string, info os.FileInfo) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	switch {
-	// go install first: a copy built by it is replaced by it, on Windows too.
-	case isGoBin(dir, gopath):
-		return "go install github.com/helmcode/nan-cli/cmd/nan@latest"
-	case goos == "windows":
-		return "irm https://nan.builders/install.ps1 | iex"
-	case dir == "/usr/local/bin" || dir == ".":
-		return "curl -fsSL https://nan.builders/install | bash"
+	case info.Mode().Perm()&0o002 != 0:
+		return errors.New("nan installation directory is writable by other users")
+	case info.Mode().Perm()&0o020 != 0:
+		return errors.New("nan installation directory allows group writes")
+	case info.Mode().Perm()&0o200 == 0 || !writable(dir):
+		return errors.New("nan installation directory is not writable by this account")
 	}
-	// The install script to the same place it went last time, or the new
-	// copy lands in /usr/local/bin and the old one keeps winning on PATH.
-	return "INSTALL_DIR=" + dir + " curl -fsSL https://nan.builders/install | bash"
-}
-
-func isGoBin(dir, gopath string) bool {
-	if gopath != "" && dir == filepath.Join(gopath, "bin") {
-		return true
-	}
-	home, _ := os.UserHomeDir()
-	return home != "" && dir == filepath.Join(home, "go", "bin")
+	return nil
 }
 
 // ── models ───────────────────────────────────────────────────────────────
@@ -239,7 +243,7 @@ func contains(list []string, s string) bool {
 // CheckDisabled is the member having said no to the release check: the one
 // request this CLI makes that is not to nan.builders, a GET to GitHub's
 // public releases API that carries nothing but the version in its
-// User-Agent. NAN_NO_UPDATE_CHECK set to anything turns it off, and so does
+// User-Agent. NAN_NO_UPDATE_CHECK set to anything turns off background checks, as does
 // DO_NOT_TRACK=1, the convention other CLIs honour.
 func CheckDisabled() bool {
 	return os.Getenv("NAN_NO_UPDATE_CHECK") != "" || os.Getenv("DO_NOT_TRACK") == "1"
