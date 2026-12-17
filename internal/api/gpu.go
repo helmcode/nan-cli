@@ -10,13 +10,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
-// Dedicated GPUs use the CLI session as a bearer. The browser grants this
-// particular session access. Never fall back to a cookie or inference key.
+// Dedicated GPUs use the CLI session as a bearer. The browser can revoke
+// access per session. Never fall back to a cookie or inference key.
 func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, binary bool) (*http.Response, error) {
 	if c.token == "" {
 		return nil, ErrSessionExpired
@@ -59,28 +58,22 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
 	}
-	return nil, c.gpuError(resp)
+	return nil, gpuError(resp)
 }
 
-var gpuSessionCode = regexp.MustCompile(`^[0-9A-F]{12}$`)
-
-func (c *Client) gpuError(resp *http.Response) error {
+func gpuError(resp *http.Response) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
-	var wire struct {
-		Error       string
-		SessionCode string `json:"session_code"`
-	}
+	var wire struct{ Error string }
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&wire)
 	err := &Error{Status: resp.StatusCode}
 	switch wire.Error {
 	case "gpu_cli_approval_required":
-		code := ""
-		if gpuSessionCode.MatchString(wire.SessionCode) {
-			code = " " + wire.SessionCode
-		}
-		err.Message = "approve this CLI session" + code + " for up to 24 hours at " + c.AppURL() + "/gpu under Dedicated GPU > API Keys > CLI access"
+		// Older servers can still return a session code during a rollout.
+		err.Message = "Dedicated GPU sign-in is unavailable on this server, try again later"
+	case "gpu_cli_revoked":
+		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
-		err.Message = "run nan auth login and approve the new session under Dedicated GPU > API Keys > CLI access"
+		err.Message = "run nan auth login to sign in through your browser"
 	case "quote_expired", "quote_terms_outdated":
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
@@ -102,12 +95,20 @@ func (c *Client) gpuError(resp *http.Response) error {
 		err.Message = "unverified model, review compatibility before using --accept-unverified"
 	case "hf_consent_required":
 		err.Message = "restricted weights, review the sharing terms before using --accept-restricted"
-	case "hf_access_required", "hf_gated", "hf_invalid_token":
-		err.Message = "check Hugging Face repository access and the token saved in Dedicated GPU"
+	case "hf_unavailable":
+		err.Message = "could not verify Hugging Face access, try again later"
+	case "hf_gated":
+		err.Message = "request access or accept the terms on Hugging Face, then check the account connected in Dedicated GPU"
+	case "hf_access_required", "hf_invalid_token":
+		err.Message = "connect a Hugging Face token with read access to this repository in Dedicated GPU"
 	case "no_capacity", "no_capacity_for_hardware_floor":
 		err.Message = "no compatible GPU available, try another region or quote later"
 	case "invalid_dataset":
 		err.Message = "invalid dataset. Use UTF-8 JSONL without a BOM, no duplicate JSON keys and nonempty text. Limit each line to 64 KiB and the file to 8 MiB. For training or fine-tuning, use one text field per row with at least two tokens. For abliteration only, use 128 to 512 positive/negative pairs without <| and keep all prompts distinct after tokenization. Each prompt including the chat template must fit within --sequence-length"
+	case "training_checkpoint_too_large":
+		err.Message = "full training would exceed the 64 GiB checkpoint limit. Request a finetune quote for LoRA or choose a smaller model"
+	case "job_model_too_large":
+		err.Message = "the model exceeds the input limit for this job. Choose a smaller model within the 128 GiB LoRA limit"
 	case "architecture_unsupported":
 		err.Message = "the selected model or tokenizer is incompatible with this operation. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
 	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",

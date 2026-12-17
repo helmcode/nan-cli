@@ -11,20 +11,6 @@ import (
 	"testing"
 )
 
-func TestGPUApprovalCode(t *testing.T) {
-	for _, code := range []string{"00000012ABCD", "not-a-code", "00000012ABCDE"} {
-		t.Run(code, func(t *testing.T) {
-			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(403)
-				_, _ = fmt.Fprintf(w, `{"error":"gpu_cli_approval_required","session_code":"%s"}`, code)
-			}, "status", "--json")
-			if err == nil || out != "" || strings.Contains(err.Error(), code) != (len(code) == 12) || !strings.Contains(err.Error(), "CLI access") {
-				t.Errorf("guidance %v", err)
-			}
-		})
-	}
-}
-
 func TestGPUJobQuote(t *testing.T) {
 	for _, tc := range []struct{ name, args, model, job string }{
 		{"simulation", "simulation --diffusion 0.000001 --seed 0 --steps 10", "", `{"kind":"simulation","diffusion":1e-6,"seed":0,"steps":10}`},
@@ -44,7 +30,7 @@ func TestGPUJobQuote(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{"currency":"eur","quotes":[{"id":"`+gpuID+`","max_cost_micros":342000,"job":`+tc.job+`}]}`)
 			}, args...)
-			if err != nil || !strings.Contains(out, "0.342000") {
+			if err != nil || !strings.Contains(out, "0,342 €") {
 				t.Errorf("quote %q, err %v", out, err)
 			}
 		})

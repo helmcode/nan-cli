@@ -44,9 +44,9 @@ func TestGPUCommands(t *testing.T) {
 		name, args, request, body, response string
 		want                                []string
 	}{
-		{"account", "status", "GET /api/gpu", "", `{"currency":"eur","active_jobs":2,"balance_micros":3500000,"available_micros":1000000,"deployments":[` + gpuView + `]}`, []string{"2 active jobs", "3.500000", "1.000000", "ready", "dedicated/" + gpuID, "0.123456"}},
+		{"account", "status", "GET /api/gpu", "", `{"currency":"eur","active_jobs":2,"balance_micros":3500000,"available_micros":1000000,"deployments":[` + gpuView + `]}`, []string{"2 active jobs", "3,5 €", "1 €", "ready", "dedicated/" + gpuID, "0,123456 €"}},
 		{"model", "check https://huggingface.co/test/model --lora test/adapter --text-only", "POST /api/gpu/model-info", `{"model":"test/model","lora":"test/adapter","text_only":true}`, `{"model":"test/model","supported_context_length":4096,"restricted":true,"requires_consent":true,"compatibility_reasons":["architecture"]}`, []string{"4096", "restricted", "architecture"}},
-		{"quote", "quote test/model --minutes 15 --region Europe --spot --context-length 4096 --max-sequences 8", "POST /api/gpu/quotes?regions=2", `{"model":"test/model","minutes":15,"region":"Europe","spot":true,"billing_mode":"allocation","currency":"eur","context_length":4096,"max_sequences":8}`, `{"currency":"eur","quotes":[{"id":"` + gpuID + `","gpu":"A100","gpu_count":1,"spot":true,"minutes":15,"max_cost_micros":567001,"hourly_micros":1000000,"expires_at":"2026-12-01T10:00:00Z","startup_seconds":900,"release_seconds":120,"restricted":true,"requires_consent":true}]}`, []string{gpuID, "A100", "0.567001", "900", "120", "2026-12-01T10:00:00Z", "--accept-unverified", "--accept-restricted"}},
+		{"quote", "quote test/model --minutes 15 --region Europe --spot --context-length 4096 --max-sequences 8", "POST /api/gpu/quotes?regions=2", `{"model":"test/model","minutes":15,"region":"Europe","spot":true,"billing_mode":"allocation","currency":"eur","context_length":4096,"max_sequences":8}`, `{"currency":"eur","quotes":[{"id":"` + gpuID + `","gpu":"A100","gpu_count":1,"spot":true,"minutes":15,"max_cost_micros":567001,"hourly_micros":1000000,"expires_at":"2026-12-01T10:00:00Z","startup_seconds":900,"release_seconds":120,"restricted":true,"requires_consent":true}]}`, []string{gpuID, "A100", "0,567001 €", "900", "120", "2026-12-01T10:00:00Z", "--accept-unverified", "--accept-restricted"}},
 		{"launch", "launch " + gpuID + " --max-eur 1.000001 --accept-unverified --accept-restricted", "POST /api/gpu/deployments", `{"quote_id":"` + gpuID + `","billing_mode":"allocation","max_micros":1000001,"accept_unverified":true,"accept_restricted":true}`, `{"deployment":` + gpuView + `}`, []string{"test/model", "ready", gpuID}},
 		{"stop", "stop " + gpuID, "POST /api/gpu/deployments/" + gpuID + "/stop", "", `{"ok":true}`, []string{"stop"}},
 		{"keys", "keys ls", "GET /api/gpu/keys", "", `{"keys":[{"id":"` + gpuID + `","name":"runner","api_key":"sensitive"}],"legacy_keys":[],"limit":5}`, []string{"runner", gpuID}},
@@ -186,13 +186,22 @@ func TestGPUPrivateKey(t *testing.T) {
 	}
 }
 
+func TestGPUHelpUsesLogin(t *testing.T) {
+	help := newGPUCmd(nil).Long
+	if !strings.Contains(help, "nan auth login") || !strings.Contains(help, "nan gpu status") ||
+		strings.Contains(help, "CLI access") || strings.Contains(help, "Approve this session") {
+		t.Errorf("unexpected GPU access guidance %q", help)
+	}
+}
+
 func TestGPUErrorGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		status     int
 		code, hint string
 	}{
 		{401, "invalid_session", "auth login"},
-		{403, "gpu_cli_approval_required", "API Keys"},
+		{403, "gpu_cli_approval_required", "try again later"},
+		{403, "gpu_cli_revoked", "nan auth login to start a new session"},
 		{403, "browser_session_required", "auth login"},
 		{409, "quote_expired", "quote"},
 		{402, "insufficient_balance", "balance"},
@@ -202,6 +211,9 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{409, "compatibility_consent_required", "--accept-unverified"},
 		{409, "hf_consent_required", "--accept-restricted"},
 		{422, "hf_gated", "Hugging Face"},
+		{422, "hf_invalid_token", "read access"},
+		{422, "hf_access_required", "read access"},
+		{503, "hf_unavailable", "try again later"},
 		{409, "no_capacity", "region"},
 		{404, "not_found", "not found"},
 		{400, "invalid_checkpoint", "checkpoint"},
@@ -209,6 +221,8 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{400, "invalid_job_inputs", "dataset"},
 		{400, "invalid_dataset", "For abliteration only"},
 		{422, "architecture_unsupported", "tokenizer"},
+		{422, "training_checkpoint_too_large", "finetune"},
+		{422, "job_model_too_large", "128 GiB"},
 		{503, "job_storage_unavailable", "storage"},
 		{409, "job_storage_unavailable", "128 GiB"},
 	} {
@@ -216,10 +230,16 @@ func TestGPUErrorGuidance(t *testing.T) {
 			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Location", "/destination")
 				w.WriteHeader(tc.status)
-				_, _ = fmt.Fprintf(w, `{"error":"%s","message":"sensitive"}`, tc.code)
+				_, _ = fmt.Fprintf(w, `{"error":"%s","message":"sensitive","session_code":"00000012ABCD"}`, tc.code)
 			}, "status", "--json")
-			if err == nil || out != "" || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "sensitive") {
+			if err == nil || out != "" || !strings.Contains(err.Error(), tc.hint) {
 				t.Errorf("output %q, error %v", out, err)
+				return
+			}
+			for _, forbidden := range []string{"sensitive", "00000012ABCD", "CLI access", "approve this CLI", "24 hours"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("unexpected guidance %q in %v", forbidden, err)
+				}
 			}
 		})
 	}
@@ -290,7 +310,7 @@ func TestGPUAccountFormatting(t *testing.T) {
 	if err != nil || strings.Contains(out, "\x1b") {
 		t.Fatalf("status %q err %v", out, err)
 	}
-	wantAll(t, "status", out, "-0.000120", "loading", "2026-12-01T10:00:00Z", "test/model")
+	wantAll(t, "status", out, "-0,00012 €", "loading", "2026-12-01T10:00:00Z", "test/model")
 }
 
 func TestGPUOversizedArtifact(t *testing.T) {
@@ -470,5 +490,13 @@ func TestGPUDataGuidance(t *testing.T) {
 				t.Errorf("missing schema guidance %v", err)
 			}
 		})
+	}
+}
+
+func TestGPUSpanishAmounts(t *testing.T) {
+	for amount, want := range map[int64]string{0: "0 €", 4500000: "4,5 €", 1234560000: "1.234,56 €", -1: "-0,000001 €", -9223372036854775808: "-9.223.372.036.854,775808 €"} {
+		if got := gpuEUR(amount); got != want {
+			t.Errorf("%d: got %q want %q", amount, got, want)
+		}
 	}
 }
