@@ -29,6 +29,7 @@ var Commands = []string{
 	"runs reject", "runs show",
 	"secrets", "secrets edit", "secrets ls", "secrets rm", "secrets set", "secrets show",
 	"setup", "setup remove", "setup status",
+	"update",
 }
 
 // ErrorKinds is every kind error_shown may carry. Anything else is "other".

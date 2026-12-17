@@ -84,6 +84,40 @@ gh attestation verify nan-cli_v0.2.2_linux_amd64.tar.gz --repo helmcode/nan-cli
 It answers with the workflow, the repository and the commit the binary was
 built from.
 
+## Update
+
+```bash
+nan update --check          # show whether a newer stable release exists
+nan update                  # install it in place
+nan update --check --json   # check from an agent or script
+```
+
+Available since 0.2.8. On older versions, run the installer once more.
+Check `command -v nan` on macOS and Linux or `Get-Command nan` on Windows
+to see which copy runs. Verify its version with `nan --version`. Updating preserves your
+login and settings. The command replaces only the executable you launched.
+On macOS and Linux, the directory must be writable by you and must not
+allow group or public writes. If you own a personal directory that allows
+shared writes, remove those permissions (for example, `chmod go-w ~/.local/bin`
+for your own private bin directory). For a system install, ask your administrator
+to update the existing copy. If you administer a trusted root-owned installation
+at `/usr/local/bin/nan` on version 0.2.8 or later, use `sudo /usr/local/bin/nan update`.
+
+To install a personal copy, run `curl -fsSL https://nan.builders/install | bash`.
+Put `$HOME/.local/bin` before the old directory on PATH. In Bash or Zsh, run
+`export PATH="$HOME/.local/bin:$PATH"` and keep that order in your shell
+profile. In Fish use `fish_add_path --move "$HOME/.local/bin"`. On Windows, if the file is locked, close other nan processes
+and run `irm https://nan.builders/install.ps1 | iex` from PowerShell.
+
+The updater downloads the archive for your OS and architecture from the
+official GitHub release via github.com and its GitHub asset hosts. It verifies the SHA-256 digest from GitHub's public
+release metadata before replacing the executable. For an independent build
+provenance check, use the verification instructions above.
+
+With `--json`, a successful command prints `current` (the version that started
+the command), `latest`, `available` (whether a newer release was found) and
+`updated` (whether it was installed). Errors go to stderr as text. Check the exit code before parsing stdout.
+
 ## Usage
 
 Run `nan` to open the dashboard:
@@ -113,12 +147,10 @@ shows every key and `q` quits.
 | **Harnesses** | Your API key and the coding tools on this machine |
 | **About** | Version, links and where the session is kept |
 
-When a newer release is out, the header says so and Home has the command that
-updates your copy; after any other command, one line on stderr says the same.
-To find out, nan asks GitHub's public releases API at most once a day; the
-request carries nothing but nan's version. `NAN_NO_UPDATE_CHECK=1` (or
-`DO_NOT_TRACK=1`) turns it off. Apart from that request, nan talks only to
-nan.builders, usage telemetry included (see [Telemetry](#telemetry)).
+The dashboard and interactive commands show a notice when a newer release
+is available. The automatic check uses GitHub's public releases API at most
+once a day. Set `NAN_NO_UPDATE_CHECK=1` or `DO_NOT_TRACK=1` to skip automatic
+checks. An explicit `nan update` or `nan update --check` still contacts GitHub.
 
 The dashboard needs a terminal of at least 72x20; everything in it is also a
 command, for a smaller one or a script:
@@ -540,7 +572,7 @@ bash|zsh|fish|powershell` prints a completion script for your shell.
 | Variable | |
 |---|---|
 | `NAN_TOKEN` | A platform token or API key for `nan run`, `nan runs` and the automation commands. See [Authentication](#authentication). |
-| `NAN_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` | Do not ask GitHub whether a newer release is out. |
+| `NAN_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` | Disable automatic version checks. Explicit update commands still contact GitHub. |
 | `NAN_TELEMETRY=0`, `DO_NOT_TRACK=1` | Send no usage telemetry, from the CLI or from the installer. See [Telemetry](#telemetry). |
 | `NO_COLOR` | Print without styling, like `--no-color`. |
 | `NAN_API_URL`, `NAN_APP_URL`, `NAN_INFERENCE_URL` | Point nan at another nan.builders, for developing nan itself (https, or http on this machine only). Every call goes there, the sign-in and your session included, so set them only for a server you run. |

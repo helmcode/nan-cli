@@ -9,6 +9,7 @@ import (
 
 	"github.com/helmcode/nan-cli/internal/build"
 	"github.com/helmcode/nan-cli/internal/pulse"
+	"github.com/helmcode/nan-cli/internal/update"
 )
 
 // openDashboard is the dashboard. A variable so a test can tell whether a
@@ -38,6 +39,7 @@ func NewRootCmd() *cobra.Command {
 			"answer and your shell back.\n\n" +
 			"Examples:\n" +
 			"  nan                        open the dashboard\n" +
+			"  nan update                 install the latest stable release\n" +
 			"  nan auth login             sign in through your browser\n" +
 			"  nan setup                  point the coding tools here at NaN\n" +
 			"  nan run \"review PR 42\"     run an agent in your workspace\n" +
@@ -65,7 +67,9 @@ func NewRootCmd() *cobra.Command {
 		},
 
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			noticeUpdate(cmd.Context(), a, dashboard)
+			if cmd.Name() != "update" {
+				noticeUpdate(cmd.Context(), a, dashboard)
+			}
 		},
 	}
 
@@ -101,6 +105,7 @@ func NewRootCmd() *cobra.Command {
 		metricsCmd,
 		newSetupCmd(get),
 		newGPUCmd(get),
+		newUpdateCmd(update.Run),
 		runCmd,
 		runsCmd,
 		automationsCmd,
