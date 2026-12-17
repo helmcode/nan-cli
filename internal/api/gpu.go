@@ -105,6 +105,10 @@ func gpuError(resp *http.Response) error {
 		err.Message = "no compatible GPU available, try another region or quote later"
 	case "invalid_dataset":
 		err.Message = "invalid dataset. Use UTF-8 JSONL without a BOM, no duplicate JSON keys and nonempty text. Limit each line to 64 KiB and the file to 8 MiB. For training or fine-tuning, use one text field per row with at least two tokens. For abliteration only, use 128 to 512 positive/negative pairs without <| and keep all prompts distinct after tokenization. Each prompt including the chat template must fit within --sequence-length"
+	case "training_checkpoint_too_large":
+		err.Message = "full training would exceed the 64 GiB checkpoint limit. Request a finetune quote for LoRA or choose a smaller model"
+	case "job_model_too_large":
+		err.Message = "the model exceeds the input limit for this job. Choose a smaller model within the 128 GiB LoRA limit"
 	case "architecture_unsupported":
 		err.Message = "the selected model or tokenizer is incompatible with this operation. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
 	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model", "unsupported_weights",

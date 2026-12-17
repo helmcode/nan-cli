@@ -30,7 +30,7 @@ func TestGPUJobQuote(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{"currency":"eur","quotes":[{"id":"`+gpuID+`","max_cost_micros":342000,"job":`+tc.job+`}]}`)
 			}, args...)
-			if err != nil || !strings.Contains(out, "0.342000") {
+			if err != nil || !strings.Contains(out, "0,342 €") {
 				t.Errorf("quote %q, err %v", out, err)
 			}
 		})

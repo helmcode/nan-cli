@@ -430,7 +430,14 @@ func gpuEUR(micros int64) string {
 	if micros < 0 {
 		whole, fraction, sign = -whole, -fraction, "-"
 	}
-	return fmt.Sprintf("EUR %s%d.%06d", sign, whole, fraction)
+	amount := fmt.Sprint(whole)
+	for i := len(amount) - 3; i > 0; i -= 3 {
+		amount = amount[:i] + "." + amount[i:]
+	}
+	if fraction != 0 {
+		amount += strings.TrimRight(fmt.Sprintf(",%06d", fraction), "0")
+	}
+	return sign + amount + " €"
 }
 
 func gpuList(p *Printer, list []gpuViewData) {
