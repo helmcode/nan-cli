@@ -186,13 +186,22 @@ func TestGPUPrivateKey(t *testing.T) {
 	}
 }
 
+func TestGPUHelpUsesLogin(t *testing.T) {
+	help := newGPUCmd(nil).Long
+	if !strings.Contains(help, "nan auth login") || !strings.Contains(help, "nan gpu status") ||
+		strings.Contains(help, "CLI access") || strings.Contains(help, "Approve this session") {
+		t.Errorf("unexpected GPU access guidance %q", help)
+	}
+}
+
 func TestGPUErrorGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		status     int
 		code, hint string
 	}{
 		{401, "invalid_session", "auth login"},
-		{403, "gpu_cli_approval_required", "API Keys"},
+		{403, "gpu_cli_approval_required", "try again later"},
+		{403, "gpu_cli_revoked", "nan auth login to start a new session"},
 		{403, "browser_session_required", "auth login"},
 		{409, "quote_expired", "quote"},
 		{402, "insufficient_balance", "balance"},
@@ -202,6 +211,9 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{409, "compatibility_consent_required", "--accept-unverified"},
 		{409, "hf_consent_required", "--accept-restricted"},
 		{422, "hf_gated", "Hugging Face"},
+		{422, "hf_invalid_token", "read access"},
+		{422, "hf_access_required", "read access"},
+		{503, "hf_unavailable", "try again later"},
 		{409, "no_capacity", "region"},
 		{404, "not_found", "not found"},
 		{400, "invalid_checkpoint", "checkpoint"},
@@ -216,10 +228,16 @@ func TestGPUErrorGuidance(t *testing.T) {
 			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Location", "/destination")
 				w.WriteHeader(tc.status)
-				_, _ = fmt.Fprintf(w, `{"error":"%s","message":"sensitive"}`, tc.code)
+				_, _ = fmt.Fprintf(w, `{"error":"%s","message":"sensitive","session_code":"00000012ABCD"}`, tc.code)
 			}, "status", "--json")
-			if err == nil || out != "" || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "sensitive") {
+			if err == nil || out != "" || !strings.Contains(err.Error(), tc.hint) {
 				t.Errorf("output %q, error %v", out, err)
+				return
+			}
+			for _, forbidden := range []string{"sensitive", "00000012ABCD", "CLI access", "approve this CLI", "24 hours"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("unexpected guidance %q in %v", forbidden, err)
+				}
 			}
 		})
 	}

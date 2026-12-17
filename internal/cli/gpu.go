@@ -27,8 +27,8 @@ func newGPUCmd(get func() *app) *cobra.Command {
 	g := gpuCommands(get)
 	cmd := &cobra.Command{
 		Use: "gpu", Short: "Manage dedicated GPU endpoints, keys and batch jobs",
-		Long: `Sign in with nan auth login, then run nan gpu status. Approve this session
-under Dedicated GPU > API Keys > CLI access in the portal.
+		Long: `Sign in with nan auth login, then run nan gpu status --json.
+GPU commands use your signed-in session even when NAN_TOKEN is set.
 
 Checking a model and requesting quotes do not reserve credit. Launching with
 a quote ID and a maximum total in EUR is a paid action. Billing starts at

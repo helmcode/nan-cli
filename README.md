@@ -154,11 +154,26 @@ nan setup remove                            # take NaN back out of every tool
 
 ## Dedicated GPUs
 
-Run `nan auth login`, then `nan gpu status`. Match the session code under
-[Dedicated GPU](https://cloud.nan.builders/gpu) > API Keys > CLI access.
-Approval lasts up to 24 hours and ends when the session expires or is revoked.
-GPU commands use this CLI session even when `NAN_TOKEN` is set. Manage credit
-and Hugging Face access in the portal.
+Start with the [nan-gpu skill](https://github.com/helmcode/community-skills/tree/main/skills/nan-gpu)
+for Claude Code or Pi. It helps your agent compare live prices, prepare training
+jobs and follow a deployment through release. [Install it in your project](https://github.com/helmcode/community-skills#nan-gpu)
+and sign in from the same environment your agent uses.
+
+```bash
+nan auth login
+nan gpu status --json
+```
+
+Try asking your agent to compare the maximum EUR cost for five minutes of
+simulation on Spot and on-demand GPUs, without launching anything. Request a
+fresh quote if a price expires. Review the terms before authorizing a launch.
+
+GPU commands use the signed-in session even when `NAN_TOKEN` is set. Run
+`nan auth login` again if the session expires or its GPU access is revoked.
+Manage credit and Hugging Face access in [Dedicated GPU](https://cloud.nan.builders/gpu).
+A token with read access to the selected repository is enough. Prefer a
+fine-grained token restricted to it. For gated weights, request access or
+accept the terms on Hugging Face with the account that owns the token.
 
 ### Inference
 
