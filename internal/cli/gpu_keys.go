@@ -64,7 +64,7 @@ func (g gpuCommands) keys() *cobra.Command {
 	create := g.command("create NAME", "Issue a key into a new private file, never stdout", cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
 		name := strings.TrimSpace(args[0])
 		if name == "" || strings.EqualFold(name, "default") || len([]rune(name)) > 48 || name != runs.SanitizeLine(name) || gpuCredential.MatchString(name) {
-			return errors.New("choose a key name of 1 to 48 characters other than Default")
+			return gpuInvalid("choose a key name of 1 to 48 characters other than Default")
 		}
 		var issued struct {
 			ID  string `json:"id"`
@@ -72,17 +72,21 @@ func (g gpuCommands) keys() *cobra.Command {
 		}
 		err := gpuSave(out, func(f *os.File) error {
 			if err := a.client.GPU(c.Context(), http.MethodPost, "/keys", map[string]string{"name": name}, &issued); err != nil {
+				if gpuOutcomeUnknown(err) {
+					return gpuProblem("key_outcome_unknown", "key creation may have succeeded. Check nan gpu keys ls before retrying", err)
+				}
 				return err
 			}
 			if !validGPUID(issued.ID) || !gpuKeyPattern.MatchString(issued.Key) {
-				return errors.New("invalid key response, check nan gpu keys ls")
+				return gpuProblem("key_outcome_unknown", "invalid key response, check nan gpu keys ls", nil)
 			}
 			_, err := f.WriteString(issued.Key + "\n")
 			return err
 		})
 		if err != nil {
 			if validGPUID(issued.ID) {
-				return fmt.Errorf("could not save the key, revoke it with nan gpu keys revoke %s: %w", issued.ID, err)
+				hint := "could not save the key, revoke it with nan gpu keys revoke " + issued.ID
+				return gpuProblem("key_not_saved", hint, fmt.Errorf("%s: %w", hint, err))
 			}
 			return err
 		}
@@ -98,7 +102,7 @@ func (g gpuCommands) keys() *cobra.Command {
 		path := "/keys/" + args[0]
 		if c.Flags().Changed("endpoint") {
 			if !validGPUID(endpoint) {
-				return errors.New("invalid legacy endpoint ID")
+				return gpuInvalid("invalid legacy endpoint ID")
 			}
 			path = "/deployments/" + endpoint + path
 		}
@@ -114,10 +118,10 @@ func (g gpuCommands) keys() *cobra.Command {
 // a path created while the request was in flight, including a symlink.
 func gpuSave(path string, write func(*os.File) error) error {
 	if path == "" || path == "-" {
-		return errors.New("--out must name a new file")
+		return gpuInvalid("--out must name a new file")
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		return errors.New("--out already exists or is inaccessible")
+		return gpuInvalid("--out already exists or is inaccessible")
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".nan-gpu-*")
 	if err != nil {
