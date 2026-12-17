@@ -287,6 +287,34 @@ pairs with unique prompts. `quantize` needs a model only. The Monte Carlo
 simulation runs without a model or dataset. See `nan gpu jobs quote --help`
 for settings.
 
+For a local llama.cpp export, request a GGUF preset. For a runtime supporting
+ModelOpt W4A16_NVFP4, request a weight-only NVFP4 checkpoint. Both require
+a compatible dense floating-point Llama, Mistral, Qwen2 or Qwen3 model.
+Omitting the flag keeps the custom INT8 layout. Check the full list with
+`nan gpu jobs quote --help`. These commands only request prices.
+
+```bash
+nan gpu jobs quote quantize HuggingFaceTB/SmolLM2-135M-Instruct --quantization gguf-q4_k_m --minutes 10 --json
+nan gpu jobs quote quantize HuggingFaceTB/SmolLM2-135M-Instruct --quantization nvfp4 --minutes 10 --json
+nan gpu jobs quote abliterate OWNER/MODEL --adapter --data-id DATA_ID --minutes 60 --json
+```
+
+For dynamic block FP8 use `--quantization fp8`. AWQ and GPTQ require
+`--quantization awq` or `--quantization gptq` and `--data-id DATA_ID` for
+a calibration dataset with 8 to 64 distinct text examples of 2 to 256 tokens
+each, 128 to 4096 in total. Check eligibility with a quote. Both produce
+compressed-tensors checkpoints with four-bit weights and 16-bit activations.
+
+Use `finetune` with `--base-precision nf4` for QLoRA on compatible dense
+floating-point weights. The job packs the frozen base in NF4 and exports
+the trained LoRA. The quote still reserves memory conservatively.
+
+With `--adapter`, paired abliteration attempts to produce an attention LoRA.
+It requires a supported base and does not guarantee a change in behavior.
+A quality gate can reject an artifact after billable allocation. Review
+the report independently before use. Uploading, publishing and deploying
+are separate actions.
+
 Choose a quote and approve its cost before the paid launch.
 
 ```bash
@@ -295,6 +323,25 @@ nan gpu jobs ls
 nan gpu jobs show JOB_ID --json
 nan gpu jobs download JOB_ID --out result.tar
 ```
+
+To publish one finished model or adapter, use a trusted installation of
+Python 3 with `huggingface_hub` available in isolated mode (`python3 -I`).
+Configure a separate local `HF_TOKEN` with permission to create private
+model repositories and write their contents. Never put it in a command
+argument or share it with an agent. The existing read connection is unchanged.
+
+```bash
+nan gpu jobs publish JOB_ID --private-repo OWNER/NEW_NAME --confirm --json
+```
+
+This command downloads the artifact locally, checks the selected files,
+then creates a **new private** model repository in your own account.
+It excludes the report, training examples and checkpoints. Only proceed
+if your license permits redistribution. Keep visibility private throughout
+the transfer. The CLI checks visibility but cannot prevent another session
+from changing it. An interruption may leave an incomplete repository.
+Verify the returned commit before deploying the model.
+
 
 Use `nan gpu jobs stop JOB_ID` to request a final stop. Download when
 `job_state` is `done` and `artifact_bytes` is positive. The CLI checks each

@@ -42,3 +42,19 @@ func TestLatestReleaseMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseRateLimit(t *testing.T) {
+	old := releasesURL
+	t.Cleanup(func() { releasesURL = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", "1797536121")
+		http.Error(w, "do not echo this response", http.StatusForbidden)
+	}))
+	defer server.Close()
+	releasesURL = server.URL
+	_, err := LatestRelease(t.Context())
+	if err == nil || err.Error() != "GitHub release checks are rate limited. Retry after 2026-12-17 19:35:21 UTC" {
+		t.Fatalf("rate limit: %v", err)
+	}
+}

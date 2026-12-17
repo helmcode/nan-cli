@@ -111,6 +111,8 @@ func gpuError(resp *http.Response) error {
 		err.Message = "the model exceeds the input limit for this job. Choose a smaller model within the 128 GiB LoRA limit"
 	case "architecture_unsupported":
 		err.Message = "the model architecture or tokenizer is incompatible with this operation. Check the model type in config.json and choose a supported checkpoint"
+	case "quantization_unsupported":
+		err.Message = "this operation requires a dense Llama, Mistral, Qwen2 or Qwen3 checkpoint with aligned projection dimensions. Check the source architecture and output format"
 	case "unsupported_weights":
 		err.Message = "could not validate the weights. Check the Safetensors format, shard layout, file sizes and checkpoint metadata"
 	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model",

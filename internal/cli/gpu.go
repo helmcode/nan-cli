@@ -71,7 +71,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "download", "create":
+		case "launch", "download", "create", "publish":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)
@@ -380,7 +380,7 @@ func gpuPublicField(field string) bool {
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
 		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
 		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
-		"learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "has_checkpoint":
+		"quantization", "base_precision", "adapter", "learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "has_checkpoint":
 		return true
 	}
 	return false
@@ -483,7 +483,7 @@ func (v gpuViewData) offer(p *Printer) {
 	}
 	label := v.Model
 	if v.Job != nil {
-		label = strings.TrimSpace(v.Job.Kind + " " + label)
+		label = strings.TrimSpace(v.Job.label() + " " + label)
 	}
 	p.Line(runs.SanitizeLine(fmt.Sprintf("%s  %s  %dx %s  %s  %s", v.ID, label, v.GPUCount, v.GPU, v.Region, mode)))
 	p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), v.Minutes, runs.SanitizeLine(v.Expires)))
@@ -549,9 +549,14 @@ func (v gpuViewData) progress(p *Printer) {
 		if v.Total > 0 {
 			steps = fmt.Sprintf("  %d/%d", v.Step, v.Total)
 		}
-		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s%s  checkpoint %t  artifact %d bytes", v.Job.Kind, v.JobState, steps, v.Checkpoint, v.Bytes)))
+		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s%s  checkpoint %t  artifact %d bytes", v.Job.label(), v.JobState, steps, v.Checkpoint, v.Bytes)))
+		if v.JobState == "failed" && v.Failure == "quantizer_unavailable" {
+			p.Note("The conversion tools could not be verified or started. Check support before paying for another attempt.")
+		}
 		if v.JobState == "failed" && v.Failure == "invalid_dataset" {
 			switch v.Job.Kind {
+			case "quantize":
+				p.Note("For AWQ or GPTQ, upload 8 to 64 distinct calibration texts, 2 to 256 tokens each and 128 to 4096 total.")
 			case "train", "finetune":
 				p.Note("Each text must encode to at least two tokens with the selected tokenizer. Check short examples and upload the corrected dataset.")
 			case "abliterate":

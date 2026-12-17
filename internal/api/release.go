@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Release is the newest published version of this CLI.
@@ -45,6 +47,11 @@ func LatestRelease(ctx context.Context) (*Release, error) {
 		return nil, unreachable(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil && reset > 0 && reset <= 253402300799 {
+			return nil, fmt.Errorf("GitHub release checks are rate limited. Retry after %s", time.Unix(reset, 0).UTC().Format("2006-01-02 15:04:05 MST"))
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
