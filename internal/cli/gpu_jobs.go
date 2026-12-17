@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -16,16 +17,34 @@ import (
 	"github.com/helmcode/nan-cli/internal/api"
 )
 
+const gpuFormats = "int8 nvfp4 fp8 awq gptq gguf-q4_k_m gguf-q5_k_m gguf-q6_k gguf-q8_0 gguf-q4_0 gguf-q5_0 gguf-q3_k_m gguf-q2_k gguf-q4_k_s gguf-q5_k_s"
+
 type gpuJobSpec struct {
-	Kind      string  `json:"kind"`
-	DataID    string  `json:"data_id,omitempty"`
-	Resume    string  `json:"resume_from,omitempty"`
-	Steps     int     `json:"steps,omitempty"`
-	Length    int     `json:"sequence_length,omitempty"`
-	Rate      float64 `json:"learning_rate,omitempty"`
-	Rank      int     `json:"rank,omitempty"`
-	Seed      *int    `json:"seed,omitempty"`
-	Diffusion float64 `json:"diffusion,omitempty"`
+	BasePrecision string  `json:"base_precision,omitempty"`
+	Quantization  string  `json:"quantization,omitempty"`
+	Adapter       bool    `json:"adapter,omitempty"`
+	Kind          string  `json:"kind"`
+	DataID        string  `json:"data_id,omitempty"`
+	Resume        string  `json:"resume_from,omitempty"`
+	Steps         int     `json:"steps,omitempty"`
+	Length        int     `json:"sequence_length,omitempty"`
+	Rate          float64 `json:"learning_rate,omitempty"`
+	Rank          int     `json:"rank,omitempty"`
+	Seed          *int    `json:"seed,omitempty"`
+	Diffusion     float64 `json:"diffusion,omitempty"`
+}
+
+func (j gpuJobSpec) label() string {
+	if j.Kind == "quantize" && j.Quantization != "" {
+		return j.Kind + " " + j.Quantization
+	}
+	if j.Kind == "abliterate" && j.Adapter {
+		return "abliterate LoRA"
+	}
+	if j.Kind == "finetune" && j.BasePrecision == "nf4" {
+		return "finetune QLoRA (NF4)"
+	}
+	return j.Kind
 }
 
 func (g gpuCommands) jobs() *cobra.Command {
@@ -74,7 +93,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobQuote(), g.launch(true), g.stop(true), download)
+	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish())
 	return jobs
 }
 
@@ -84,10 +103,12 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 	var seed int
 	cmd := g.command("quote KIND [MODEL]", "Price a new job or a checkpoint resume", cobra.RangeArgs(1, 2), func(a *app, c *cobra.Command, args []string) error {
 		job.Kind = args[0]
+		job.BasePrecision = strings.ToLower(job.BasePrecision)
+		job.Quantization = strings.ToLower(job.Quantization)
 		if c.Flags().Changed("seed") {
 			job.Seed = &seed
 		}
-		if err := job.validate(c, args); err != nil {
+		if err := job.validateSettings(c, args, false); err != nil {
 			return gpuInvalid(err.Error())
 		}
 		if len(args) == 2 {
@@ -102,6 +123,8 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 		var refusal *api.Error
 		if errors.As(err, &refusal) {
 			switch {
+			case refusal.GPUCode == "architecture_unsupported" && job.Adapter:
+				refusal.Message = "paired LoRA requires a supported chat tokenizer and attention layout. Check the original model and its tokenizer before requesting another quote"
 			case refusal.GPUCode == "architecture_unsupported" && job.Kind == "abliterate":
 				refusal.Message = "incompatible architecture or tokenizer. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
 			case refusal.GPUCode == "unsupported_weights":
@@ -114,11 +137,24 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 Supply a Hugging Face model except for simulation. Train, finetune and
 abliterate also require a dataset ID from nan gpu jobs upload.
 
+For local llama.cpp use --quantization gguf-q4_k_m. For ModelOpt
+weight-only W4A16_NVFP4, use --quantization nvfp4. Both need compatible
+dense floating-point Llama, Mistral, Qwen2 or Qwen3 checkpoints.
+Use --quantization fp8 for aligned 128x128 blocks. AWQ and GPTQ also need
+--data-id with 8 to 64 distinct text examples for calibration (2 to 256
+tokens each, 128 to 4096 total). For QLoRA, add --base-precision nf4 to
+finetune on supported dense floating-point weights.
+Use --adapter with abliterate for a paired attention LoRA. A quality
+check can reject the result after allocation. Charges may still apply.
+
 For a checkpoint, keep the same kind and pass --resume-from JOB_ID.
 Omit the model, dataset and settings. Review and launch the new quote
 separately. Spot interruptions never trigger a new purchase automatically.`
 	q.flags(cmd)
 	flags := cmd.Flags()
+	flags.StringVar(&job.BasePrecision, "base-precision", "", "finetune with a frozen NF4 base (QLoRA), converted from floating-point weights")
+	flags.StringVar(&job.Quantization, "quantization", "", "quantize output (default int8): "+gpuFormats)
+	flags.BoolVar(&job.Adapter, "adapter", false, "export an attention LoRA from abliterate instead of full weights")
 	flags.StringVar(&job.DataID, "data-id", "", "uploaded dataset UUID")
 	flags.StringVar(&job.Resume, "resume-from", "", "job UUID with a saved checkpoint")
 	flags.IntVar(&job.Steps, "steps", 0, "number of steps (1 to 10000)")
@@ -130,12 +166,21 @@ separately. Spot interruptions never trigger a new purchase automatically.`
 	return cmd
 }
 
-func (j gpuJobSpec) validate(c *cobra.Command, args []string) error {
+func (j gpuJobSpec) validateSettings(c *cobra.Command, args []string, preview bool) error {
 	changed := c.Flags().Changed
 	switch j.Kind {
 	case "train", "finetune", "simulation", "quantize", "abliterate":
 	default:
 		return errors.New("choose train, finetune, simulation, quantize or abliterate")
+	}
+	if changed("base-precision") && (j.Kind != "finetune" || j.BasePrecision != "nf4" || changed("resume-from")) {
+		return errors.New("--base-precision requires a new finetune job and the value nf4")
+	}
+	if changed("adapter") && (j.Kind != "abliterate" || changed("resume-from")) {
+		return errors.New("--adapter requires a new abliterate job")
+	}
+	if changed("quantization") && (j.Kind != "quantize" || changed("resume-from") || !slices.Contains(strings.Fields(gpuFormats), j.Quantization)) {
+		return errors.New("--quantization requires a new quantize job and one of: " + gpuFormats)
 	}
 	if changed("resume-from") {
 		if !validGPUID(j.Resume) || len(args) != 1 || changed("data-id") || changed("steps") || changed("sequence-length") || changed("learning-rate") || changed("rank") || changed("seed") || changed("diffusion") {
@@ -145,12 +190,13 @@ func (j gpuJobSpec) validate(c *cobra.Command, args []string) error {
 	}
 	training := j.Kind == "train" || j.Kind == "finetune"
 	simulation := j.Kind == "simulation"
+	calibrated := j.Quantization == "awq" || j.Quantization == "gptq"
 	switch {
 	case simulation != (len(args) == 1):
 		return errors.New("supply a model for all jobs except simulation")
-	case (training || j.Kind == "abliterate") && !validGPUID(j.DataID):
+	case !preview && (training || j.Kind == "abliterate" || calibrated) && !validGPUID(j.DataID):
 		return errors.New("set --data-id to the UUID returned by nan gpu jobs upload")
-	case (simulation || j.Kind == "quantize") && changed("data-id"):
+	case (simulation || j.Kind == "quantize" && !calibrated) && changed("data-id"):
 		return errors.New("this job does not take --data-id")
 	case changed("steps") && ((!training && !simulation) || j.Steps < 1 || j.Steps > 10000):
 		return errors.New("--steps requires train, finetune or simulation and a value from 1 to 10000")
