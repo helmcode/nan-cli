@@ -16,7 +16,7 @@ var Commands = []string{
 	"automations triggers ls", "automations triggers rm", "automations triggers rotate",
 	"gpu", "gpu status", "gpu check", "gpu quote", "gpu launch", "gpu stop",
 	"gpu keys", "gpu keys ls", "gpu keys create", "gpu keys revoke",
-	"gpu jobs", "gpu jobs prepare-python", "gpu jobs upload", "gpu jobs check", "gpu jobs quote", "gpu jobs launch",
+	"gpu jobs", "gpu jobs prepare-python", "gpu jobs tensor", "gpu jobs check-tensor", "gpu jobs upload", "gpu jobs check", "gpu jobs quote", "gpu jobs launch",
 	"gpu jobs ls", "gpu jobs show", "gpu jobs stop", "gpu jobs download", "gpu jobs publish",
 	"me",
 	"metrics", "metrics usage",
