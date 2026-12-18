@@ -74,6 +74,12 @@ func gpuError(resp *http.Response) error {
 		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
 		err.Message = "run nan auth login to sign in through your browser"
+	case "price_changed":
+		err.Message = "the GPU offer changed, request a new quote and review the price"
+	case "job_input_changed":
+		err.Message = "the job input changed, verify the original file before requesting another quote"
+	case "isolation_unavailable":
+		err.Message = "hosted custom execution is unavailable, check nan gpu jobs capabilities"
 	case "quote_expired", "quote_terms_outdated":
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
