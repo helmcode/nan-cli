@@ -50,7 +50,7 @@ func (g gpuCommands) jobPreparePython() *cobra.Command {
 		Long: `Prepare a local-only JSON bundle from MAIN.py and an optional binary
 input file. The bundle is written as a new private file. This command never
 loads or runs Python, never uploads code, never sends API requests and never
-starts a GPU rental. Hosted custom code is not yet available.`,
+starts a GPU rental. Check nan gpu jobs capabilities before requesting a hosted quote.`,
 		Example: "  nan gpu jobs prepare-python MAIN.py --input input.bin --out bundle.json --json",
 		Args: func(c *cobra.Command, args []string) error {
 			var missing error
@@ -121,7 +121,7 @@ starts a GPU rental. Hosted custom code is not yet available.`,
 				return a.p.JSON(result)
 			}
 			a.p.Success("Prepared a local Python bundle of %d bytes, SHA-256 %s, source %d bytes, input %d bytes", result.OutputBytes, result.SHA256, result.SourceBytes, result.InputBytes)
-			a.p.Note("No upload, no rental. Hosted custom code is not yet available.")
+			a.p.Note("No upload, no rental. Check nan gpu jobs capabilities before requesting a hosted quote.")
 			return nil
 		},
 	}

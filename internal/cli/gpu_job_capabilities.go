@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -22,8 +23,38 @@ type gpuManagedCapabilities struct {
 }
 
 type gpuRuntimeCapability struct {
-	Available bool   `json:"available"`
-	Reason    string `json:"reason"`
+	Available    bool   `json:"available"`
+	Reason       string `json:"reason"`
+	hasAvailable bool
+	hasReason    bool
+}
+
+func (r *gpuRuntimeCapability) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Available *bool   `json:"available"`
+		Reason    *string `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	r.Available = wire.Available != nil && *wire.Available
+	r.Reason = ""
+	if wire.Reason != nil {
+		r.Reason = *wire.Reason
+	}
+	r.hasAvailable = wire.Available != nil
+	r.hasReason = wire.Reason != nil
+	return nil
+}
+
+func (r gpuRuntimeCapability) valid() bool {
+	if !r.hasAvailable || !r.hasReason {
+		return false
+	}
+	if r.Available {
+		return r.Reason == ""
+	}
+	return gpuCapabilityReasons[r.Reason] != ""
 }
 
 var gpuJobKinds = map[string]bool{
@@ -51,7 +82,7 @@ func (c gpuJobCapabilities) valid() bool {
 		return false
 	}
 	for _, runtime := range []gpuRuntimeCapability{c.Python, c.Docker} {
-		if runtime.Available || gpuCapabilityReasons[runtime.Reason] == "" {
+		if !runtime.valid() {
 			return false
 		}
 	}
@@ -59,6 +90,9 @@ func (c gpuJobCapabilities) valid() bool {
 }
 
 func (c gpuJobCapabilities) status(runtime gpuRuntimeCapability) string {
+	if runtime.Available {
+		return "available"
+	}
 	return "unavailable: " + runtime.Reason + " (" + gpuCapabilityReasons[runtime.Reason] + ")"
 }
 
@@ -105,6 +139,14 @@ func (g gpuCommands) jobCapabilities() *cobra.Command {
 		a.p.Line("  nan gpu jobs check-tensor MAIN.py")
 		a.p.Line("  nan gpu jobs prepare-python MAIN.py --out bundle.json")
 		a.p.Line("  nan gpu jobs check-image DIRECTORY --digest sha256:HEX")
+		a.p.Line("Isolated commands:")
+		a.p.Line("  nan gpu jobs isolated quote --python BUNDLE.json")
+		a.p.Line("  nan gpu jobs isolated quote --image DIRECTORY --digest sha256:HEX")
+		a.p.Line("  nan gpu jobs isolated start QUOTE_ID --max-micros N")
+		a.p.Line("  nan gpu jobs isolated list")
+		a.p.Line("  nan gpu jobs isolated get JOB_ID")
+		a.p.Line("  nan gpu jobs isolated stop JOB_ID")
+		a.p.Line("  nan gpu jobs isolated output JOB_ID --out NEW_FILE")
 		a.p.Note("Supported modes only. This report does not guarantee live inventory, budget or model eligibility.")
 		a.p.Note("Read-only: nothing was uploaded, reserved or launched.")
 		return nil
@@ -117,7 +159,13 @@ not guarantee live inventory, budget or model eligibility.
 Offline commands work without uploading or renting:
   nan gpu jobs check-tensor MAIN.py      check a local PyTorch calculation
   nan gpu jobs prepare-python MAIN.py --out bundle.json    prepare a private local bundle
-  nan gpu jobs check-image DIRECTORY --digest sha256:HEX         check a local image definition`
+  nan gpu jobs check-image DIRECTORY --digest sha256:HEX         check a local image definition
+
+Isolated commands run one reviewed program when its runtime is available:
+  nan gpu jobs isolated quote --python BUNDLE.json
+  nan gpu jobs isolated quote --image DIRECTORY --digest sha256:HEX
+  nan gpu jobs isolated start QUOTE_ID --max-micros N
+  nan gpu jobs isolated list | get | stop | output`
 	cmd.Example = "  nan gpu jobs capabilities\n  nan gpu jobs capabilities --json"
 	return cmd
 }

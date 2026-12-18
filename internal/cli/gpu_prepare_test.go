@@ -116,7 +116,7 @@ func TestGPUPreparePython(t *testing.T) {
 		t.Fatal(err)
 	}
 	lower := strings.ToLower(human)
-	for _, want := range []string{"no upload", "no rental", "hosted custom code is not yet available", hex.EncodeToString(sum[:]), "source"} {
+	for _, want := range []string{"no upload", "no rental", "nan gpu jobs capabilities", hex.EncodeToString(sum[:]), "source"} {
 		if !strings.Contains(lower, want) {
 			t.Errorf("human output lacks %q: %q", want, human)
 		}
@@ -481,7 +481,7 @@ func TestGPUPreparePythonHelp(t *testing.T) {
 		t.Fatalf("command not registered: %v", err)
 	}
 	text := strings.ToLower(found.Short + "\n" + found.Long + "\n" + found.Example)
-	for _, want := range []string{"local", "upload", "rental", "hosted custom code", "not yet available"} {
+	for _, want := range []string{"local", "upload", "rental", "nan gpu jobs capabilities"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help lacks %q: %q", want, text)
 		}

@@ -49,10 +49,12 @@ exec python3 "$@"
 	out, err := run(key)
 	var result struct {
 		Local   bool   `json:"local_only"`
+		Checked *bool  `json:"capabilities_checked"`
+		Hosted  *bool  `json:"hosted_execution"`
 		Digest  string `json:"digest"`
 		Profile string `json:"profile"`
 	}
-	if err != nil || json.Unmarshal([]byte(out), &result) != nil || !result.Local || result.Digest != key || result.Profile != "app-v1" || strings.Contains(out, "private-image") {
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || !result.Local || result.Checked == nil || *result.Checked || result.Hosted == nil || *result.Hosted || result.Digest != key || result.Profile != "app-v1" || strings.Contains(out, "private-image") {
 		t.Fatalf("%v %s", err, out)
 	}
 	dir += string([]byte{0xff})

@@ -4,12 +4,15 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import tarfile
 import zlib
 
 LIMIT = 64 << 20
 META = 1 << 20
+PACKET_MAGIC = b"nan-app-v1\x00"
+MAX_PACKET = LIMIT + (128 << 10)
 MAX_APPLICATION_COMPONENTS = 8
 APPLICATION_COMPONENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]{0,95}\Z")
 DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})\Z")
@@ -112,6 +115,7 @@ class _Application:
 
     def __init__(self):
         self.job = False
+        self.files = {}
         self._seen = {}
         self._implied = set()
         self._entries = 0
@@ -146,6 +150,9 @@ class _Application:
             raise Rejected()
         if path == "app/job":
             self.job = True
+
+    def add_content(self, path, data):
+        self.files[path] = bytes(data)
 
 
 def _validate_application_config(config):
@@ -258,7 +265,7 @@ def descriptor(item, media):
     return _digest_hex(item.get("digest")), size
 
 
-def validate_tar(raw, app):
+def validate_tar(raw, app, collect=False):
     zero = bytes(512)
     offset = 0
     while offset < len(raw):
@@ -271,10 +278,13 @@ def validate_tar(raw, app):
             raise Rejected()
         info, is_dir, name, parts = _validate_header(header)
         app.add_member(info, is_dir, name, parts)
-        end = offset + 512 + info.size
+        start = offset + 512
+        end = start + info.size
         offset = end + (-info.size % 512)
         if offset > len(raw) or any(raw[end:offset]):
             raise Rejected()
+        if collect and not is_dir:
+            app.add_content(name, raw[start:end])
     raise Rejected()
 
 
@@ -294,7 +304,7 @@ def read_layer(root, item, media, remaining, diff):
     return raw
 
 
-def verify(root, digest):
+def inspect(root, digest, collect=False):
     key = _digest_hex(digest)
     with _open_blob(root, key) as handle:
         manifest = _metadata(handle, None, key)
@@ -308,11 +318,11 @@ def verify(root, digest):
     with _open_blob(root, key) as handle:
         config = _metadata(handle, size, key)
     if config.get("architecture") != "amd64" or config.get("os") != "linux":
-        return "platform"
+        return "platform", None
     try:
         _validate_application_config(config)
     except Rejected:
-        return "profile"
+        return "profile", None
     layers = manifest["layers"]
     tree = config["rootfs"]
     diffs = tree["diff_ids"]
@@ -320,27 +330,90 @@ def verify(root, digest):
             or tree["type"] != "layers" or not isinstance(diffs, list)
             or len(diffs) != len(layers)
             or sum(descriptor(item, media)[1] for item in layers) > LIMIT):
-        return "layer"
+        return "layer", None
     app = _Application()
     remaining = LIMIT
     try:
         for item, diff in zip(layers, diffs):
             raw = read_layer(root, item, media, remaining, diff)
-            validate_tar(raw, app)
+            validate_tar(raw, app, collect)
             remaining -= len(raw)
             del raw
     except Exception:
-        return "layer"
-    return "verified" if app.job else "profile"
+        return "layer", None
+    if not app.job:
+        return "profile", None
+    return "verified", app.files if collect else None
+
+
+def verify(root, digest):
+    status, _files = inspect(root, digest)
+    return status
+
+
+def encode_packet(manifest, files):
+    digest = _digest_hex(manifest)
+    if not files or not files.get("app/job"):
+        raise ValueError
+    packet = bytearray(PACKET_MAGIC)
+    packet.extend(bytes.fromhex(digest))
+    if len(files) > 0xFFFF:
+        raise ValueError
+    packet.extend(struct.pack(">H", len(files)))
+    previous = None
+    for path, data in sorted(files.items()):
+        name = path.encode("ascii")
+        if (not 1 <= len(name) <= 0xFFFF or not isinstance(data, bytes)
+                or len(data) > 0xFFFFFFFF):
+            raise ValueError
+        if previous is not None and name <= previous:
+            raise ValueError
+        previous = name
+        packet.extend(struct.pack(">HI", len(name), len(data)))
+        packet.extend(name)
+        packet.extend(data)
+        if len(packet) > MAX_PACKET:
+            raise ValueError
+    return bytes(packet)
+
+
+def pack(root, digest):
+    status, files = inspect(root, digest, True)
+    if status != "verified":
+        return status, None
+    return "verified", encode_packet(digest, files)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if sys.version_info < (3, 10) or os.name != "posix":
+        return 2
+    try:
+        if args == ["--pack"]:
+            try:
+                directory, expected = json.loads(sys.stdin.buffer.read(32768))
+                status, packet = pack(directory, expected)
+            except Exception:
+                status, packet = "layout", None
+            if status == "verified":
+                if sys.stdout.buffer.write(packet) != len(packet):
+                    return 1
+                sys.stdout.buffer.flush()
+                return 0
+            print(status)
+            return 1
+        if args:
+            raise ValueError
+        try:
+            directory, expected = json.loads(sys.stdin.buffer.read(32768))
+            status = verify(directory, expected)
+        except Exception:
+            status = "layout"
+        print(status)
+        return 0 if status == "verified" else 1
+    except Exception:
+        return 2
 
 
 if __name__ == "__main__":
-    if sys.version_info < (3, 10) or os.name != "posix":
-        sys.exit(2)
-    try:
-        directory, expected = json.loads(sys.stdin.buffer.read(32768))
-        status = verify(directory, expected)
-    except Exception:
-        status = "layout"
-    print(status)
-    sys.exit(0 if status == "verified" else 1)
+    sys.exit(main())
