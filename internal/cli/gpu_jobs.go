@@ -93,7 +93,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobPreparePython())
+	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote())
 	return jobs
 }
 
