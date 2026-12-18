@@ -583,6 +583,9 @@ func (v gpuViewData) progress(p *Printer) {
 		fields = append(fields, "expires", v.Expires)
 	}
 	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
+	if v.Failure == "insufficient_balance" {
+		p.Note("Wait for verified release, check credit with nan gpu status, then request a fresh quote and approval. No automatic retry.")
+	}
 	if v.Job != nil {
 		progress := "  " + v.Job.label() + "  " + v.JobState
 		if v.UploadBytes > 0 {
@@ -606,6 +609,14 @@ func (v gpuViewData) progress(p *Printer) {
 				p.Note("Each text must encode to at least two tokens with the selected tokenizer. Check short examples and upload the corrected dataset.")
 			case "abliterate":
 				p.Note("Use 128 to 512 positive/negative pairs. Keep all prompts distinct after tokenization. Each prompt including the chat template must fit within --sequence-length. Remove every occurrence of <| and upload the corrected pairs.")
+			}
+		}
+		if v.JobState == "failed" && v.Job.Kind == "abliterate" {
+			switch v.Failure {
+			case "baseline_insufficient_refusals":
+				p.Note("Too few original responses were classified as refusals to measure the change. Adjust the dataset and request a fresh quote. No weights were exported.")
+			case "baseline_truncated":
+				p.Note("Too many original replies hit the generation limit. Increase --sequence-length or shorten prompts, then request a fresh quote. No weights were exported.")
 			}
 		}
 		if (v.JobState == "loading" || v.JobState == "failed") && len(v.Events) > 0 {

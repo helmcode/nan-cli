@@ -359,3 +359,64 @@ func TestGPUJobUploadProgress(t *testing.T) {
 		t.Errorf("old server JSON changed %q, err %v", out, err)
 	}
 }
+
+func TestGPUJobAbliterateBaselineAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, state, body, want, avoid string
+	}{
+		{"insufficient refusals", "abliterate", "failed", `"failure_code":"baseline_insufficient_refusals"`, "Too few original responses", ""},
+		{"truncated", "abliterate", "failed", `"failure_code":"baseline_truncated"`, "generation limit", ""},
+		{"failure field", "abliterate", "failed", `"failure":"baseline_insufficient_refusals"`, "refusals", ""},
+		{"effective failure code", "abliterate", "failed", `"failure":"baseline_insufficient_refusals","failure_code":"baseline_truncated"`, "generation limit", "Too few original responses"},
+		{"train", "train", "failed", `"failure_code":"baseline_insufficient_refusals"`, "", "original responses"},
+		{"finetune", "finetune", "failed", `"failure_code":"baseline_truncated"`, "", "generation limit"},
+		{"running", "abliterate", "running", `"failure_code":"baseline_insufficient_refusals"`, "", "original responses"},
+		{"done", "abliterate", "done", `"failure_code":"baseline_truncated"`, "", "generation limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"%s"},"job_state":"%s",%s}}`, gpuID, tc.kind, tc.state, tc.body)
+			handler := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+			out, err := runGPU(t, "session", handler, "jobs", "show", gpuID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" {
+				wantAll(t, tc.name, out, tc.want, "No weights were exported")
+			}
+			if tc.avoid != "" && strings.Contains(out, tc.avoid) {
+				t.Errorf("wrong advice %q", out)
+			}
+			for _, kind := range []string{"train", "finetune"} {
+				if tc.kind == kind && (strings.Contains(out, "original responses") || strings.Contains(out, "generation limit") || strings.Contains(out, "No weights were exported")) {
+					t.Errorf("abliterate advice leaked to %s %q", kind, out)
+				}
+			}
+			jsonOut, err := runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
+			if err != nil || !sameGPUJSON(jsonOut, body) {
+				t.Errorf("JSON changed %q, err %v", jsonOut, err)
+			}
+		})
+	}
+}
+
+func TestGPUInsufficientBalanceAdvice(t *testing.T) {
+	for _, tc := range []struct{ name, args, body string }{
+		{"failed job", "jobs show " + gpuID, fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"train"},"job_state":"failed","failure_code":"insufficient_balance"}}`, gpuID)},
+		{"failed endpoint", "status", fmt.Sprintf(`{"currency":"eur","deployments":[{"id":"%s","status":"failed","failure_code":"insufficient_balance"}]}`, gpuID)},
+		{"failure field", "jobs show " + gpuID, fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"abliterate"},"job_state":"failed","failure":"insufficient_balance"}}`, gpuID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) }
+			args := strings.Fields(tc.args)
+			out, err := runGPU(t, "session", handler, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAll(t, tc.name, out, "verified release", "credit", "fresh quote and approval", "No automatic retry")
+			jsonOut, err := runGPU(t, "session", handler, append(args, "--json")...)
+			if err != nil || !sameGPUJSON(jsonOut, tc.body) {
+				t.Errorf("JSON changed %q, err %v", jsonOut, err)
+			}
+		})
+	}
+}
