@@ -271,6 +271,7 @@ type gpuViewData struct {
 	Step, Total                    int
 	Checkpoint                     bool  `json:"has_checkpoint"`
 	Bytes                          int64 `json:"artifact_bytes"`
+	UploadBytes                    int64 `json:"upload_bytes"`
 }
 
 func gpuQuery(ctx context.Context, a *app, path string, body any) error {
@@ -380,7 +381,7 @@ func gpuPublicField(field string) bool {
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
 		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
 		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
-		"quantization", "base_precision", "adapter", "learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "has_checkpoint":
+		"quantization", "base_precision", "adapter", "learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "upload_bytes", "has_checkpoint":
 		return true
 	}
 	return false
@@ -430,6 +431,9 @@ func gpuPublicValue(value any, depth int) bool {
 				return false
 			}
 		}
+		if !gpuPublicUploadBytes(v) {
+			delete(v, "upload_bytes")
+		}
 	case []any:
 		for i, item := range v {
 			if text, ok := item.(string); ok {
@@ -437,6 +441,41 @@ func gpuPublicValue(value any, depth int) bool {
 			} else if !gpuPublicValue(item, depth+1) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func gpuPublicUploadBytes(fields map[string]any) bool {
+	raw, ok := fields["upload_bytes"]
+	if !ok {
+		return true
+	}
+	number, ok := raw.(json.Number)
+	if !ok {
+		return false
+	}
+	size, err := strconv.ParseInt(string(number), 10, 64)
+	if err != nil || size <= 0 || size > 64<<30 {
+		return false
+	}
+	state, _ := fields["job_state"].(string)
+	status, _ := fields["status"].(string)
+	if state != "running" || (status != "starting" && status != "ready") {
+		return false
+	}
+	for _, key := range []string{"artifact_bytes", "artifact_parts"} {
+		value, exists := fields[key]
+		if !exists {
+			continue
+		}
+		number, ok := value.(json.Number)
+		if !ok {
+			return false
+		}
+		artifact, err := strconv.ParseInt(string(number), 10, 64)
+		if err != nil || artifact != 0 {
+			return false
 		}
 	}
 	return true
@@ -545,11 +584,17 @@ func (v gpuViewData) progress(p *Printer) {
 	}
 	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
 	if v.Job != nil {
-		steps := ""
-		if v.Total > 0 {
-			steps = fmt.Sprintf("  %d/%d", v.Step, v.Total)
+		progress := "  " + v.Job.label() + "  " + v.JobState
+		if v.UploadBytes > 0 {
+			progress += fmt.Sprintf("  uploading %d bytes", v.UploadBytes)
+		} else if v.Total > 0 {
+			progress += fmt.Sprintf("  %d/%d", v.Step, v.Total)
 		}
-		p.Line(runs.SanitizeLine(fmt.Sprintf("  %s  %s%s  checkpoint %t  artifact %d bytes", v.Job.label(), v.JobState, steps, v.Checkpoint, v.Bytes)))
+		progress += fmt.Sprintf("  checkpoint %t", v.Checkpoint)
+		if v.UploadBytes == 0 {
+			progress += fmt.Sprintf("  artifact %d bytes", v.Bytes)
+		}
+		p.Line(runs.SanitizeLine(progress))
 		if v.JobState == "failed" && v.Failure == "quantizer_unavailable" {
 			p.Note("The conversion tools could not be verified or started. Check support before paying for another attempt.")
 		}
