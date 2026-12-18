@@ -8,7 +8,7 @@ package telemetry
 var Commands = []string{
 	"root",
 	"approvals", "approvals ls", "approvals show",
-	"auth", "auth login", "auth logout",
+	"auth", "auth login", "auth logout", "auth status",
 	"automations", "automations create", "automations deliveries",
 	"automations disable", "automations edit", "automations enable",
 	"automations ls", "automations rm", "automations run", "automations show",

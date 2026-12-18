@@ -65,7 +65,7 @@ func TestBYOKFlagMistakesAreUsageErrors(t *testing.T) {
 	}{
 		"no model":               {func(o *runOptions) { o.model = "" }, []string{"--model", "your provider"}},
 		"model starting with -":  {func(o *runOptions) { o.model = "-x" }, []string{"--model"}},
-		"lower case name":        {func(o *runOptions) { o.byokSecret = "anthropic_key" }, []string{"NAME", "ANTHROPIC_KEY", "nan secrets ls"}},
+		"lower case name":        {func(o *runOptions) { o.byokSecret = "anthropic_key" }, []string{"NAME", "ANTHROPIC_KEY: capital letters", "nan secrets ls"}},
 		"the key itself":         {func(o *runOptions) { o.byokSecret = pasted }, []string{"NAME", "shell history", "revoke"}},
 		"the key as the model":   {func(o *runOptions) { o.model = pasted }, []string{"--model", "shell history", "revoke"}},
 		"a long lower case name": {func(o *runOptions) { o.byokSecret = "my_very_long_lower_case_name_x" }, []string{"NAME"}},

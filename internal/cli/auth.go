@@ -56,9 +56,11 @@ at the keyboard (a server, a CI runner). Create the token in Settings >
 Tokens at https://cloud.nan.builders. It is read from stdin only, so it
 never ends up in your shell history or in ps. It is checked against
 nan.builders and saved in ~/.config/nan/session.json, readable only by you.
-Tokens work for nan run and nan runs; the other commands and the dashboard
-need the browser sign-in. An API key (sk-...) can be saved the same way; it
-replaces the one the Setup tab saved.`,
+A platform token works for nan run, nan runs, nan approvals, nan automations,
+nan secrets and nan notifications, each only with the scopes the command
+needs (see its --help). nan me, nan metrics, nan gpu and the dashboard need
+the session from nan auth login. An API key (sk-...) can be saved the same
+way; it replaces the one the Setup tab saved.`,
 	Example: `  nan auth login
   NAN_NO_BROWSER=1 nan auth login         # print the address, do not open it
   nan auth login --api-token              # paste the token; it is not shown

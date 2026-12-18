@@ -11,10 +11,10 @@ import (
 )
 
 // BYOK (bring your own key): a run that uses the member's own provider key,
-// saved in the portal as a secret of kind provider_key, instead of NaN's
-// inference. The flag names the secret, never the key: the key is written
-// in the portal only and never leaves the platform except into the run's
-// agent, in the member's own workspace.
+// saved as a secret of kind provider_key (nan secrets set or the portal),
+// instead of NaN's inference. The flag names the secret, never the key: the
+// key never leaves the platform except into the run's agent, in the
+// member's own workspace.
 
 // secretNamePattern is the platform's secret name grammar.
 var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -47,15 +47,15 @@ func looksLikeAKey(v string) bool { return hasKeyPrefix(v) || len(v) >= 32 }
 
 // pastedKeyHint is what to do about a key typed on the command line.
 const pastedKeyHint = "If that was the key, it is now in your shell history: revoke it at your provider, " +
-	"then save the new one in the portal, Settings > Secrets at " + secretsURL
+	"then save the new one with nan secrets set (see nan secrets set --help) or in the portal, Settings > Secrets at " + secretsURL
 
 // checkBYOKFlags checks --byok-secret and its --model. The value is never
 // repeated in an error when it is not a secret name: it may be the key.
 func checkBYOKFlags(opts runOptions) error {
 	name := opts.byokSecret
 	if !secretNamePattern.MatchString(name) {
-		const what = "--byok-secret takes the NAME of a provider key you saved in the portal (like ANTHROPIC_KEY: " +
-			"capital letters, digits and _), never the key itself; your names are in: nan secrets ls"
+		const what = "--byok-secret takes the NAME of a provider key you saved with nan secrets set or in the portal (like ANTHROPIC_KEY:" +
+			" capital letters, digits and _), never the key itself; your names are in: nan secrets ls"
 		switch upper := strings.ToUpper(name); {
 		case looksLikeAKey(name):
 			return usageErrorf("%s. %s", what, pastedKeyHint)
@@ -117,11 +117,11 @@ func byokRefusal(apiErr *api.APIError, req *api.CreateRunRequest) *ExitError {
 	case !byok:
 		return nil
 	case apiErr.Param == "inference.secret" && apiErr.Status == 404:
-		return usageErrorf("you have no secret named %s: save your provider key as a Provider key in the portal, "+
-			"Settings > Secrets at %s; your secret names are in: nan secrets ls", req.Inference.Secret, secretsURL)
+		return usageErrorf("you have no secret named %s: save your provider key with nan secrets set --kind provider_key, "+
+			"or as a Provider key in the portal, Settings > Secrets at %s; your secret names are in: nan secrets ls", req.Inference.Secret, secretsURL)
 	case apiErr.Param == "inference.secret":
 		return usageErrorf("--byok-secret %s: %s. A run uses a secret of kind provider_key (see nan secrets ls); "+
-			"save your key as a Provider key in the portal, Settings > Secrets at %s", req.Inference.Secret, msg, secretsURL)
+			"save your key with nan secrets set --kind provider_key, or as a Provider key in the portal, Settings > Secrets at %s", req.Inference.Secret, msg, secretsURL)
 	case apiErr.Param == "inference.model":
 		return usageErrorf("--model: %s", msg)
 	case apiErr.Param == "inference":

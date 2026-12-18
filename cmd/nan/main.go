@@ -8,6 +8,8 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,7 +44,7 @@ func run(args []string) int {
 	// Telemetry sends what earlier commands queued beside this one and
 	// queues this one's events at the end: the command never waits on it.
 	// Shell completion is left out entirely (see completing).
-	report := !completing(args)
+	report := !completing(args) && !quiet(args)
 	rec := &telemetry.Recorder{}
 	if report {
 		rec = telemetry.Start(ctx, start)
@@ -91,4 +93,57 @@ func reportError(rec *telemetry.Recorder, err error, code int) {
 func completing(args []string) bool {
 	return len(args) > 0 &&
 		(args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
+}
+
+// valueFlags are the flags on the way to setup and auth that take their
+// value as the next argument, so that value is not read as a command or a
+// flag.
+var valueFlags = map[string]bool{"--key": true, "--tool": true, "--token-file": true}
+
+// quiet reports whether args are a command that must leave nothing behind:
+// a `nan setup` preview (--dry-run) or one aimed at a single tool (--tool),
+// and `nan auth status --json`. Telemetry starts before the command is
+// parsed and writes install_id and its queue, so these are recognised from
+// the arguments alone, the way completing is. Targeted setup is left out
+// whatever its outcome, because whether it succeeds is not known when
+// telemetry starts.
+func quiet(args []string) bool {
+	var path []string
+	flags := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			path = append(path, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			path = append(path, a)
+			continue
+		}
+		name, value, hasValue := strings.Cut(a, "=")
+		if !hasValue && valueFlags[name] && i+1 < len(args) {
+			i++
+			value, hasValue = args[i], true
+		}
+		if !hasValue {
+			value = "true"
+		}
+		flags[name] = value
+	}
+	on := func(name string) bool {
+		v, ok := flags[name]
+		if !ok {
+			return false
+		}
+		b, err := strconv.ParseBool(v)
+		return err == nil && b
+	}
+	switch {
+	case len(path) == 1 && path[0] == "setup":
+		_, tool := flags["--tool"]
+		return tool || on("--dry-run")
+	case len(path) == 2 && path[0] == "auth" && path[1] == "status":
+		return on("--json")
+	}
+	return false
 }

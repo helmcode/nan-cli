@@ -4,6 +4,8 @@ package cli
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -30,6 +32,15 @@ func NewRootCmd() *cobra.Command {
 	var dashboard bool
 	var a *app
 
+	// Lazily, and not only in PersistentPreRunE: cobra runs just the CLOSEST
+	// PersistentPreRunE up the chain.
+	get := func() *app {
+		if a == nil {
+			a = newApp(asJSON, noColor)
+		}
+		return a
+	}
+
 	root := &cobra.Command{
 		Use:   build.Name,
 		Short: "nan.builders cloud CLI",
@@ -50,8 +61,18 @@ func NewRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			// Read from the command that runs, not from this root's
+			// variables: a package-level command keeps the --json and
+			// --no-color it first inherited, bound to the root built first.
+			if v, err := cmd.Flags().GetBool("json"); err == nil {
+				asJSON = v
+			}
+			if v, err := cmd.Flags().GetBool("no-color"); err == nil {
+				noColor = v
+			}
 			a = newApp(asJSON, noColor)
+			activeApp.Store(&get)
 			return nil
 		},
 
@@ -67,7 +88,7 @@ func NewRootCmd() *cobra.Command {
 		},
 
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			if cmd.Name() != "update" {
+			if checksForUpdate(cmd) {
 				noticeUpdate(cmd.Context(), a, dashboard)
 			}
 		},
@@ -91,14 +112,7 @@ func NewRootCmd() *cobra.Command {
 	root.Version = build.Version
 	root.SetVersionTemplate(build.Line() + "\n")
 
-	// Lazily, and not only in PersistentPreRunE: cobra runs just the CLOSEST
-	// PersistentPreRunE up the chain.
-	get := func() *app {
-		if a == nil {
-			a = newApp(asJSON, noColor)
-		}
-		return a
-	}
+	addAuthStatus.Do(func() { authCmd.AddCommand(newAuthStatusCmd(currentApp)) })
 	root.AddCommand(
 		authCmd,
 		meCmd,
@@ -114,6 +128,43 @@ func NewRootCmd() *cobra.Command {
 		notificationsCmd,
 	)
 	return root
+}
+
+// `nan auth status` hangs off the package-level authCmd, next to login and
+// logout, so it is added once however many roots are built: adding it in
+// every NewRootCmd left one status per root there, and cobra ran the first,
+// bound to the app of an earlier root. It reads the app of the root that is
+// running, which the root's PersistentPreRunE stores in activeApp.
+var (
+	addAuthStatus sync.Once
+	activeApp     atomic.Pointer[func() *app]
+)
+
+// currentApp is the app of the root running a command now.
+func currentApp() *app {
+	if get := activeApp.Load(); get != nil {
+		return (*get)()
+	}
+	return newApp(false, false)
+}
+
+// checksForUpdate reports whether a command ends with the update notice,
+// which may ask for the latest release and save that it did. update says
+// it itself; auth status is read only; a setup preview (--dry-run) or one
+// aimed at a single tool (--tool) must leave nothing behind.
+func checksForUpdate(cmd *cobra.Command) bool {
+	switch cmd.CommandPath() {
+	case build.Name + " update", build.Name + " auth status":
+		return false
+	case build.Name + " setup":
+		if cmd.Flags().Changed("tool") {
+			return false
+		}
+		if dry, err := cmd.Flags().GetBool("dry-run"); err == nil && dry {
+			return false
+		}
+	}
+	return true
 }
 
 // ExitCode is how a failed command ends. `nan run` and `nan runs` have a
