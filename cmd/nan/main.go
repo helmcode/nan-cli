@@ -42,14 +42,15 @@ func run(args []string) int {
 	// Telemetry sends what earlier commands queued beside this one and
 	// queues this one's events at the end: the command never waits on it.
 	// Shell completion is left out entirely (see completing).
-	report := !completing(args)
+	root := cli.NewRootCmd()
+	root.SetArgs(args)
+	target, _, _ := root.Find(args)
+	report := !completing(args) && !cli.LocalOnly(target)
 	rec := &telemetry.Recorder{}
 	if report {
 		rec = telemetry.Start(ctx, start)
 	}
 
-	root := cli.NewRootCmd()
-	root.SetArgs(args)
 	err := fang.Execute(ctx, root,
 		fang.WithVersion(build.Version),
 		fang.WithColorSchemeFunc(cli.ColorScheme),

@@ -191,6 +191,24 @@ nan setup remove                            # take NaN back out of every tool
 
 ## Dedicated GPUs
 
+### Prepare a Python bundle locally
+
+CLI 0.2.12 and later can package a reviewed script and optional binary input offline.
+
+```bash
+nan gpu jobs prepare-python main.py --input input.bin --out job.json --json
+```
+
+Omit `--input` for a script without data. Choose a new output file. The CLI returns
+`local_only: true`, byte counts and the SHA-256 digest of the exact JSON file. It
+does not run Python, contact NaN, authenticate or reserve credit. It checks encoding
+and size only. Keep the bundle private because it contains the source and input in
+plaintext. The source must be nonempty UTF-8 without NUL and fit in 256 KiB. Input
+can contain up to 1 MiB. The encoded bundle must fit in 2 MiB. Hosted Python jobs
+and custom images remain unavailable. Do not send this file to the dataset uploader.
+
+### Managed GPU commands
+
 Start with the [nan-gpu skill](https://github.com/helmcode/community-skills/tree/main/skills/nan-gpu)
 for your favorite agent. It helps you compare live prices, prepare training
 jobs and follow a deployment through release. [Install it in your project](https://github.com/helmcode/community-skills#nan-gpu)
