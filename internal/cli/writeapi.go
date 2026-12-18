@@ -45,7 +45,10 @@ secrets:read to list and show secrets, secrets:write to change them,
 automations:write to change automations (automations:read to find one by
 name). Those scopes are added to a token in the portal only, Settings >
 Tokens, signed in through the browser. API keys (sk-) and workspace keys
-never read or write secrets and never change automations.
+never read or write secrets and never change automations. A session
+changes secrets and automations only when your account has the CLI write
+API (features.write_api); without it these commands exit 64 and point at
+the portal. Approving a proposal is portal-only for every credential.
 
 Whoever holds a credential that can write here can change your secrets and
 automations: an automation receives the secrets you assign it, so a
