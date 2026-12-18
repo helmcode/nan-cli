@@ -5,15 +5,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/helmcode/nan-cli/internal/api"
+	"github.com/helmcode/nan-cli/internal/session"
 )
 
 func TestGPUPublishNeverStarted(t *testing.T) {
@@ -41,6 +45,7 @@ func TestGPUPublishConsent(t *testing.T) {
 		{"--confirm", "--private-repo", "https://huggingface.co/test/new"},
 		{"--confirm", "--private-repo", "test/../other"},
 		{"--confirm", "--private-repo", "test/new.git"},
+		{"--wait", "--private-repo", "test/new"},
 	} {
 		out, err := runGPU(t, "session", func(http.ResponseWriter, *http.Request) { t.Error("contact before consent and local credential") }, append([]string{"jobs", "publish", gpuID}, args...)...)
 		if err == nil || out != "" {
@@ -609,5 +614,316 @@ func TestGPUPublishCleanup(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("temporary export leaked")
+	}
+}
+
+func runGPUContext(ctx context.Context, t *testing.T, token string, handler http.HandlerFunc, args ...string) (string, error) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	var out bytes.Buffer
+	a := &app{session: &session.Session{Token: token, APIKey: "other"}, client: api.New(token, api.WithBaseURL(srv.URL)), p: &Printer{out: &out, errOut: &out, width: 100}}
+	cmd := newGPUCmd(func() *app { return a })
+	cmd.PersistentFlags().BoolVar(&a.p.asJSON, "json", false, "")
+	cmd.SetArgs(args)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.ExecuteContext(ctx)
+	return out.String(), err
+}
+
+func stubPublishTiming(t *testing.T, timeout time.Duration, sleep func(context.Context, time.Duration) error) *atomic.Int32 {
+	t.Helper()
+	originalSleep, originalInterval, originalTimeout := publishSleep, publishPollInterval, publishWaitTimeout
+	t.Cleanup(func() {
+		publishSleep, publishPollInterval, publishWaitTimeout = originalSleep, originalInterval, originalTimeout
+	})
+	publishPollInterval = 5 * time.Millisecond
+	publishWaitTimeout = timeout
+	var calls atomic.Int32
+	publishSleep = func(ctx context.Context, d time.Duration) error {
+		calls.Add(1)
+		if sleep == nil {
+			return nil
+		}
+		return sleep(ctx, d)
+	}
+	return &calls
+}
+
+func mockPublishMode(t *testing.T, mode, expected string) {
+	t.Helper()
+	original := gpuPublishScript
+	t.Cleanup(func() { gpuPublishScript = original })
+	gpuPublishScript = fmt.Sprintf("mode=%q\nexpected=%s\n", mode, expected) + mockHub + original
+}
+
+func makePublishArchive(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, body := range files {
+		h := &tar.Header{Name: name, Size: int64(len(body)), Mode: 0o600}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func waitPublishArchive(t *testing.T) (string, []byte) {
+	t.Helper()
+	const spec = `{"kind":"quantize","quantization":"gguf-q4_k_m"}`
+	model := "GGUF\x03\x00\x00\x00\x01" + strings.Repeat("\x00", 7) + "\x01" + strings.Repeat("\x00", 111)
+	return spec, makePublishArchive(t, map[string]string{
+		"model.gguf":  model,
+		"report.json": `{"kind":"quantize","quantization":"gguf-q4_k_m","gguf_bytes":128,"tensor_types":{"Q4_K":1},"quantized_matrices":1}`,
+	})
+}
+
+func TestGPUPublishWaitCompletes(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("requires Python 3")
+	}
+	mockPublishMode(t, "ok", "['model.gguf']")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	spec, archive := waitPublishArchive(t)
+	var gets, artifacts atomic.Int32
+	sleeps := stubPublishTiming(t, 3*time.Hour, nil)
+	states := []string{"queued", "loading", "running", "running", "done"}
+	statuses := []string{"queued", "starting", "ready", "stopping", "stopped"}
+	out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer session" || strings.Contains(fmt.Sprint(r.Header), "fixture-write") {
+			t.Error("credentials crossed API boundary")
+		}
+		switch r.URL.RequestURI() {
+		case "/api/gpu/jobs/" + gpuID:
+			if r.Method != http.MethodGet {
+				t.Error("unexpected method")
+			}
+			n := int(gets.Add(1)) - 1
+			if n >= len(states) {
+				n = len(states) - 1
+			}
+			state := states[n]
+			bytesValue := 0
+			if state == "done" {
+				bytesValue = len(archive)
+			}
+			_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","job":%s,"job_state":%q,"status":%q,"artifact_bytes":%d}}`, gpuID, spec, state, statuses[n], bytesValue)
+		case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+			artifacts.Add(1)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(archive)
+		default:
+			t.Error("unexpected request")
+		}
+	}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+	if err != nil || gets.Load() != 5 || artifacts.Load() != 1 || sleeps.Load() != 4 {
+		t.Fatalf("wait publish: out=%q err=%v gets=%d artifacts=%d sleeps=%d", out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+	}
+	var result map[string]any
+	if !json.Valid([]byte(out)) || json.Unmarshal([]byte(out), &result) != nil || len(result) != 4 ||
+		result["id"] != gpuID || result["repo"] != "test/new" || result["private"] != true || result["sha"] != strings.Repeat("b", 40) {
+		t.Fatalf("unexpected JSON stdout %q", out)
+	}
+	if strings.Contains(out, "fixture-write") || strings.Contains(out, "pending") || strings.Contains(out, "loading") {
+		t.Fatalf("leaked wait state or credential: %q", out)
+	}
+}
+
+func TestGPUPublishWaitPreflight(t *testing.T) {
+	mockPublication(t, "ok")
+	t.Setenv("HF_TOKEN", "")
+	out, err := runGPU(t, "session", func(http.ResponseWriter, *http.Request) {
+		t.Error("contacted API before local credential preflight")
+	}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+	if err == nil || out != "" || !strings.Contains(err.Error(), "HF_TOKEN") {
+		t.Fatalf("wait preflight: out=%q err=%v", out, err)
+	}
+}
+
+func TestGPUPublishWaitTerminalStates(t *testing.T) {
+	mockPublication(t, "ok")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	for _, state := range []string{"failed", "stopped", "aborted", "interrupted", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			var gets, artifacts atomic.Int32
+			sleeps := stubPublishTiming(t, 3*time.Hour, nil)
+			out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.RequestURI() {
+				case "/api/gpu/jobs/" + gpuID:
+					gets.Add(1)
+					_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","job":{"kind":"train"},"job_state":%q,"artifact_bytes":0}}`, gpuID, state)
+				case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+					artifacts.Add(1)
+				default:
+					t.Error("unexpected request")
+				}
+			}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+			if err == nil || out != "" || gets.Load() != 1 || artifacts.Load() != 0 || sleeps.Load() != 0 || !strings.Contains(err.Error(), state) {
+				t.Fatalf("state %s: out=%q err=%v gets=%d artifacts=%d sleeps=%d", state, out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+			}
+		})
+	}
+}
+
+func TestGPUPublishWaitTerminalStatus(t *testing.T) {
+	mockPublication(t, "ok")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	for _, status := range []string{"failed", "stopped", "aborted", "interrupted"} {
+		t.Run(status, func(t *testing.T) {
+			var gets, artifacts atomic.Int32
+			sleeps := stubPublishTiming(t, 3*time.Hour, func(context.Context, time.Duration) error {
+				return context.Canceled
+			})
+			out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.RequestURI() {
+				case "/api/gpu/jobs/" + gpuID:
+					gets.Add(1)
+					_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","status":%q,"job":{"kind":"train"},"job_state":"running","artifact_bytes":0}}`, gpuID, status)
+				case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+					artifacts.Add(1)
+				default:
+					t.Error("unexpected request")
+				}
+			}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+			if err == nil || out != "" || gets.Load() != 1 || artifacts.Load() != 0 || sleeps.Load() != 0 || !strings.Contains(err.Error(), status) {
+				t.Fatalf("status %s: out=%q err=%v gets=%d artifacts=%d sleeps=%d", status, out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+			}
+		})
+	}
+}
+
+func TestGPUPublishWaitRejectsInvalidResponses(t *testing.T) {
+	mockPublication(t, "ok")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"identity mismatch", `{"job":{"id":"other","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"running","artifact_bytes":0}}`, 0},
+		{"missing spec", `{"job":{"id":"` + gpuID + `","job_state":"running","artifact_bytes":0}}`, 0},
+		{"simulation pending", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"simulation"},"job_state":"running","artifact_bytes":0}}`, 0},
+		{"unknown kind pending", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"other"},"job_state":"running","artifact_bytes":0}}`, 0},
+		{"secret in unknown state", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"private-marker"}}`, 0},
+		{"unknown rental status", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"private-marker","job":{"kind":"train"},"job_state":"running"}}`, 0},
+		{"failure during completion", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"failed","job":{"kind":"train"},"job_state":"done","artifact_bytes":1024}}`, 0},
+		{"unexpected state", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"paused","artifact_bytes":0}}`, 0},
+		{"missing artifact", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"done","artifact_bytes":0}}`, 0},
+		{"bad artifact size", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"done","artifact_bytes":1000}}`, 0},
+		{"invalid done kind", `{"job":{"id":"` + gpuID + `","model":"test/base","status":"ready","job":{"kind":"simulation"},"job_state":"done","artifact_bytes":1024}}`, 0},
+		{"bad json", `{"job":`, 0},
+		{"auth failure", `{"error":"session_expired"}`, http.StatusUnauthorized},
+		{"not found", `{"error":"not_found"}`, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets, artifacts atomic.Int32
+			sleeps := stubPublishTiming(t, 3*time.Hour, func(context.Context, time.Duration) error { return context.Canceled })
+			out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.RequestURI() {
+				case "/api/gpu/jobs/" + gpuID:
+					gets.Add(1)
+					if tc.status != 0 {
+						w.WriteHeader(tc.status)
+					}
+					_, _ = fmt.Fprint(w, tc.body)
+				case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+					artifacts.Add(1)
+				default:
+					t.Error("unexpected request")
+				}
+			}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+			if err == nil || strings.Contains(err.Error(), "private-marker") || out != "" || gets.Load() != 1 || artifacts.Load() != 0 || sleeps.Load() != 0 {
+				t.Fatalf("%s: out=%q err=%v gets=%d artifacts=%d sleeps=%d", tc.name, out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+			}
+		})
+	}
+}
+
+func TestGPUPublishWaitCancellationAndTimeout(t *testing.T) {
+	mockPublication(t, "ok")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	t.Run("cancel during wait", func(t *testing.T) {
+		var gets, artifacts atomic.Int32
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sleeps := stubPublishTiming(t, 3*time.Hour, func(ctx context.Context, _ time.Duration) error {
+			cancel()
+			return ctx.Err()
+		})
+		out, err := runGPUContext(ctx, t, "session", func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.RequestURI() {
+			case "/api/gpu/jobs/" + gpuID:
+				gets.Add(1)
+				_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"running","artifact_bytes":0}}`, gpuID)
+			case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+				artifacts.Add(1)
+			default:
+				t.Error("unexpected request")
+			}
+		}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+		if err == nil || out != "" || gets.Load() != 1 || artifacts.Load() != 0 || sleeps.Load() != 1 || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("cancel wait: out=%q err=%v gets=%d artifacts=%d sleeps=%d", out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+		}
+	})
+	t.Run("fixed timeout", func(t *testing.T) {
+		var gets, artifacts atomic.Int32
+		sleeps := stubPublishTiming(t, 250*time.Millisecond, func(ctx context.Context, d time.Duration) error {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+				return nil
+			}
+		})
+		out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.RequestURI() {
+			case "/api/gpu/jobs/" + gpuID:
+				gets.Add(1)
+				_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","status":"ready","job":{"kind":"train"},"job_state":"running","artifact_bytes":0}}`, gpuID)
+			case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+				artifacts.Add(1)
+			default:
+				t.Error("unexpected request")
+			}
+		}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+		if err == nil || out != "" || gets.Load() < 1 || artifacts.Load() != 0 || sleeps.Load() < 1 || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "No repository was created") {
+			t.Fatalf("timeout wait: out=%q err=%v gets=%d artifacts=%d sleeps=%d", out, err, gets.Load(), artifacts.Load(), sleeps.Load())
+		}
+	})
+}
+
+func TestGPUPublishWaitPublicationFailureDoesNotRetry(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("requires Python 3")
+	}
+	mockPublishMode(t, "exists", "['model.gguf']")
+	t.Setenv("HF_TOKEN", "fixture-write")
+	spec, archive := waitPublishArchive(t)
+	var gets, artifacts atomic.Int32
+	sleeps := stubPublishTiming(t, 3*time.Hour, nil)
+	out, err := runGPUContext(t.Context(), t, "session", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/api/gpu/jobs/" + gpuID:
+			gets.Add(1)
+			_, _ = fmt.Fprintf(w, `{"job":{"id":"%s","model":"test/base","status":"ready","job":%s,"job_state":"done","artifact_bytes":%d}}`, gpuID, spec, len(archive))
+		case "/api/gpu/jobs/" + gpuID + "/artifact?part=0":
+			artifacts.Add(1)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(archive)
+		default:
+			t.Error("unexpected request")
+		}
+	}, "jobs", "publish", gpuID, "--wait", "--private-repo", "test/new", "--confirm", "--json")
+	if err == nil || out != "" || gpuFailure(err).Code != "repository_exists" || gets.Load() != 1 || artifacts.Load() != 1 || sleeps.Load() != 0 {
+		t.Fatalf("publication failure retried: out=%q err=%v gets=%d artifacts=%d sleeps=%d", out, err, gets.Load(), artifacts.Load(), sleeps.Load())
 	}
 }

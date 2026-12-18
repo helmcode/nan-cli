@@ -342,6 +342,21 @@ the transfer. The CLI checks visibility but cannot prevent another session
 from changing it. An interruption may leave an incomplete repository.
 Verify the returned commit before deploying the model.
 
+Add `--wait` to publish an existing job as soon as its result is available.
+
+```bash
+nan gpu jobs publish JOB_ID --wait --private-repo OWNER/NEW_NAME --confirm --json
+```
+
+Keep the CLI open. It checks every 15 seconds for up to three hours.
+Publication starts only if the archive becomes available in time.
+Use the immediate command instead if your agent has a shorter timeout. The limit applies only to waiting.
+A failed job, expired session or interrupted wait ends the command.
+Canceling the wait leaves the rental unchanged. Once the transfer starts,
+an interruption may leave files on the Hub. Check the destination before
+retrying. JSON mode emits only the final publication result on stdout.
+Without `--wait`, publishing still requires a completed job immediately.
+
 
 Use `nan gpu jobs stop JOB_ID` to request a final stop. Download when
 `job_state` is `done` and `artifact_bytes` is positive. The CLI checks each
