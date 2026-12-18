@@ -32,8 +32,10 @@ an explicit manifest mediaType and up to four restricted USTAR layers.
 Across all layers allow 64 MiB total stored and 64 MiB total unpacked.
 Place regular files under app/ with an executable /app/job entrypoint and no
 arguments, volumes or exposed ports. No network, upload or GPU rental.
+In JSON, hosted_execution describes this local operation only. Capabilities
+are never queried by this command (capabilities_checked is false).
 A successful check does not establish safety, CUDA compatibility or permission
-to run the image. Hosted custom images are unavailable.`,
+to run the image. Check nan gpu jobs capabilities before requesting a hosted quote.`,
 		Annotations: map[string]string{"local-only": "true"},
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 || args[0] == "" || !manifestDigest.MatchString(digest) {
@@ -78,10 +80,10 @@ to run the image. Hosted custom images are unavailable.`,
 			}
 			a := g()
 			if a.p.JSONMode() {
-				return a.p.JSON(map[string]any{"local_only": true, "digest": digest, "profile": "app-v1", "platform": "linux/amd64", "hosted_execution": false})
+				return a.p.JSON(map[string]any{"local_only": true, "digest": digest, "profile": "app-v1", "platform": "linux/amd64", "hosted_execution": false, "capabilities_checked": false})
 			}
 			a.p.Success("Local app-v1 layout verified for linux/amd64. Nothing uploaded, executed or reserved.")
-			a.p.Note("Hosted custom images are unavailable. This check cannot establish safety or CUDA compatibility.")
+			a.p.Note("Check nan gpu jobs capabilities before requesting a hosted quote. This check cannot establish safety or CUDA compatibility.")
 			return nil
 		},
 	}
