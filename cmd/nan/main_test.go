@@ -218,3 +218,26 @@ func stdin(t *testing.T, s string) {
 	os.Stdin = r
 	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
 }
+
+func TestPreparePythonOffline(t *testing.T) {
+	sent := signedInWithAFakePlatform(t)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "main.py")
+	if err := os.WriteFile(source, []byte("print(42)"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, args := range [][]string{
+		{"gpu", "jobs", "prepare-python", source, "--out", filepath.Join(dir, "job.json"), "--json"},
+		{"--json", "gpu", "jobs", "prepare-python", source, "--out", filepath.Join(dir, "next.json")},
+		{"gpu", "jobs", "prepare-python", source, "--json"},
+	} {
+		code := run(args)
+		if (code == 0) != (i < 2) {
+			t.Fatalf("unexpected status at index %d: %d", i, code)
+		}
+		telemetry.Drain()
+	}
+	if sent() != "" {
+		t.Fatal("offline job preparation sent telemetry")
+	}
+}

@@ -50,7 +50,11 @@ func NewRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if LocalOnly(cmd) {
+				a = &app{p: NewPrinter(asJSON, noColor)}
+				return nil
+			}
 			a = newApp(asJSON, noColor)
 			return nil
 		},
@@ -67,7 +71,7 @@ func NewRootCmd() *cobra.Command {
 		},
 
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			if cmd.Name() != "update" {
+			if cmd.Name() != "update" && !LocalOnly(cmd) {
 				noticeUpdate(cmd.Context(), a, dashboard)
 			}
 		},
