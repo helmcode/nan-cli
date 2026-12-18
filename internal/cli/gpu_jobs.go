@@ -50,7 +50,7 @@ func (j gpuJobSpec) label() string {
 func (g gpuCommands) jobs() *cobra.Command {
 	jobs := &cobra.Command{
 		Use:   "jobs",
-		Short: "Manage training, fine-tuning, simulation, quantization and abliteration",
+		Short: "Check capabilities, prepare local files and run managed GPU jobs",
 		Example: `  nan gpu jobs upload ./train.jsonl
   nan gpu jobs quote finetune owner/model --minutes 30 --data-id DATA_ID
   nan gpu jobs quote simulation --minutes 5 --steps 100
@@ -93,7 +93,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote())
+	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote())
 	return jobs
 }
 
