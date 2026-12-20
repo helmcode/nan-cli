@@ -219,6 +219,114 @@ func stdin(t *testing.T, s string) {
 	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
 }
 
+// Previews and targeted setup must not leave telemetry state behind: a
+// failed dry run that still creates install_id and telemetry-queue.json is
+// a dry run with side effects. Global flags before the command, flags in
+// any order and --flag=value spellings all count.
+func TestQuiet(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"setup", "--tool", "codex", "--dry-run"}, true},
+		{[]string{"setup", "--dry-run", "--tool", "codex"}, true},
+		{[]string{"setup", "--tool=codex", "--dry-run=true"}, true},
+		{[]string{"--json", "setup", "--tool", "codex"}, true},
+		{[]string{"--no-color", "setup", "--key", "-", "--tool", "codex"}, true},
+		{[]string{"setup", "--tool", "codex"}, true},
+		{[]string{"setup", "--tool="}, true},
+		{[]string{"setup", "--dry-run"}, true},
+		{[]string{"setup", "--dry-run=1"}, true},
+		{[]string{"auth", "status", "--json"}, true},
+		{[]string{"--json", "auth", "status"}, true},
+		{[]string{"auth", "--json=true", "status"}, true},
+
+		{[]string{"setup"}, false},
+		{[]string{"setup", "--all"}, false},
+		{[]string{"setup", "--key", "-", "--all"}, false},
+		{[]string{"setup", "--dry-run=false"}, false},
+		{[]string{"setup", "--key", "--tool"}, false}, // --tool is the key's value
+		{[]string{"setup", "--", "--tool", "codex"}, false},
+		{[]string{"setup", "status", "--tool", "codex"}, false},
+		{[]string{"setup", "remove", "--dry-run"}, false},
+		{[]string{"auth", "status"}, false},
+		{[]string{"auth", "status", "--json=false"}, false},
+		{[]string{"auth", "login", "--json"}, false},
+		{[]string{"me", "--json"}, false},
+		{[]string{"runs", "--token-file", "setup", "--tool", "x"}, false},
+		{[]string{"--json", "--dry-run", "me"}, false},
+		{nil, false},
+	} {
+		if got := quiet(tc.args); got != tc.want {
+			t.Errorf("quiet(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+// End to end through run, signed in with a fake session: the commands that
+// preview or target one tool create no telemetry files and send nothing,
+// whether they succeed or fail.
+func TestPreviewsAndTargetedSetupAreNotReported(t *testing.T) {
+	for _, args := range [][]string{
+		{"setup", "--tool", "codex", "--dry-run"},
+		{"setup", "--tool", "codex", "--dry-run=true"},
+		{"--json", "setup", "--dry-run", "--tool=codex"},
+		{"setup", "--tool", "codex"},
+		{"setup", "--tool", "codex", "--key", "sk-canary0123456789"},
+		{"auth", "status", "--json"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			sent := signedInWithAFakePlatform(t)
+			run(args)
+			if err := telemetry.Flush(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			assertNoTelemetryFiles(t)
+			if got := sent(); got != "" {
+				t.Errorf("%v sent %s", args, got)
+			}
+		})
+	}
+}
+
+// Unrelated commands, setup's own subcommands included, still report.
+//
+// Only commands built fresh by each NewRootCmd run here. The package-level
+// ones (me, runs, secrets, ...) keep the first context cobra hands them,
+// which run cancels on return: running one here would leave it cancelled
+// for TestNoArgumentReachesTelemetry, which owns their end-to-end coverage.
+// TestQuiet covers `me --json` staying reported.
+func TestUnrelatedCommandsStillReport(t *testing.T) {
+	for _, args := range [][]string{
+		{"--json", "setup", "status"},
+		{"setup", "status"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			sent := signedInWithAFakePlatform(t)
+			run(args)
+			if err := telemetry.Flush(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := sent(); !strings.Contains(got, `"command_run"`) {
+				t.Errorf("%v was not reported: %q", args, got)
+			}
+		})
+	}
+}
+
+func assertNoTelemetryFiles(t *testing.T) {
+	t.Helper()
+	dir, err := session.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"telemetry-queue.json", "install_id"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("wrote %s: %v", name, err)
+		}
+	}
+}
+
 func TestPreparePythonOffline(t *testing.T) {
 	sent := signedInWithAFakePlatform(t)
 	dir := t.TempDir()

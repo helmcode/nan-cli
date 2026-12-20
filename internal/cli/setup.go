@@ -21,6 +21,8 @@ import (
 func newSetupCmd(get func() *app) *cobra.Command {
 	var apiKey string
 	var all bool
+	var toolName string
+	var dryRun bool
 
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -31,15 +33,31 @@ func newSetupCmd(get func() *app) *cobra.Command {
 			"config is touched, and unticking a tool takes NaN back out of it.\n\n" +
 			"The key is checked against the cluster before anything is written, so a\n" +
 			"mistyped one is caught here rather than as a 401 inside every tool.\n\n" +
+			"With --tool NAME, configure only that one tool. The rest of the tools and\n" +
+			"the saved selection are left exactly as they are.\n\n" +
+			"With --dry-run, show what would be written without changing anything.\n\n" +
 			"For a machine with nobody at the keyboard:\n\n" +
-			"  echo \"$NAN_API_KEY\" | nan setup --key - --all\n",
+			"  echo \"$NAN_API_KEY\" | nan setup --key - --all\n" +
+			"  echo \"$NAN_API_KEY\" | nan setup --key - --tool Codex\n",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("tool") {
+				if strings.TrimSpace(toolName) == "" {
+					return fmt.Errorf("--tool needs a tool name. Supported: %s", tools.List())
+				}
+				return runSetupTool(cmd.Context(), get(), apiKey, cmd.Flags().Changed("key"), toolName, dryRun)
+			}
+			if dryRun {
+				return fmt.Errorf("--dry-run requires --tool")
+			}
 			return runSetup(cmd.Context(), get(), apiKey, all)
 		},
 	}
 	cmd.Flags().StringVar(&apiKey, "key", "",
 		`the API key to write ("-" reads it from stdin, keeping it out of your shell history)`)
 	cmd.Flags().BoolVar(&all, "all", false, "configure every installed tool without asking")
+	cmd.Flags().StringVar(&toolName, "tool", "", "configure only this tool (e.g. Codex, Pi, \"Factory AI\")")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be written without changing anything")
+	cmd.MarkFlagsMutuallyExclusive("all", "tool")
 	cmd.AddCommand(newSetupStatusCmd(get), newSetupRemoveCmd(get))
 	return cmd
 }
@@ -143,6 +161,127 @@ func runSetup(ctx context.Context, a *app, apiKey string, all bool) error {
 		p.Note("The rest went in. Its page on nan.builders has the manual steps.")
 		return fmt.Errorf("%d tool(s) could not be configured", len(result.Failed))
 	}
+	return nil
+}
+
+// findTool looks up a tool by name, ignoring case and surrounding spaces.
+func findTool(name string) (tools.Tool, bool) {
+	name = strings.TrimSpace(name)
+	for _, t := range tools.Registry() {
+		if strings.EqualFold(t.Name, name) {
+			return t, true
+		}
+	}
+	return tools.Tool{}, false
+}
+
+// runSetupTool configures one named tool and nothing else: every other
+// tool's config, and the saved selection of tools, stay as they are. With
+// dryRun it does every check and shows the plan, and writes nothing.
+//
+// Stricter than runSetup on purpose, because it is meant for scripts: the
+// key has to be checked and the model list read, both from the key's own
+// /models in one request, or nothing happens. There is no prompt, no
+// fallback to the saved key when --key was given, and no fallback to the
+// platform's list.
+func runSetupTool(ctx context.Context, a *app, apiKey string, keyGiven bool, toolName string, dryRun bool) error {
+	p := a.p
+
+	// The name is not echoed back: it came from a terminal and may carry
+	// anything.
+	target, ok := findTool(toolName)
+	if !ok {
+		return fmt.Errorf("not a supported tool. Supported: %s", tools.List())
+	}
+	var status tools.Status
+	for _, st := range tools.Detect() {
+		if st.Name == target.Name {
+			status = st
+			break
+		}
+	}
+	if !status.Installed {
+		return fmt.Errorf("%s is not installed on this machine", target.Name)
+	}
+
+	if keyGiven {
+		var err error
+		if apiKey, err = flagValue(apiKey); err != nil {
+			return err
+		}
+		if apiKey == "" {
+			return fmt.Errorf("--key is empty - pass the key, or \"--key -\" to read it from stdin")
+		}
+	} else if apiKey = a.session.APIKey; apiKey == "" {
+		return fmt.Errorf("no API key - pass one with --key (or \"--key -\" to read it from stdin)")
+	}
+	// The saved key is the one every configured tool shares. Writing another
+	// into one tool would split them, and saving it would change the rest
+	// behind the member's back.
+	if saved := a.session.APIKey; saved != "" && saved != apiKey {
+		return fmt.Errorf("this is not the key saved on this machine, which the other tools use - run %s setup --all to switch every tool to it", build.Name)
+	}
+
+	// One request both checks the key and lists what it can call. Any
+	// failure stops here, in our words: a remote's own error text is not
+	// passed on.
+	served, err := api.ListModels(ctx, apiKey)
+	switch {
+	case errors.Is(err, api.ErrKeyRefused):
+		return fmt.Errorf("the cluster refused this key - nothing was written")
+	case err != nil:
+		return fmt.Errorf("nothing was written: could not check the key with the cluster - check your connection and run it again")
+	}
+	cat := catalog.FromAPI(served)
+	if len(cat) == 0 {
+		return fmt.Errorf("nothing was written: %s", describeCatalogueError(catalog.ErrNoModels))
+	}
+	checked := fmt.Sprintf("Key accepted by the cluster · %d models", len(cat))
+
+	if dryRun {
+		if p.JSONMode() {
+			return p.JSON(map[string]any{
+				"dry_run":    true,
+				"tool":       target.Name,
+				"config":     target.ConfigPath,
+				"configured": status.Configured,
+				"key_saved":  a.session.APIKey != "",
+				"models":     len(cat),
+			})
+		}
+		p.Section("dry run")
+		p.KV([][2]string{
+			{"Tool", target.Name},
+			{"Config", ui.Mono(ui.HomePath(target.ConfigPath))},
+			{"Key", checked},
+		})
+		p.Note("Nothing was written (--dry-run).")
+		p.Blank()
+		return nil
+	}
+
+	if err := status.Apply(apiKey, cat); err != nil {
+		return fmt.Errorf("%s could not be configured: %s", target.Name, tools.Failure{Tool: target.Name, Err: err}.FirstLine())
+	}
+
+	// Only what this run changes: a first key, and the tool ticked if it had
+	// been unticked. A tool missing from the selection already counts as
+	// ticked, so the rest of it is left exactly as it was.
+	save := a.session.APIKey == ""
+	a.session.APIKey = apiKey
+	if !tools.Enabled(a.session.EnabledTools, target.Name) {
+		a.session.EnabledTools[target.Name] = true
+		save = true
+	}
+	if save {
+		if err := session.Save(a.session); err != nil {
+			return err
+		}
+	}
+
+	p.Success("%s  ·  %s configured", checked, target.Name)
+	p.KV([][2]string{{ui.Mono(target.Open), target.NextStep}})
+	p.Blank()
 	return nil
 }
 

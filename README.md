@@ -183,11 +183,22 @@ key is checked against the cluster before anything is written, so a mistyped
 one is caught here rather than as a 401 inside each tool later.
 
 ```bash
-nan setup                                   # asks, and shows what is installed
-echo "$NAN_API_KEY" | nan setup --key - --all   # for a machine with nobody at it
-nan setup status                            # what is configured right now
-nan setup remove                            # take NaN back out of every tool
+nan setup                                        # asks, and shows what is installed
+echo "$NAN_API_KEY" | nan setup --key - --all    # for a machine with nobody at it
+nan setup --tool codex --dry-run                 # preview one tool, change nothing
+nan setup --tool codex                           # configure one tool with the saved key
+echo "$NAN_API_KEY" | nan setup --key - --tool codex  # or pass the key on stdin
+nan setup status                                 # what is configured right now
+nan setup remove                                 # take NaN back out of every tool
 ```
+
+`--tool NAME` (any case) configures only that installed tool and leaves the
+other tools and the saved selection as they are. It uses the key already
+saved on this machine, or `--key -` to read one from stdin; a key different
+from the saved one is refused, since the other tools share it. `--tool` and
+`--all` cannot be combined. `--dry-run` works only with `--tool`: it checks
+the key with the cluster and shows what would be written, without changing
+any file. Never pass the key itself as an argument.
 
 ## Dedicated GPUs
 
@@ -406,7 +417,7 @@ id=$(nan run --detach "upgrade the dependencies")
 | `--ws NAME` | your only workspace | Workspace to run in. Required when you have more than one. |
 | `--agent pi\|pi_gentle\|hermes` | `pi` | Agent to run: `pi_gentle` is Pi with Gentle Shell. The workspace must have it installed. |
 | `--model M` | the agent's own | Model for the agent. Required with `--byok-secret`. |
-| `--byok-secret NAME` | NaN inference | Run on your own provider key: the name of a provider key secret saved in the portal. See below. |
+| `--byok-secret NAME` | NaN inference | Run on your own provider key: the name of a provider key secret you saved. See below. |
 | `--cwd PATH` | `/home/nan` | Folder in the workspace. |
 | `--worktree` / `--no-worktree` | auto | Work on a separate branch, or in the folder itself. See below. |
 | `--timeout D` | `30m` | Stop the run after this long, `1m` to `2h`. |
@@ -424,7 +435,7 @@ repository); `--no-worktree` works in the folder even inside a repository.
 
 **Your own provider key (BYOK).** `--byok-secret NAME --model ID` runs the
 agent on your own key instead of NaN inference. `NAME` is a secret of kind
-`provider_key` you saved in the portal (Settings > Secrets > Provider key:
+`provider_key` you saved with `nan secrets set` or in the portal (Settings > Secrets > Provider key:
 Anthropic, OpenAI, Google Gemini or any OpenAI-compatible endpoint), never the
 key itself; `ID` is a model your provider serves. Your provider bills the run
 and NaN does not meter it. Without a NaN inference plan, an active workspace
@@ -510,21 +521,45 @@ goes in the `-f` file when you add the trigger (pipe the file with `-f -`),
 and on rotate you roll it in the Stripe dashboard and pass the new `whsec_`
 with `--signing-secret-file` or `--signing-secret-stdin`.
 
-Writes need your session from `nan auth login`, or a platform token with the
-scope of what it does: `secrets:read` to list secrets, `secrets:write` to
-change them, `automations:write` to change automations (plus
-`automations:read` to find one by name). Those scopes are added to a token in
-the portal only, signed in through the browser. API keys (`sk-`) and
-workspace keys never read or write secrets and never change automations.
-Whoever holds a credential that can write automations can reach every secret
-you have (an automation receives the secrets you assign it), so sign in on
-your own machine, not inside a workspace, and give a workspace or CI job a
-token with only the scopes it needs. If your account does not have the write
-API yet, these commands exit 64 and point at the portal.
+Editing automations and writing secrets do not need the portal when your
+account has the CLI write API (`features.write_api`). Two credentials can
+do them:
 
-Approving a proposal stays portal-only, at <https://cloud.nan.builders>,
-signed in through the browser: a credential an agent or a script can hold
-never approves what an agent proposed. A platform token needs the
+- **Your session** from `nan auth login`, when your account has
+  `features.write_api`. Without it, these commands exit 64 and point at
+  the portal.
+- **A platform token** with the scope of each command: `secrets:read` for
+  `nan secrets ls|show`, `secrets:write` for `nan secrets set|edit|rm`,
+  `automations:write` for `nan automations create|edit|enable|disable|rm`
+  and `nan automations triggers` (plus `automations:read` to find one by
+  name). Reading and running automations is described below.
+
+`nan secrets`, `nan notifications` and the automation write commands try,
+first match wins: `--token-file PATH`, your session, `NAN_TOKEN`, then a
+token saved with `nan auth login --api-token`. This is not the order of
+`nan run` (see [Authentication](#authentication)).
+
+Some steps stay in the portal, at <https://cloud.nan.builders>, signed in
+through the browser:
+
+- **Approving a proposal.** No CLI credential can approve what an agent
+  proposed; `nan runs reject` can turn it down.
+- **Adding sensitive scopes to a token** (`secrets:*`, `automations:write`,
+  `notifications:*`). Existing tokens keep the scopes they were created with.
+
+API keys (`sk-`) and workspace keys never read or write secrets, never
+change automations and never manage notifications. Whoever holds a
+credential that can write automations can reach every secret you have (an
+automation receives the secrets you assign it), so sign in on your own
+machine, not inside a workspace, and give a workspace or CI job a token with
+only the scopes it needs. Pass secret values only through a protected
+channel (`--value-file` on a private file, or `--value-stdin`), never as an
+argument or in a prompt. `rm` commands ask for confirmation on a terminal
+and need `--yes` otherwise: an agent should get the person's OK before
+deleting, rotating or spending. Longer guides: <https://nan.builders/docs/cli>.
+
+For `nan automations ls|show|run|deliveries` and `nan approvals`, the
+credential is picked as for `nan run`. A platform token needs the
 `automations:read` scope to list and inspect automations and
 `automations:run` to start one.
 
@@ -602,11 +637,17 @@ JSON object per line): <https://nan.builders/docs/runs>.
 5. **A saved API key**, from `nan setup` or the dashboard (or an `sk-...` key saved with
    `nan auth login --api-token`).
 
+This order is for `nan run`, `nan runs`, `nan approvals` and reading or
+running automations. `nan secrets`, `nan notifications` and the automation
+write commands use their own order and never take an API key (see
+[Automations, approvals and secrets](#automations-approvals-and-secrets)). A
+run with `--byok-secret` uses only your session.
+
 Create platform tokens in **Settings > Tokens** at
-<https://cloud.nan.builders>. A token works for runs, for automations (with the
-`automations:read` and `automations:run` scopes) and for listing your
-workspaces, and nothing else: it is not an inference key, and `nan me`,
-`nan metrics` and the dashboard still need `nan auth login`.
+<https://cloud.nan.builders>. A token does only what its scopes allow, per
+command: runs, automations, secrets, notifications and listing your
+workspaces. It is not an inference key, and `nan me`, `nan metrics`,
+`nan gpu` and the dashboard still need `nan auth login`.
 
 **Headless: CI or a server.** Keep the token in your CI's secret store and
 expose it as `NAN_TOKEN`. For example, in GitHub Actions:
@@ -641,12 +682,37 @@ ctrl-c cancels. Over SSH, or on Linux without a display, nothing is opened:
 open the printed address on any device. Pass `--no-browser` (or set
 `NAN_NO_BROWSER=1`) to never open it.
 
-The session this gives the CLI is narrower than a browser session: it can read,
-start runs and reject proposals; approving a proposal, writing a secret and
-editing an automation need the web portal.
+The session this gives the CLI is narrower than a browser session. It can
+read, start runs and reject proposals. It can also write secrets and edit
+automations when your account has the CLI write API
+(`features.write_api`). It never approves a proposal or adds sensitive
+scopes to a token: those stay in the portal. A valid membership does not by
+itself grant every operation: each depends on the credential type and its
+scopes.
 
 The `--email`, `--link` and `--totp` flags of earlier versions were removed;
 `nan auth login` with no flags replaces them.
+
+**Checking your credentials.** `nan auth status` reports which credentials
+are present, which one some command groups would pick by default, and
+whether the saved session is still accepted. It is a limited check: it does
+not follow `--token-file` or test token scopes, and it never guarantees that
+a command will be allowed. It never prints tokens, keys, cookies or your
+email. With `--json`, the output is machine-readable.
+
+```bash
+nan auth status
+nan auth status --json
+```
+
+| Commands | Credential, first match wins |
+|---|---|
+| `nan`, `nan me`, `nan metrics`, `nan gpu` | Session only |
+| `nan run`, `nan runs`, `nan approvals`, `nan automations ls\|show\|run\|deliveries` | `NAN_TOKEN`, `--token-file`, saved platform token, session, saved API key |
+| `nan run --byok-secret` | Session only |
+| `nan secrets`, `nan notifications`, automation writes | `--token-file`, session (needs `features.write_api`), `NAN_TOKEN`, saved platform token; never an API key |
+| `nan setup` | API key: the saved one, or `--key -` |
+| Approving a proposal, adding sensitive token scopes | Portal only, signed in through the browser |
 
 ## Settings
 
@@ -656,7 +722,7 @@ bash|zsh|fish|powershell` prints a completion script for your shell.
 
 | Variable | |
 |---|---|
-| `NAN_TOKEN` | A platform token or API key for `nan run`, `nan runs` and the automation commands. See [Authentication](#authentication). |
+| `NAN_TOKEN` | A platform token or API key for `nan run`, `nan runs`, `nan approvals`, `nan automations`, `nan secrets` and `nan notifications` (`nan secrets`, `nan notifications` and automation writes take platform tokens only). See [Authentication](#authentication). |
 | `NAN_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` | Disable automatic version checks. Explicit update commands still contact GitHub. |
 | `NAN_TELEMETRY=0`, `DO_NOT_TRACK=1` | Send no usage telemetry, from the CLI or from the installer. See [Telemetry](#telemetry). |
 | `NO_COLOR` | Print without styling, like `--no-color`. |

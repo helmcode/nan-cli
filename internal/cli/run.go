@@ -78,7 +78,8 @@ Queue:
 Your own provider key (BYOK):
   --byok-secret NAME --model ID runs the agent on your own provider key
   instead of NaN inference: NAME is a secret of kind provider_key that you
-  saved in the portal (Settings > Secrets > Provider key: Anthropic, OpenAI,
+  saved with nan secrets set --kind provider_key or in the portal
+  (Settings > Secrets > Provider key: Anthropic, OpenAI,
   Google Gemini or any OpenAI-compatible endpoint), ID a model your provider
   serves. Your provider bills the run; NaN does not meter it. Without a NaN
   inference plan, a workspace of your own is enough. List your keys with:
@@ -164,7 +165,7 @@ func init() {
 	f.StringVar(&runOpts.workspace, "ws", "", "Workspace to run in (default: your only workspace)")
 	f.StringVar(&runOpts.agent, "agent", "pi", "Agent to run: pi, pi_gentle (Pi + Gentle Shell) or hermes, if the workspace has it installed")
 	f.StringVar(&runOpts.model, "model", "", "Model for the agent (default: the agent's own; required with --byok-secret)")
-	f.StringVar(&runOpts.byokSecret, "byok-secret", "", "Run on your own provider key: the `NAME` of a provider key secret saved in the portal (never the key itself); needs --model")
+	f.StringVar(&runOpts.byokSecret, "byok-secret", "", "Run on your own provider key: the `NAME` of a provider key secret you saved (never the key itself); needs --model")
 	f.StringVar(&runOpts.cwd, "cwd", "", "Folder in the workspace to run in (default: /home/nan)")
 	f.BoolVar(&runOpts.worktree, "worktree", false, "Always work on a separate branch, nan-run/<id> (fails outside a git repository)")
 	f.BoolVar(&runOpts.noWorktree, "no-worktree", false, "Work in the folder itself, even inside a git repository")

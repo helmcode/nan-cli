@@ -236,7 +236,7 @@ func requireSession(command string) (*session.Session, error) {
 	}
 	hasToken := os.Getenv(tokenEnvVar) != "" || (sess != nil && (sess.PlatformToken != "" || sess.APIKey != ""))
 	if hasToken {
-		return nil, fmt.Errorf("%s needs a session: run nan auth login (platform tokens and API keys only work for nan run and nan runs)", command)
+		return nil, fmt.Errorf("%s needs a session: run nan auth login (platform tokens and API keys work for nan run and the other commands in nan auth login --help, not here)", command)
 	}
 	return nil, session.ErrNotLoggedIn
 }
