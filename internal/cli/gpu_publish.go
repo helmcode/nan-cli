@@ -27,14 +27,28 @@ import (
 var gpuPublishScript string
 
 var (
-	publishName        = regexp.MustCompile(`^(?:README\.md|report\.json|(?:adapter_config|tokenizer|config)\.json|adapter_model\.safetensors|model\.gguf|(?:int8|model)(?:-[0-9]{5}-of-[0-9]{5})?\.safetensors(?:\.index\.json)?)$`)
-	publishSHA         = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-	errPublishArtifact = gpuProblem("invalid_artifact", "cannot validate this model archive, check the job result and available disk space", nil)
+	publishName         = regexp.MustCompile(`^(?:README\.md|report\.json|(?:adapter_config|tokenizer|config)\.json|adapter_model\.safetensors|model\.gguf|(?:int8|model)(?:-[0-9]{5}-of-[0-9]{5})?\.safetensors(?:\.index\.json)?)$`)
+	publishSHA          = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	errPublishArtifact  = gpuProblem("invalid_artifact", "cannot validate this model archive, check the job result and available disk space", nil)
+	publishPollInterval = 15 * time.Second
+	publishWaitTimeout  = 3 * time.Hour
+	publishSleep        = sleepPublish
 )
+
+func sleepPublish(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 func (g gpuCommands) jobPublish() *cobra.Command {
 	var repo string
-	var confirm bool
+	var confirm, wait bool
 	cmd := g.command("publish JOB_ID", "Publish a completed model job to a new private Hugging Face repository", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		id, err := gpuModel(repo)
 		if err != nil || id != repo || strings.HasSuffix(repo, ".") || strings.HasSuffix(repo, "-") {
@@ -50,7 +64,12 @@ func (g gpuCommands) jobPublish() *cobra.Command {
 		if _, err := exec.LookPath("python3"); err != nil {
 			return gpuInvalid("install trusted Python 3.9 or later and huggingface_hub first")
 		}
-		sha, err := publishModel(c.Context(), a, args[0], repo, token)
+		var sha string
+		if wait {
+			sha, err = waitPublishModel(c.Context(), a, args[0], repo, token)
+		} else {
+			sha, err = publishModel(c.Context(), a, args[0], repo, token)
+		}
 		if err != nil {
 			return err
 		}
@@ -65,6 +84,12 @@ quantize or abliterate job. This downloads the result to temporary local
 storage, then creates a NEW private model repository in your own account.
 Existing repositories are never reused. Reports and datasets stay local.
 
+Use --wait to poll the existing authenticated job until it completes, then
+publish automatically. Waiting stops after three hours or when the job
+fails, is stopped, aborted or interrupted. Ending the wait does not stop
+the rental. Publication is attempted at most once after the job completes.
+JSON mode returns only the final result on stdout.
+
 Use a trusted Python 3.9+ environment with a current huggingface_hub
 package visible to python3 -I. The helper ignores user-site packages and
 proxy environment variables. Set TMPDIR to a volume with enough space
@@ -76,6 +101,7 @@ the transfer and afterwards. Visibility checks cannot prevent concurrent
 changes. Interruptions can leave a repository or uploaded files behind.`
 	cmd.Flags().StringVar(&repo, "private-repo", "", "new personal Hugging Face model OWNER/NEW_NAME")
 	cmd.Flags().BoolVar(&confirm, "confirm", false, "authorize sharing this job's model with Hugging Face in that private repository")
+	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the job to complete, then publish automatically")
 	return cmd
 }
 
@@ -86,19 +112,22 @@ type publishInput struct {
 	Files                            map[string]string
 }
 
-func publishModel(ctx context.Context, a *app, id, repo, token string) (string, error) {
+func fetchPublishJob(ctx context.Context, a *app, id string) (gpuViewData, error) {
 	var result struct{ Job gpuViewData }
 	if err := a.client.GPU(ctx, http.MethodGet, "/jobs/"+id, nil, &result); err != nil {
-		return "", err
+		return gpuViewData{}, err
 	}
-	row := result.Job
+	return result.Job, nil
+}
+
+func publishJobInfo(row gpuViewData) (publishInput, error) {
 	spec := row.Job
-	if !strings.EqualFold(row.ID, id) || row.JobState != "done" || spec == nil || row.Bytes <= 0 || row.Bytes > 64<<30 || row.Bytes%512 != 0 {
-		return "", gpuInvalid("choose a completed job with an available model archive")
+	if spec == nil {
+		return publishInput{}, gpuInvalid("only completed model jobs can be published")
 	}
-	info := publishInput{Token: token, Repo: repo, Model: row.Model, Kind: spec.Kind, Adapter: spec.Adapter, Target: spec.Quantization, Files: make(map[string]string)}
+	info := publishInput{Model: row.Model, Kind: spec.Kind, Adapter: spec.Adapter, Target: spec.Quantization, Files: make(map[string]string)}
 	if spec.Adapter && spec.Kind != "abliterate" || info.Target != "" && spec.Kind != "quantize" {
-		return "", errPublishArtifact
+		return publishInput{}, errPublishArtifact
 	}
 	switch spec.Kind {
 	case "train", "finetune", "abliterate":
@@ -107,11 +136,99 @@ func publishModel(ctx context.Context, a *app, id, repo, token string) (string, 
 			info.Target = "int8"
 		}
 		if !slices.Contains(strings.Fields(gpuFormats), info.Target) {
-			return "", errPublishArtifact
+			return publishInput{}, errPublishArtifact
 		}
 	default:
-		return "", gpuInvalid("only completed model jobs can be published")
+		return publishInput{}, gpuInvalid("only completed model jobs can be published")
 	}
+	return info, nil
+}
+
+func waitPublishModel(ctx context.Context, a *app, id, repo, token string) (string, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, publishWaitTimeout)
+	defer cancel()
+	var lastState string
+	for {
+		row, err := fetchPublishJob(waitCtx, a, id)
+		if err != nil {
+			return "", publishWaitError(ctx, waitCtx, err)
+		}
+		if !strings.EqualFold(row.ID, id) {
+			return "", gpuProblem("invalid_job", "job response did not match the requested job. Nothing was published", nil)
+		}
+		if err := waitCtx.Err(); err != nil {
+			return "", publishWaitError(ctx, waitCtx, err)
+		}
+		// Never echo untrusted state or failure details to an agent or terminal.
+		if publishTerminalState(row.JobState) {
+			return "", gpuProblem("publication_not_started", "job is "+row.JobState+". Nothing was published", nil)
+		}
+		if row.JobState == "done" && (row.Status == "ready" || row.Status == "stopping" || row.Status == "stopped") && row.FailureCode == "" && row.Failure == "" {
+			return publishCompleted(ctx, a, id, row, repo, token)
+		}
+		if publishTerminalState(row.Status) {
+			return "", gpuProblem("publication_not_started", "rental is "+row.Status+". Nothing was published", nil)
+		}
+		if (row.Status != "queued" && row.Status != "starting" && row.Status != "ready" && row.Status != "stopping") ||
+			(row.JobState != "queued" && row.JobState != "loading" && row.JobState != "running") ||
+			row.Failure != "" || row.FailureCode != "" || row.Bytes != 0 {
+			return "", gpuProblem("publication_not_started", "unexpected job state. Check the job before trying again", nil)
+		}
+		if _, err := publishJobInfo(row); err != nil {
+			return "", err
+		}
+		if !a.p.JSONMode() && row.JobState != lastState {
+			a.p.Note("Job %s. Waiting for the result. Canceling the wait leaves the rental unchanged.", row.JobState)
+			lastState = row.JobState
+		}
+		if err := publishSleep(waitCtx, publishPollInterval); err != nil {
+			return "", publishWaitError(ctx, waitCtx, err)
+		}
+	}
+}
+
+func publishTerminalState(state string) bool {
+	switch state {
+	case "failed", "stopped", "aborted", "interrupted", "cancelled", "canceled":
+		return true
+	}
+	return false
+}
+
+func publishWaitError(ctx, waitCtx context.Context, err error) error {
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return gpuProblem("publication_not_started", "timed out while waiting for job completion. No repository was created", nil)
+		}
+		return gpuProblem("publication_not_started", "cancelled while waiting for job completion. No repository was created", nil)
+	}
+	if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		return gpuProblem("publication_not_started", "timed out after 3 hours waiting for job completion. No repository was created", nil)
+	}
+	return err
+}
+
+func publishModel(ctx context.Context, a *app, id, repo, token string) (string, error) {
+	row, err := fetchPublishJob(ctx, a, id)
+	if err != nil {
+		return "", err
+	}
+	return publishCompleted(ctx, a, id, row, repo, token)
+}
+
+func publishCompleted(ctx context.Context, a *app, id string, row gpuViewData, repo, token string) (string, error) {
+	if !strings.EqualFold(row.ID, id) || row.JobState != "done" || row.Job == nil || row.Bytes <= 0 || row.Bytes > 64<<30 || row.Bytes%512 != 0 {
+		return "", gpuInvalid("choose a completed job with an available model archive")
+	}
+	info, err := publishJobInfo(row)
+	if err != nil {
+		return "", err
+	}
+	info.Token, info.Repo = token, repo
+	return publishArtifact(ctx, a, id, row, info)
+}
+
+func publishArtifact(ctx context.Context, a *app, id string, row gpuViewData, info publishInput) (string, error) {
 	dir, err := os.MkdirTemp("", "nan-publish-*")
 	if err != nil {
 		return "", errPublishArtifact
@@ -119,7 +236,7 @@ func publishModel(ctx context.Context, a *app, id, repo, token string) (string, 
 	defer func() { _ = os.RemoveAll(dir) }()
 	// Validate the local helper and destination before downloading up to 64 GiB.
 	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
-	_, err = sendModel(probe, dir, publishInput{Token: token, Repo: repo, CheckBytes: row.Bytes})
+	_, err = sendModel(probe, dir, publishInput{Token: info.Token, Repo: info.Repo, CheckBytes: row.Bytes})
 	cancel()
 	if err != nil {
 		return "", err

@@ -71,6 +71,10 @@ func NewRootCmd() *cobra.Command {
 			if v, err := cmd.Flags().GetBool("no-color"); err == nil {
 				noColor = v
 			}
+			if LocalOnly(cmd) {
+				a = &app{p: NewPrinter(asJSON, noColor)}
+				return nil
+			}
 			a = newApp(asJSON, noColor)
 			activeApp.Store(&get)
 			return nil
@@ -88,7 +92,7 @@ func NewRootCmd() *cobra.Command {
 		},
 
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			if checksForUpdate(cmd) {
+			if checksForUpdate(cmd) && !LocalOnly(cmd) {
 				noticeUpdate(cmd.Context(), a, dashboard)
 			}
 		},

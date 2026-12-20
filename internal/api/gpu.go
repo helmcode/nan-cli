@@ -74,6 +74,26 @@ func gpuError(resp *http.Response) error {
 		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
 		err.Message = "run nan auth login to sign in through your browser"
+	case "price_changed":
+		err.Message = "the GPU offer changed, request a new quote and review the price"
+	case "job_input_changed":
+		err.Message = "the job input changed, verify the original file before requesting another quote"
+	case "isolation_unavailable":
+		err.Message = "hosted custom execution is unavailable, check nan gpu jobs capabilities"
+	case "invalid_bundle":
+		err.Message = "invalid bundle, prepare it again and check the runtime, size and digest"
+	case "bundle_too_large":
+		err.Message = "bundle exceeds the 2 MiB limit"
+	case "bundle_digest_mismatch", "digest_mismatch":
+		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
+	case "runtime_unavailable":
+		err.Message = "the selected isolated runtime is unavailable, check nan gpu jobs capabilities"
+	case "output_not_ready", "output_unavailable":
+		err.Message = "output is not available, check nan gpu jobs isolated get"
+	case "invalid_max_micros", "max_micros_required":
+		err.Message = "set --max-micros to an explicit positive maximum in EUR micros"
+	case "quote_not_found":
+		err.Message = "quote not found, request a new quote"
 	case "quote_expired", "quote_terms_outdated":
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
@@ -140,12 +160,15 @@ func (c *Client) GPU(ctx context.Context, method, path string, body, out any) er
 		return err
 	}
 	if len(b) > maxResponseBytes || json.Unmarshal(b, out) != nil {
-		return errors.New("invalid response from Dedicated GPU")
+		return ErrInvalidGPUResponse
 	}
 	return nil
 }
 
 const GPUChunkSize = 8 << 20
+
+// ErrInvalidGPUResponse marks a response body this CLI cannot decode.
+var ErrInvalidGPUResponse = errors.New("invalid response from Dedicated GPU")
 
 func (c *Client) GPUArtifact(ctx context.Context, id string, size int64, dst io.Writer) error {
 	if size <= 0 {

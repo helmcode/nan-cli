@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -250,6 +251,171 @@ func TestGPUJobQuoteSpecificGuidance(t *testing.T) {
 			}, "jobs", "quote", tc.kind, "test/model", "--data-id", gpuID, "--minutes", "5")
 			if out != "" || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.avoid) || strings.Contains(err.Error(), "canary") {
 				t.Fatalf("output %q, err %v", out, err)
+			}
+		})
+	}
+}
+
+func TestGPUJobUploadProgress(t *testing.T) {
+	const maxUpload = "68719476736"
+	for _, tc := range []struct {
+		name, status, state, upload, artifact, parts string
+		valid                                        bool
+	}{
+		{"ready", "ready", "running", "123456", "0", "", true},
+		{"starting", "starting", "running", "1024", "0", "", true},
+		{"max", "ready", "running", maxUpload, "0", "", true},
+		{"no artifact field", "ready", "running", "1024", "", "", true},
+		{"zero", "ready", "running", "0", "0", "", false},
+		{"negative", "ready", "running", "-1", "0", "", false},
+		{"oversize", "ready", "running", "68719476737", "0", "", false},
+		{"float", "ready", "running", "1.5", "0", "", false},
+		{"string", "ready", "running", `"123"`, "0", "", false},
+		{"rental running", "running", "running", "1024", "0", "", false},
+		{"rental provisioning", "provisioning", "running", "1024", "0", "", false},
+		{"rental stopped", "stopped", "running", "1024", "0", "", false},
+		{"missing rental", "", "running", "1024", "0", "", false},
+		{"loading", "ready", "loading", "1024", "0", "", false},
+		{"done", "ready", "done", "1024", "0", "", false},
+		{"failed", "ready", "failed", "1024", "0", "", false},
+		{"completed artifact", "ready", "running", "1024", "1024", "", false},
+		{"completed parts", "ready", "running", "1024", "0", "1", false},
+		{"negative artifact", "ready", "running", "1024", "-1", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statusField := ""
+			if tc.status != "" {
+				statusField = fmt.Sprintf(`"status":%q,`, tc.status)
+			}
+			artifactField := ""
+			if tc.artifact != "" {
+				artifactField = fmt.Sprintf(`"artifact_bytes":%s,`, tc.artifact)
+			}
+			partsField := ""
+			if tc.parts != "" {
+				partsField = fmt.Sprintf(`"artifact_parts":%s,`, tc.parts)
+			}
+			body := fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"quantize"},"job_state":%q,%s"step":1,"total":1,"has_checkpoint":true,%s%s"upload_bytes":%s}}`,
+				gpuID, tc.state, statusField, artifactField, partsField, tc.upload)
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}
+			out, err := runGPU(t, "session", handler, "jobs", "show", gpuID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.valid {
+				wantAll(t, tc.name, out, "uploading "+tc.upload+" bytes", "checkpoint true")
+				if strings.Contains(out, "1/1") || strings.Contains(out, "artifact 0 bytes") || strings.Contains(out, "artifact 1024 bytes") {
+					t.Errorf("upload output kept obsolete progress %q", out)
+				}
+			} else if strings.Contains(out, "uploading") {
+				t.Errorf("invalid upload progress rendered %q", out)
+			}
+			out, err = runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
+			if err != nil || !json.Valid([]byte(out)) || !strings.Contains(out, gpuID) {
+				t.Fatalf("JSON %q, err %v", out, err)
+			}
+			if tc.valid != strings.Contains(out, `"upload_bytes": `+tc.upload) {
+				t.Errorf("JSON upload visibility %q, valid %t", out, tc.valid)
+			}
+			if !tc.valid && strings.Contains(out, `"upload_bytes"`) {
+				t.Errorf("invalid upload metadata published %q", out)
+			}
+		})
+	}
+
+	validBody := `{"jobs":[{"id":"` + gpuID + `","job":{"kind":"train"},"status":"ready","job_state":"running","step":1,"total":1,"has_checkpoint":true,"artifact_bytes":0,"upload_bytes":4096}]}`
+	for _, args := range [][]string{{"jobs", "ls"}, {"jobs", "ls", "--json"}} {
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, validBody)
+		}, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args[len(args)-1] == "--json" {
+			if !strings.Contains(out, `"upload_bytes": 4096`) {
+				t.Errorf("list JSON lost upload progress %q", out)
+			}
+		} else if !strings.Contains(out, "uploading 4096 bytes") || strings.Contains(out, "1/1") || strings.Contains(out, "artifact 0 bytes") {
+			t.Errorf("list human progress %q", out)
+		}
+	}
+
+	oldBody := `{"job":` + gpuJob + `}`
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, oldBody)
+	}, "jobs", "show", gpuID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "3/10") || !strings.Contains(out, "checkpoint true") || !strings.Contains(out, "artifact 0 bytes") || strings.Contains(out, "uploading") {
+		t.Errorf("old server human progress changed %q", out)
+	}
+	out, err = runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, oldBody)
+	}, "jobs", "show", gpuID, "--json")
+	if err != nil || !sameGPUJSON(out, oldBody) {
+		t.Errorf("old server JSON changed %q, err %v", out, err)
+	}
+}
+
+func TestGPUJobAbliterateBaselineAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, state, body, want, avoid string
+	}{
+		{"insufficient refusals", "abliterate", "failed", `"failure_code":"baseline_insufficient_refusals"`, "Too few original responses", ""},
+		{"truncated", "abliterate", "failed", `"failure_code":"baseline_truncated"`, "generation limit", ""},
+		{"failure field", "abliterate", "failed", `"failure":"baseline_insufficient_refusals"`, "refusals", ""},
+		{"effective failure code", "abliterate", "failed", `"failure":"baseline_insufficient_refusals","failure_code":"baseline_truncated"`, "generation limit", "Too few original responses"},
+		{"train", "train", "failed", `"failure_code":"baseline_insufficient_refusals"`, "", "original responses"},
+		{"finetune", "finetune", "failed", `"failure_code":"baseline_truncated"`, "", "generation limit"},
+		{"running", "abliterate", "running", `"failure_code":"baseline_insufficient_refusals"`, "", "original responses"},
+		{"done", "abliterate", "done", `"failure_code":"baseline_truncated"`, "", "generation limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"%s"},"job_state":"%s",%s}}`, gpuID, tc.kind, tc.state, tc.body)
+			handler := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+			out, err := runGPU(t, "session", handler, "jobs", "show", gpuID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" {
+				wantAll(t, tc.name, out, tc.want, "No weights were exported")
+			}
+			if tc.avoid != "" && strings.Contains(out, tc.avoid) {
+				t.Errorf("wrong advice %q", out)
+			}
+			for _, kind := range []string{"train", "finetune"} {
+				if tc.kind == kind && (strings.Contains(out, "original responses") || strings.Contains(out, "generation limit") || strings.Contains(out, "No weights were exported")) {
+					t.Errorf("abliterate advice leaked to %s %q", kind, out)
+				}
+			}
+			jsonOut, err := runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
+			if err != nil || !sameGPUJSON(jsonOut, body) {
+				t.Errorf("JSON changed %q, err %v", jsonOut, err)
+			}
+		})
+	}
+}
+
+func TestGPUInsufficientBalanceAdvice(t *testing.T) {
+	for _, tc := range []struct{ name, args, body string }{
+		{"failed job", "jobs show " + gpuID, fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"train"},"job_state":"failed","failure_code":"insufficient_balance"}}`, gpuID)},
+		{"failed endpoint", "status", fmt.Sprintf(`{"currency":"eur","deployments":[{"id":"%s","status":"failed","failure_code":"insufficient_balance"}]}`, gpuID)},
+		{"failure field", "jobs show " + gpuID, fmt.Sprintf(`{"job":{"id":"%s","job":{"kind":"abliterate"},"job_state":"failed","failure":"insufficient_balance"}}`, gpuID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) }
+			args := strings.Fields(tc.args)
+			out, err := runGPU(t, "session", handler, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAll(t, tc.name, out, "verified release", "credit", "fresh quote and approval", "No automatic retry")
+			jsonOut, err := runGPU(t, "session", handler, append(args, "--json")...)
+			if err != nil || !sameGPUJSON(jsonOut, tc.body) {
+				t.Errorf("JSON changed %q, err %v", jsonOut, err)
 			}
 		})
 	}

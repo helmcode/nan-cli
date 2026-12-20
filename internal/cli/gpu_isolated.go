@@ -1,0 +1,613 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/api"
+	"github.com/helmcode/nan-cli/internal/runs"
+)
+
+const (
+	gpuIsolatedBundleLimit       = 2 << 20
+	gpuIsolatedOutputLimit       = 1 << 20
+	gpuIsolatedPacketLimit       = 64<<20 + 128<<10
+	gpuIsolatedTimeout           = 70
+	gpuIsolatedPacketMagic       = "nan-app-v1\x00"
+	gpuIsolatedDisclosure        = "Upload only non-sensitive inputs. Infrastructure may be inferred; NaN enforces cleanup but cannot guarantee physical sanitization. There is no physical erasure guarantee."
+	gpuIsolatedPriceDisclosure   = "The maximum covers startup (up to 45 min), the 5 min service window and up to 120 s for release. Billing is metered until release is confirmed."
+	gpuIsolatedReleaseDisclosure = "A status of stopped or failed means release is verified and billing has ended."
+	gpuIsolatedStartHint         = "start outcome unknown. Check nan gpu jobs isolated list before retrying or requesting a new quote"
+)
+
+var (
+	gpuIsolatedSHA       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	gpuIsolatedMaxMicros = regexp.MustCompile(`^[0-9]{1,19}$`)
+	gpuIsolatedQuotePath = "/jobs/isolated/quote"
+	gpuIsolatedStartPath = "/jobs/isolated/start"
+	gpuIsolatedListPath  = "/jobs/isolated"
+	errIsolatedTooLarge  = errors.New("isolated bundle too large")
+
+	gpuIsolatedFailureHints = map[string]string{
+		"isolation_unavailable": "hosted custom execution is unavailable because the VM failed validation; check nan gpu jobs capabilities",
+		"startup_timeout":       "the disposable VM did not become ready within the 45 minute startup limit; check nan gpu jobs isolated list before retrying",
+		"execution_failed":      "the program failed during execution; check nan gpu jobs isolated get before requesting a new quote",
+		"vm_unreachable":        "the disposable VM became unreachable; check nan gpu jobs isolated get before retrying",
+		"capacity_busy":         "no isolated GPU capacity is available right now; try again later or request a new quote",
+		"balance":               "insufficient GPU balance; check nan gpu status",
+		"insufficient_balance":  "insufficient GPU balance; check nan gpu status",
+	}
+)
+
+type gpuIsolatedQuoteRequest struct {
+	Runtime   string `json:"runtime"`
+	BundleB64 string `json:"bundle_b64"`
+	SHA256    string `json:"sha256"`
+}
+
+type gpuIsolatedQuote struct {
+	QuoteID        string `json:"quote_id"`
+	Runtime        string `json:"runtime"`
+	SHA256         string `json:"sha256"`
+	GPU            string `json:"gpu"`
+	Region         string `json:"region"`
+	HourlyMicros   int64  `json:"hourly_micros"`
+	MaxMicros      int64  `json:"max_micros"`
+	ExpiresAt      string `json:"expires_at"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+}
+
+type gpuIsolatedJob struct {
+	ID          string `json:"id"`
+	QuoteID     string `json:"quote_id"`
+	Runtime     string `json:"runtime"`
+	SHA256      string `json:"sha256"`
+	Status      string `json:"status"`
+	FailureCode string `json:"failure_code"`
+	CostMicros  int64  `json:"cost_micros"`
+	MaxMicros   int64  `json:"max_micros"`
+	OutputReady bool   `json:"output_ready"`
+}
+
+type gpuIsolatedJobList struct {
+	Jobs []gpuIsolatedJob `json:"jobs"`
+}
+
+type gpuIsolatedOutputResponse struct {
+	OutputB64 string `json:"output_b64"`
+	SHA256    string `json:"sha256"`
+}
+
+func gpuIsolatedError(err error) error {
+	if errors.Is(err, api.ErrInvalidGPUResponse) {
+		return gpuProblem("invalid_response", "could not verify the isolated GPU response", nil)
+	}
+	var remote *api.Error
+	if errors.As(err, &remote) && remote.GPUCode != "isolation_unavailable" {
+		if hint, ok := gpuIsolatedFailureHints[remote.GPUCode]; ok {
+			return gpuProblem(remote.GPUCode, hint, fmt.Errorf("%s: %w", hint, err))
+		}
+	}
+	return err
+}
+
+func gpuIsolatedStartUnknown(err error) error {
+	return gpuProblem("start_outcome_unknown", gpuIsolatedStartHint, fmt.Errorf("%s. %w", gpuIsolatedStartHint, err))
+}
+
+func (g gpuCommands) jobIsolated() *cobra.Command {
+	isolated := &cobra.Command{
+		Use:   "isolated",
+		Short: "Price and run one isolated custom Python or Docker job on a single GPU",
+		Long: `Run one reviewed program on one external disposable VM with one
+on-demand GPU in an isolated namespace. The quote uploads the bundle for
+validation and pricing without reserving a GPU. Starting requires an explicit
+human maximum price in EUR micros. ` + gpuIsolatedPriceDisclosure + `
+The program runs for at most 70 seconds with no network or SSH.
+` + gpuIsolatedDisclosure + ` Failed attempts never start another paid run
+automatically.`,
+	}
+	isolated.AddCommand(
+		g.isolatedQuote(),
+		g.isolatedStart(),
+		g.isolatedList(),
+		g.isolatedGet(),
+		g.isolatedStop(),
+		g.isolatedOutput(),
+	)
+	return isolated
+}
+
+func (g gpuCommands) isolatedQuote() *cobra.Command {
+	var pythonPath, imagePath, digest string
+	cmd := g.command("quote", "Price an isolated Python or Docker job without reserving credit", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		hasPython := c.Flags().Changed("python")
+		hasImage := c.Flags().Changed("image")
+		hasDigest := c.Flags().Changed("digest")
+		switch {
+		case hasPython && (hasImage || hasDigest):
+			return gpuInvalid("use either --python BUNDLE.json or --image DIRECTORY --digest sha256:HEX")
+		case hasPython:
+			if pythonPath == "" {
+				return gpuInvalid("--python must name a prepared bundle file")
+			}
+		case hasImage && hasDigest:
+			if imagePath == "" {
+				return gpuInvalid("--image must name a local layout directory")
+			}
+			if !manifestDigest.MatchString(digest) {
+				return gpuInvalid("--digest must be sha256: followed by 64 lowercase hex characters")
+			}
+		case hasImage != hasDigest:
+			return gpuInvalid("use --image DIRECTORY together with --digest sha256:HEX")
+		default:
+			return gpuInvalid("use --python BUNDLE.json or --image DIRECTORY --digest sha256:HEX")
+		}
+		var runtimeName string
+		var payload []byte
+		var err error
+		if hasPython {
+			runtimeName = "python"
+			payload, err = readIsolatedPythonBundle(pythonPath)
+		} else {
+			runtimeName = "docker"
+			payload, err = packGPUImage(c.Context(), imagePath, digest)
+		}
+		if err != nil {
+			return err
+		}
+		if len(payload) > gpuIsolatedBundleLimit {
+			return gpuProblem("bundle_too_large", "the bundle must be at most 2 MiB", nil)
+		}
+		sum := sha256.Sum256(payload)
+		hash := hex.EncodeToString(sum[:])
+		request := gpuIsolatedQuoteRequest{
+			Runtime:   runtimeName,
+			BundleB64: base64.StdEncoding.EncodeToString(payload),
+			SHA256:    hash,
+		}
+		var quote gpuIsolatedQuote
+		if err := a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedQuotePath, request, &quote); err != nil {
+			return gpuIsolatedError(err)
+		}
+		if err := validateIsolatedQuote(&quote, runtimeName, hash); err != nil {
+			return err
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(quote)
+		}
+		quote.render(a.p)
+		return nil
+	})
+	cmd.Flags().StringVar(&pythonPath, "python", "", "prepared Python bundle from nan gpu jobs prepare-python")
+	cmd.Flags().StringVar(&imagePath, "image", "", "local app-v1 OCI or Docker layout directory")
+	cmd.Flags().StringVar(&digest, "digest", "", "trusted linux/amd64 manifest digest for --image")
+	cmd.Long = `Price one isolated custom job on one external disposable VM with one
+on-demand GPU from a local bundle.
+
+Use --python BUNDLE.json with a file produced by nan gpu jobs prepare-python.
+The Python runtime includes PyTorch and CUDA.
+Or use --image DIRECTORY --digest sha256:HEX with an offline Linux amd64
+app-v1 OCI or Docker schema 2 layout containing an executable /app/job. The
+CLI verifies and packs the image locally before sending the bundle. Both
+bundles must be at most 2 MiB decoded (about 2.8 MiB as base64 in the
+request).
+
+Requesting a quote uploads the bundle for validation and pricing but does not
+reserve a GPU. Review the runtime, GPU, coarse region, hourly and maximum
+costs, expiry and 70 second program limit. Start separately with an explicit
+human maximum in EUR micros, for example --max-micros APPROVED_MICROS.
+` + gpuIsolatedPriceDisclosure + `
+The program runs for at most 70 seconds with no network or SSH. Output is
+untrusted bytes and is never rendered. No automatic retry charges.
+
+` + gpuIsolatedDisclosure
+	cmd.Example = `  nan gpu jobs isolated quote --python bundle.json --json
+  nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json`
+	return cmd
+}
+
+func readIsolatedPythonBundle(path string) ([]byte, error) {
+	data, err := readIsolatedBundleFile(path)
+	if err != nil {
+		if errors.Is(err, errIsolatedTooLarge) {
+			return nil, gpuProblem("bundle_too_large", "--python bundle must be a regular file up to 2 MiB", nil)
+		}
+		return nil, gpuProblem("invalid_bundle", "--python must name a regular prepared bundle file", nil)
+	}
+	if err := validatePreparedPythonBundle(data); err != nil {
+		return nil, gpuProblem("invalid_bundle", "--python must name a bundle prepared by nan gpu jobs prepare-python", nil)
+	}
+	return data, nil
+}
+
+func readIsolatedBundleFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: the member selects the local input file.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, errors.New("not a regular file")
+	}
+	if opened.Size() > int64(gpuIsolatedBundleLimit) {
+		return nil, errIsolatedTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(gpuIsolatedBundleLimit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > gpuIsolatedBundleLimit {
+		return nil, errIsolatedTooLarge
+	}
+	return data, nil
+}
+
+func validatePreparedPythonBundle(data []byte) error {
+	if len(data) == 0 || len(data) > gpuIsolatedBundleLimit {
+		return errors.New("invalid bundle size")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var bundle gpuPrepareBundle
+	if err := decoder.Decode(&bundle); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data")
+	}
+	if bundle.Version != 1 || bundle.Source == "" || len(bundle.Source) > gpuPrepareSourceLimit ||
+		strings.IndexByte(bundle.Source, 0) >= 0 || !utf8.ValidString(bundle.Source) {
+		return errors.New("invalid source")
+	}
+	input, err := base64.StdEncoding.DecodeString(bundle.InputB64)
+	if err != nil || len(input) > gpuPrepareInputLimit || base64.StdEncoding.EncodeToString(input) != bundle.InputB64 {
+		return errors.New("invalid input")
+	}
+	return nil
+}
+
+func packGPUImage(ctx context.Context, dir, digest string) ([]byte, error) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return nil, gpuProblem("unsupported_platform", "use Linux or macOS for the local image pack", nil)
+	}
+	if dir == "" || !utf8.ValidString(dir) {
+		return nil, gpuInvalid("use a UTF-8 directory path")
+	}
+	raw, err := json.Marshal([]string{dir, digest})
+	if err != nil || len(raw) > 32768 {
+		return nil, gpuInvalid("use a shorter local directory path")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// Keep credentials, image bytes and paths out of arguments and diagnostics.
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-S", "-B", "-c", imageProfile, "--pack") //nolint:gosec // Embedded verifier, only fixed arguments
+	cmd.Env = []string{"LC_ALL=C", "HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+	cmd.Stdin = strings.NewReader(string(raw))
+	stdout, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, gpuProblem("image_check_incomplete", "image packing interrupted or timed out", ctx.Err())
+	}
+	if err != nil {
+		switch strings.TrimSpace(string(stdout)) {
+		case "layout":
+			return nil, gpuProblem("invalid_image", "check the manifest digest, metadata and local blobs/sha256 files", nil)
+		case "layer":
+			return nil, gpuProblem("invalid_image_layer", "check layer hashes, sizes and app/ paths in the restricted USTAR format", nil)
+		case "profile":
+			return nil, gpuProblem("invalid_image_profile", "use an executable /app/job entrypoint without arguments, ports or volumes", nil)
+		case "platform":
+			return nil, gpuProblem("invalid_image_platform", "select the linux/amd64 manifest", nil)
+		}
+		return nil, gpuProblem("python_required", "make a working Python 3.10+ available as python3 on PATH", nil)
+	}
+	if len(stdout) > gpuIsolatedPacketLimit || !bytes.HasPrefix(stdout, []byte(gpuIsolatedPacketMagic)) {
+		return nil, gpuProblem("invalid_image", "check the manifest digest, metadata and local blobs/sha256 files", nil)
+	}
+	return stdout, nil
+}
+
+func validateIsolatedQuote(q *gpuIsolatedQuote, runtimeName, hash string) error {
+	if !validGPUID(q.QuoteID) || q.Runtime != runtimeName || q.SHA256 != hash ||
+		q.GPU == "" || q.Region == "" || q.HourlyMicros <= 0 || q.MaxMicros <= 0 ||
+		q.TimeoutSeconds != gpuIsolatedTimeout {
+		return gpuProblem("invalid_response", "could not verify the isolated GPU quote response", nil)
+	}
+	if _, err := time.Parse(time.RFC3339, q.ExpiresAt); err != nil {
+		return gpuProblem("invalid_response", "could not verify the isolated GPU quote response", nil)
+	}
+	q.GPU = strings.TrimSpace(runs.SanitizeLine(gpuPublicText("", q.GPU)))
+	q.Region = strings.TrimSpace(runs.SanitizeLine(gpuPublicText("", q.Region)))
+	if q.GPU == "" || q.Region == "" {
+		return gpuProblem("invalid_response", "could not verify the isolated GPU quote response", nil)
+	}
+	return nil
+}
+
+func (q gpuIsolatedQuote) render(p *Printer) {
+	p.KV([][2]string{
+		{"Quote", q.QuoteID},
+		{"Runtime", q.Runtime},
+		{"SHA-256", q.SHA256},
+		{"GPU", q.GPU},
+		{"Region", q.Region},
+		{"Hourly", gpuEUR(q.HourlyMicros)},
+		{"Maximum", gpuEUR(q.MaxMicros)},
+		{"Maximum (EUR micros)", strconv.FormatInt(q.MaxMicros, 10)},
+		{"Expires", q.ExpiresAt},
+		{"Timeout", fmt.Sprintf("%d seconds", q.TimeoutSeconds)},
+	})
+	if expires, err := time.Parse(time.RFC3339, q.ExpiresAt); err == nil && !expires.After(time.Now()) {
+		p.Warn("This quote has expired. Request a new quote before starting.")
+	}
+	p.Note("Review the quote, then start it with: nan gpu jobs isolated start %s --max-micros %s", q.QuoteID, strconv.FormatInt(q.MaxMicros, 10))
+	p.Note("One external disposable VM. %s The program runs for at most 70 seconds with no network or SSH. No automatic retry charges.", gpuIsolatedPriceDisclosure)
+	p.Note("%s", gpuIsolatedDisclosure)
+}
+
+func gpuIsolatedMicros(value string) (int64, error) {
+	if !gpuIsolatedMaxMicros.MatchString(value) {
+		return 0, gpuInvalid("set --max-micros to an explicit positive integer in EUR micros")
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit <= 0 {
+		return 0, gpuInvalid("set --max-micros to an explicit positive integer in EUR micros")
+	}
+	return limit, nil
+}
+
+func (g gpuCommands) isolatedStart() *cobra.Command {
+	var maxMicros string
+	cmd := g.command("start QUOTE_ID", "Start a quoted isolated job with an explicit maximum price", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		limit, err := gpuIsolatedMicros(maxMicros)
+		if err != nil {
+			return err
+		}
+		request := struct {
+			QuoteID   string `json:"quote_id"`
+			MaxMicros int64  `json:"max_micros"`
+		}{args[0], limit}
+		var job gpuIsolatedJob
+		err = a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedStartPath, request, &job)
+		if err != nil {
+			if errors.Is(err, api.ErrInvalidGPUResponse) || gpuOutcomeUnknown(err) {
+				return gpuIsolatedStartUnknown(err)
+			}
+			return gpuIsolatedError(err)
+		}
+		job, err = validateIsolatedJob(job)
+		if err != nil {
+			return gpuIsolatedStartUnknown(err)
+		}
+		if job.QuoteID != args[0] {
+			return gpuIsolatedStartUnknown(errors.New("start response does not match the quote"))
+		}
+		if job.MaxMicros > limit {
+			return gpuIsolatedStartUnknown(errors.New("start response exceeds the approved maximum"))
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(job)
+		}
+		a.p.Line(isolatedJobLine(job))
+		isolatedJobFailureNote(a.p, job)
+		a.p.Note("Use nan gpu jobs isolated get %s to check progress. Replaying this quote does not start another job.", job.ID)
+		return nil
+	})
+	cmd.Flags().StringVar(&maxMicros, "max-micros", "", "required explicit maximum total price in EUR micros")
+	cmd.Long = `Start the isolated job described by a quote with an explicit human
+maximum price in EUR micros. It runs on one external disposable VM with one
+on-demand GPU in an isolated namespace. ` + gpuIsolatedPriceDisclosure + `
+The program runs for at most 70 seconds with no network or SSH. Replaying
+the same quote is safe and does not start another paid job. Failed attempts
+never retry automatically.
+
+` + gpuIsolatedDisclosure
+	cmd.Example = "  nan gpu jobs isolated start QUOTE_ID --max-micros APPROVED_MICROS --json"
+	return cmd
+}
+
+func validateIsolatedJob(job gpuIsolatedJob) (gpuIsolatedJob, error) {
+	if !validGPUID(job.ID) || !validGPUID(job.QuoteID) ||
+		(job.Runtime != "python" && job.Runtime != "docker") ||
+		!gpuIsolatedSHA.MatchString(job.SHA256) ||
+		job.CostMicros < 0 || job.MaxMicros <= 0 || job.CostMicros > job.MaxMicros {
+		return gpuIsolatedJob{}, gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+	}
+	switch job.Status {
+	case "queued", "provisioning", "ready", "stopping", "stopped", "failed":
+	default:
+		return gpuIsolatedJob{}, gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+	}
+	if job.FailureCode != "" && !gpuFailureCode.MatchString(job.FailureCode) {
+		return gpuIsolatedJob{}, gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+	}
+	return job, nil
+}
+
+func isolatedJobLine(job gpuIsolatedJob) string {
+	line := fmt.Sprintf("%s  quote %s  %s  %s  %s  cost %s  max %s  output %t",
+		job.ID, job.QuoteID, job.Runtime, job.Status, job.SHA256,
+		gpuEUR(job.CostMicros), gpuEUR(job.MaxMicros), job.OutputReady)
+	if job.FailureCode != "" {
+		line += "  failure " + job.FailureCode
+	}
+	return runs.SanitizeLine(line)
+}
+
+func isolatedJobFailureNote(p *Printer, job gpuIsolatedJob) {
+	if hint := gpuIsolatedFailureHints[job.FailureCode]; hint != "" {
+		p.Note("%s", hint)
+	}
+}
+
+func (g gpuCommands) isolatedList() *cobra.Command {
+	cmd := g.command("list", "List the newest isolated jobs and their costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		var result gpuIsolatedJobList
+		if err := a.client.GPU(c.Context(), http.MethodGet, gpuIsolatedListPath, nil, &result); err != nil {
+			return gpuIsolatedError(err)
+		}
+		if result.Jobs == nil || len(result.Jobs) > 50 {
+			return gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+		}
+		for i := range result.Jobs {
+			job, err := validateIsolatedJob(result.Jobs[i])
+			if err != nil {
+				return err
+			}
+			result.Jobs[i] = job
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(result)
+		}
+		if len(result.Jobs) == 0 {
+			a.p.Note("No isolated jobs yet.")
+			return nil
+		}
+		for _, job := range result.Jobs {
+			a.p.Line(isolatedJobLine(job))
+			isolatedJobFailureNote(a.p, job)
+		}
+		return nil
+	})
+	cmd.Long = `List up to the newest 50 isolated GPU jobs with their status, cost,
+maximum price and output availability. This read-only command does not upload
+anything, reserve a GPU or retry a failed attempt.`
+	cmd.Example = "  nan gpu jobs isolated list --json"
+	return cmd
+}
+
+func (g gpuCommands) isolatedGet() *cobra.Command {
+	cmd := g.command("get JOB_ID", "Show one isolated job, its cost and output availability", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		var job gpuIsolatedJob
+		if err := a.client.GPU(c.Context(), http.MethodGet, gpuIsolatedListPath+"/"+args[0], nil, &job); err != nil {
+			return gpuIsolatedError(err)
+		}
+		job, err := validateIsolatedJob(job)
+		if err != nil || job.ID != args[0] {
+			return gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(job)
+		}
+		a.p.Line(isolatedJobLine(job))
+		isolatedJobFailureNote(a.p, job)
+		return nil
+	})
+	cmd.Long = `Show one isolated GPU job by ID. This read-only command does not render
+the job output. Use nan gpu jobs isolated output JOB_ID --out NEW_FILE to save
+the result bytes as a new private file. ` + gpuIsolatedReleaseDisclosure
+	cmd.Example = "  nan gpu jobs isolated get JOB_ID --json"
+	return cmd
+}
+
+func (g gpuCommands) isolatedStop() *cobra.Command {
+	cmd := g.command("stop JOB_ID", "Request a stop for one isolated job", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		var job gpuIsolatedJob
+		if err := a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedListPath+"/"+args[0]+"/stop", nil, &job); err != nil {
+			return gpuIsolatedError(err)
+		}
+		job, err := validateIsolatedJob(job)
+		if err != nil || job.ID != args[0] {
+			return gpuProblem("invalid_response", "could not verify the isolated GPU job response", nil)
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(job)
+		}
+		a.p.Line(isolatedJobLine(job))
+		isolatedJobFailureNote(a.p, job)
+		a.p.Note("Stop requested. Check nan gpu jobs isolated get %s. %s", job.ID, gpuIsolatedReleaseDisclosure)
+		return nil
+	})
+	cmd.Long = `Request a final stop for one isolated GPU job. Billing may continue
+until release is verified. Check nan gpu jobs isolated get JOB_ID. ` + gpuIsolatedReleaseDisclosure + `
+Replaying a stop does not start another job.`
+	cmd.Example = "  nan gpu jobs isolated stop JOB_ID --json"
+	return cmd
+}
+
+func (g gpuCommands) isolatedOutput() *cobra.Command {
+	var out string
+	cmd := g.command("output JOB_ID", "Save untrusted result bytes to a new private file", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		var size int
+		var digest string
+		err := gpuSave(out, func(f *os.File) error {
+			var response gpuIsolatedOutputResponse
+			if err := a.client.GPU(c.Context(), http.MethodGet, gpuIsolatedListPath+"/"+args[0]+"/output", nil, &response); err != nil {
+				return gpuIsolatedError(err)
+			}
+			data, hash, err := decodeIsolatedOutput(response)
+			if err != nil {
+				return err
+			}
+			if err := f.Chmod(0o600); err != nil {
+				return gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
+			}
+			if _, err := f.Write(data); err != nil {
+				return gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
+			}
+			size, digest = len(data), hash
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(map[string]any{"id": args[0], "output_bytes": size, "sha256": digest})
+		}
+		a.p.Success("Saved %d bytes to the requested file", size)
+		a.p.Note("Treat the saved output as untrusted bytes. It was not executed or printed.")
+		return nil
+	})
+	cmd.Flags().StringVar(&out, "out", "", "required new file for the verified result bytes")
+	cmd.Long = `Download the verified result bytes of a finished isolated job that has
+output_ready:true into a new private file of mode 0600. The file holds the
+program's stdout bytes, including the trailing newline. The response is
+checked for canonical base64, a matching lowercase SHA-256 digest and at most
+1 MiB decoded. The result is untrusted bytes and is never rendered, executed
+or extracted. Existing files are never overwritten.`
+	cmd.Example = "  nan gpu jobs isolated output JOB_ID --out result.untrusted --json"
+	return cmd
+}
+
+func decodeIsolatedOutput(response gpuIsolatedOutputResponse) ([]byte, string, error) {
+	fail := func() ([]byte, string, error) {
+		return nil, "", gpuProblem("invalid_response", "could not verify the isolated output response", nil)
+	}
+	if !gpuIsolatedSHA.MatchString(response.SHA256) || len(response.OutputB64) > base64.StdEncoding.EncodedLen(gpuIsolatedOutputLimit) {
+		return fail()
+	}
+	data, err := base64.StdEncoding.DecodeString(response.OutputB64)
+	if err != nil || len(data) > gpuIsolatedOutputLimit || base64.StdEncoding.EncodeToString(data) != response.OutputB64 {
+		return fail()
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	if hash != response.SHA256 {
+		return fail()
+	}
+	return data, hash, nil
+}

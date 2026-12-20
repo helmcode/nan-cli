@@ -202,6 +202,24 @@ any file. Never pass the key itself as an argument.
 
 ## Dedicated GPUs
 
+### Prepare a Python bundle locally
+
+CLI 0.2.12 and later can package a reviewed script and optional binary input offline.
+
+```bash
+nan gpu jobs prepare-python main.py --input input.bin --out job.json --json
+```
+
+Omit `--input` for a script without data. Choose a new output file. The CLI returns
+`local_only: true`, byte counts and the SHA-256 digest of the exact JSON file. It
+does not run Python, contact NaN, authenticate or reserve credit. It checks encoding
+and size only. Keep the bundle private because it contains the source and input in
+plaintext. The source must be nonempty UTF-8 without NUL and fit in 256 KiB. Input
+can contain up to 1 MiB. The encoded bundle must fit in 2 MiB. Hosted Python jobs
+and custom images remain unavailable. Do not send this file to the dataset uploader.
+
+### Managed GPU commands
+
 Start with the [nan-gpu skill](https://github.com/helmcode/community-skills/tree/main/skills/nan-gpu)
 for your favorite agent. It helps you compare live prices, prepare training
 jobs and follow a deployment through release. [Install it in your project](https://github.com/helmcode/community-skills#nan-gpu)
@@ -352,6 +370,21 @@ if your license permits redistribution. Keep visibility private throughout
 the transfer. The CLI checks visibility but cannot prevent another session
 from changing it. An interruption may leave an incomplete repository.
 Verify the returned commit before deploying the model.
+
+Add `--wait` to publish an existing job as soon as its result is available.
+
+```bash
+nan gpu jobs publish JOB_ID --wait --private-repo OWNER/NEW_NAME --confirm --json
+```
+
+Keep the CLI open. It checks every 15 seconds for up to three hours.
+Publication starts only if the archive becomes available in time.
+Use the immediate command instead if your agent has a shorter timeout. The limit applies only to waiting.
+A failed job, expired session or interrupted wait ends the command.
+Canceling the wait leaves the rental unchanged. Once the transfer starts,
+an interruption may leave files on the Hub. Check the destination before
+retrying. JSON mode emits only the final publication result on stdout.
+Without `--wait`, publishing still requires a completed job immediately.
 
 
 Use `nan gpu jobs stop JOB_ID` to request a final stop. Download when
