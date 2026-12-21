@@ -511,3 +511,58 @@ func TestGPUSpanishAmounts(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUInferenceStartupActivity(t *testing.T) {
+	for _, tc := range []struct{ status, code, want string }{
+		{"starting", "distributed_init", "Connecting GPU workers"},
+		{"failed", "rank_assigned", "GPU worker assigned"},
+		{"ready", "rank_assigned", ""},
+		{"starting", "unknown_private", ""},
+	} {
+		t.Run(tc.status+"_"+tc.code, func(t *testing.T) {
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"currency":"eur","deployments":[{"status":"%s","endpoint_id":"%s","startup_events":[{"at":"2026-12-01T10:00:02+01:00","code":"%s","log":"private text"},{"at":"2026-12-01T10:00:03Z","code":"unknown_private"},{"at":"bad","code":"warmup"}]}]}`, tc.status, gpuID, tc.code)
+			}, "status")
+			if err != nil || !strings.Contains(out, "dedicated/"+gpuID) || strings.Contains(out, "private") || strings.Contains(out, "Warming up") {
+				t.Fatalf("status %q, err %v", out, err)
+			}
+			if tc.want == "" {
+				if strings.Contains(out, "Last startup activity") {
+					t.Fatalf("unexpected activity %q", out)
+				}
+			} else if !strings.Contains(out, "2026-12-01 09:00:02 UTC") || !strings.Contains(out, tc.want) {
+				t.Fatalf("missing public activity %q", out)
+			}
+		})
+	}
+}
+
+func TestGPUInferenceStartupJSON(t *testing.T) {
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"currency":"eur","deployments":[{"effective_enforce_eager":true,"startup_events":[{"at":"2026-12-01T10:00:00Z","code":"distributed_init","log":"private text"},{"at":"2026-12-01T11:00:02+01:00","code":"rank_assigned"},{"at":"2026-12-01T10:00:05Z","code":"private"}]},{"effective_enforce_eager":false},{"effective_enforce_eager":"private"},{"effective_enforce_eager":{"code":"private"}},{"effective_enforce_eager":0},{"effective_enforce_eager":null}]}`)
+	}, "status", "--json")
+	want := `{"currency":"eur","deployments":[{"effective_enforce_eager":true,"startup_events":[{"at":"2026-12-01T10:00:00Z","code":"distributed_init"},{"at":"2026-12-01T10:00:02Z","code":"rank_assigned"}]},{"effective_enforce_eager":false},{},{},{},{}]}`
+	if err != nil || !sameGPUJSON(out, want) {
+		t.Fatalf("unexpected public metadata %q, err %v", out, err)
+	}
+}
+
+func TestGPUInferenceEagerLabel(t *testing.T) {
+	for _, tc := range []struct{ name, args, list, extra, want string }{
+		{"enabled", "status", "deployments", `,"effective_enforce_eager":true`, "Eager execution on"},
+		{"disabled", "status", "deployments", `,"effective_enforce_eager":false`, "Eager execution off"},
+		{"missing", "status", "deployments", `,"engine_config":{"enforce_eager":true}`, ""},
+		{"invalid", "status", "deployments", `,"effective_enforce_eager":"private"`, ""},
+		{"quote", "quote test/model --minutes 5", "quotes", `,"effective_enforce_eager":false`, "Eager execution off"},
+		{"job", "jobs ls", "jobs", `,"job":{"kind":"train"},"effective_enforce_eager":true`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"currency":"eur","%s":[{"id":"%s","max_cost_micros":50000,"model":"test/model","status":"starting"%s}]}`, tc.list, gpuID, tc.extra)
+			}, strings.Fields(tc.args)...)
+			if err != nil || strings.Contains(out, "private") || !strings.Contains(out, tc.want) || strings.Count(out, "Eager execution") != strings.Count(tc.want, "Eager execution") {
+				t.Fatalf("unexpected execution label %q, err %v", out, err)
+			}
+		})
+	}
+}
