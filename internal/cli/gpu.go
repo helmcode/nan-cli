@@ -246,6 +246,7 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
 	Events                         []gpuObservation `json:"startup_events"`
+	EffectiveEager                 *bool            `json:"effective_enforce_eager"`
 	ID, Model, Region, GPU         string
 	Status, Compatibility, Failure string
 	FailureCode                    string `json:"failure_code"`
@@ -375,7 +376,7 @@ func gpuPublicField(field string) bool {
 		"context_length", "max_sequences", "max_context_length", "supported_context_length", "supports_images", "runtime_profile",
 		"restricted", "text_only", "lora", "revision", "compatibility", "compatibility_reasons", "requires_consent", "min_hardware",
 		"recipe", "url", "successful_engine_config", "engine_config", "max_model_len", "max_num_seqs", "max_num_batched_tokens",
-		"gpu_memory_utilization", "enable_prefix_caching", "enable_chunked_prefill", "enforce_eager", "dtype", "kv_cache_dtype",
+		"gpu_memory_utilization", "enable_prefix_caching", "enable_chunked_prefill", "enforce_eager", "effective_enforce_eager", "dtype", "kv_cache_dtype",
 		"generation_config", "scheduling_policy", "cost_micros", "max_cost_micros", "first_window_cost_micros", "hourly_micros",
 		"spot", "recovery", "spot_cap_micros", "demand_cap_micros", "unlimited", "minutes", "reservation_minutes", "billing_mode",
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
@@ -419,6 +420,12 @@ func gpuPublicValue(value any, depth int) bool {
 		for key, item := range v {
 			if !gpuPublicField(key) {
 				delete(v, key)
+				continue
+			}
+			if key == "effective_enforce_eager" {
+				if _, ok := item.(bool); !ok {
+					delete(v, key)
+				}
 				continue
 			}
 			if key == "startup_events" {
@@ -515,10 +522,23 @@ func (v gpuViewData) warnings(p *Printer) {
 	}
 }
 
+func (v gpuViewData) eagerLabel() string {
+	if v.Job != nil || v.EffectiveEager == nil {
+		return ""
+	}
+	if *v.EffectiveEager {
+		return "Eager execution on"
+	}
+	return "Eager execution off"
+}
+
 func (v gpuViewData) offer(p *Printer) {
 	mode := "on-demand"
 	if v.Spot {
 		mode = "interruptible Spot"
+	}
+	if eager := v.eagerLabel(); eager != "" {
+		mode += "  " + eager
 	}
 	label := v.Model
 	if v.Job != nil {
@@ -537,22 +557,24 @@ type gpuObservation struct {
 }
 
 var gpuActivity = map[string]string{
-	"image_download":  "Downloading runtime files",
-	"image_extract":   "Preparing runtime files",
-	"runtime_started": "Runtime started",
-	"engine_init":     "Initializing inference engine",
-	"weights_loading": "Loading model weights",
-	"weights_loaded":  "Model weights loaded",
-	"compiling":       "Compiling model",
-	"warmup":          "Warming up",
-	"adapter_loaded":  "Adapter loaded",
-	"gpu_memory":      "Insufficient GPU memory",
-	"disk_full":       "Insufficient disk space",
-	"context_memory":  "Insufficient memory for the chosen context",
-	"adapter_error":   "Adapter could not load",
-	"model_access":    "Model access failed",
-	"comms_error":     "GPU communication failed",
-	"weights_error":   "Model weights could not load",
+	"image_download":   "Downloading runtime files",
+	"image_extract":    "Preparing runtime files",
+	"runtime_started":  "Runtime started",
+	"engine_init":      "Initializing inference engine",
+	"distributed_init": "Connecting GPU workers",
+	"rank_assigned":    "GPU worker assigned",
+	"weights_loading":  "Loading model weights",
+	"weights_loaded":   "Model weights loaded",
+	"compiling":        "Compiling model",
+	"warmup":           "Warming up",
+	"adapter_loaded":   "Adapter loaded",
+	"gpu_memory":       "Insufficient GPU memory",
+	"disk_full":        "Insufficient disk space",
+	"context_memory":   "Insufficient memory for the chosen context",
+	"adapter_error":    "Adapter could not load",
+	"model_access":     "Model access failed",
+	"comms_error":      "GPU communication failed",
+	"weights_error":    "Model weights could not load",
 }
 
 func gpuObservations(value any) []gpuObservation {
@@ -578,7 +600,7 @@ func (v gpuViewData) progress(p *Printer) {
 	if v.FailureCode != "" {
 		v.Failure = v.FailureCode
 	}
-	fields := []string{v.ID, v.Model, v.Status, v.Phase, v.Failure, v.GPU, gpuEUR(v.Cost)}
+	fields := []string{v.ID, v.Model, v.Status, v.Phase, v.Failure, v.GPU, gpuEUR(v.Cost), v.eagerLabel()}
 	if v.Expires != "" {
 		fields = append(fields, "expires", v.Expires)
 	}
@@ -619,11 +641,15 @@ func (v gpuViewData) progress(p *Printer) {
 				p.Note("Too many original replies hit the generation limit. Increase --sequence-length or shorten prompts, then request a fresh quote. No weights were exported.")
 			}
 		}
-		if (v.JobState == "loading" || v.JobState == "failed") && len(v.Events) > 0 {
-			last := v.Events[len(v.Events)-1]
-			p.Line(fmt.Sprintf("  Last startup activity  %s  %s", last.At.Format("2006-01-02 15:04:05 UTC"), gpuActivity[last.Code]))
-		}
 	} else if validGPUID(v.EndpointID) {
 		p.Line("  dedicated/" + v.EndpointID)
+	}
+	showActivity := v.Status == "starting" || v.Status == "failed"
+	if v.Job != nil {
+		showActivity = v.JobState == "loading" || v.JobState == "failed"
+	}
+	if showActivity && len(v.Events) > 0 {
+		last := v.Events[len(v.Events)-1]
+		p.Line(fmt.Sprintf("  Last startup activity  %s  %s", last.At.Format("2006-01-02 15:04:05 UTC"), gpuActivity[last.Code]))
 	}
 }
