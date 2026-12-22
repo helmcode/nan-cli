@@ -14,11 +14,15 @@ import (
 // person, so the message is passed on as it came; only an answer without one
 // is described by its status.
 type Error struct {
-	GPUCode         string
-	GPUModelIssue   string
-	GPUAlternatives []GPUAlternative
-	Status          int
-	Message         string
+	GPUCode       string
+	GPUModelIssue string
+	// Untrusted candidates. Match against the original request before suggesting a retry.
+	GPUBaseCandidate    string
+	GPUAdapterCandidate string
+	GPUQuantizations    []string
+	GPUAlternatives     []GPUAlternative
+	Status              int
+	Message             string
 }
 
 func (e *Error) Error() string {

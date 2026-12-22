@@ -65,11 +65,14 @@ func gpuJSONRequested(cmd *cobra.Command, args []string) bool {
 }
 
 type gpuDiagnostic struct {
-	Code         string               `json:"error"`
-	Message      string               `json:"message"`
-	Status       int                  `json:"status,omitempty"`
-	Alternatives []api.GPUAlternative `json:"alternatives,omitempty"`
-	ModelIssue   string               `json:"model_issue,omitempty"`
+	Code          string               `json:"error"`
+	Message       string               `json:"message"`
+	Status        int                  `json:"status,omitempty"`
+	Alternatives  []api.GPUAlternative `json:"alternatives,omitempty"`
+	Quantizations []string             `json:"quantizations,omitempty"`
+	ModelIssue    string               `json:"model_issue,omitempty"`
+	SuggestedBase string               `json:"suggested_base_model,omitempty"`
+	SuggestedLoRA string               `json:"suggested_lora,omitempty"`
 }
 
 type gpuReportedError struct {
@@ -111,7 +114,7 @@ func gpuFailure(err error) gpuDiagnostic {
 	case remote != nil && remote.GPUCode != "":
 		return gpuDiagnostic{
 			Code: remote.GPUCode, Message: remote.Message, Status: status,
-			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue,
+			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
 		}
 	case errors.Is(err, context.Canceled):
 		return gpuDiagnostic{Code: "cancelled", Message: "request cancelled, verify GPU status"}
@@ -134,4 +137,31 @@ func gpuOutcomeUnknown(err error) bool {
 		return false
 	}
 	return !errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500 || refusal.Status == http.StatusRequestTimeout
+}
+
+// Validate both HF IDs before constructing a copyable command. Never follow
+// an adapter's suggested base repository without an explicit new request.
+func gpuAdapterHint(request gpuQuote, err error) error {
+	var remote *api.Error
+	if request.Job != nil || request.LoRA != "" || request.Quantization != "" || !errors.As(err, &remote) || remote.GPUModelIssue != "adapter_only" {
+		return err
+	}
+	base, adapter := remote.GPUBaseCandidate, remote.GPUAdapterCandidate
+	if !strings.EqualFold(request.Model, adapter) || strings.EqualFold(base, adapter) {
+		return err
+	}
+	for _, candidate := range []string{base, adapter} {
+		id, invalid := gpuModel(candidate)
+		if invalid != nil || id != candidate || gpuRepoCredential.MatchString(id) || gpuCredential.MatchString(id) {
+			return err
+		}
+	}
+	d := gpuFailure(err)
+	d.SuggestedBase, d.SuggestedLoRA = base, adapter
+	d.Message = "this repository contains an adapter. Review the suggested base, then run nan gpu check " + base + " --lora " + adapter + " --engine vllm"
+	if request.TextOnly {
+		d.Message += " --text-only"
+	}
+	remote.Message = d.Message
+	return &gpuReportedError{diagnostic: d, cause: err}
 }

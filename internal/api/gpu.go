@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,14 +94,38 @@ func gpuAlternatives(items []json.RawMessage) []GPUAlternative {
 	return options
 }
 
+var ggufLabel = regexp.MustCompile(`^(?:UD-)?(?:[IT]?Q[0-9](?:_[0-9A-Z]+)*|MXFP4|NVFP4|BF16|F16|F32|FP16|FP32)$`)
+
+// ValidGGUFLabel checks a canonical selector, never a path or a filename.
+func ValidGGUFLabel(s string) bool { return len(s) <= 32 && ggufLabel.MatchString(s) }
+
+// GPUQuantizations filters untrusted model metadata and diagnostics alike.
+func GPUQuantizations(values []any) []string {
+	labels := make([]string, 0)
+	for _, item := range values {
+		label, ok := item.(string)
+		if ok && ValidGGUFLabel(label) && !slices.Contains(labels, label) {
+			labels = append(labels, label)
+			if len(labels) == 128 {
+				break
+			}
+		}
+	}
+	return labels
+}
+
 func gpuError(resp *http.Response, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
-		Error        string
-		ModelIssue   string `json:"model_issue"`
-		Alternatives []json.RawMessage
+		Error         string
+		ModelIssue    string `json:"model_issue"`
+		SuggestedBase string `json:"suggested_base_model"`
+		SuggestedLoRA string `json:"suggested_lora"`
+		Alternatives  []json.RawMessage
+		Quantizations []any
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&wire)
+	// Allow up to 128 labels of 32 characters each, including JSON overhead.
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
 	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
@@ -114,11 +139,27 @@ func gpuError(resp *http.Response, path string) error {
 		return err
 	}
 	if err.Status == http.StatusUnprocessableEntity && (route == "/model-info" || route == "/quotes") {
+		switch wire.Error {
+		case "quantization_unavailable":
+			err.Message = "choose an available GGUF format with --quantization"
+			err.GPUQuantizations = GPUQuantizations(wire.Quantizations)
+			if len(err.GPUQuantizations) > 0 {
+				err.Message += " (" + strings.Join(err.GPUQuantizations, ", ") + ")"
+			}
+			return err
+		case "engine_incompatible":
+			err.Message = "this engine cannot run the selected weights. Try --engine auto or choose a compatible model"
+			return err
+		case "engine_config_incompatible":
+			err.Message = "these settings require a different engine. Try --engine vllm or remove the LoRA and use --max-sequences 1"
+			return err
+		}
 		if wire.Error == "unsupported_weights" || wire.Error == "unsupported_model" {
 			switch wire.ModelIssue {
 			case "gguf_only":
-				err.Message = "only GGUF weights found. Open Quantizations in Dedicated GPU to look for a Safetensors version"
+				err.Message = "only GGUF weights found. Try --engine auto or --engine llama_cpp with --quantization FORMAT. Open Quantizations in Dedicated GPU to see available formats"
 			case "adapter_only":
+				err.GPUBaseCandidate, err.GPUAdapterCandidate = wire.SuggestedBase, wire.SuggestedLoRA
 				err.Message = "this repository contains an adapter. Use the base model ID with --lora owner/adapter"
 			case "missing_weight_metadata":
 				err.Message = "could not verify weight sizes. Choose a Safetensors repository with complete file metadata"

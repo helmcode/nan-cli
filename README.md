@@ -277,7 +277,32 @@ nan gpu quote owner/model --minutes 15 --region Europe --json
 
 A quote reserves no credit. Inspect the GPU, region, expiry and total
 `max_cost_micros` before choosing an offer. One EUR is 1,000,000 micros.
-For an adapter, use `--lora owner/adapter` on both check and quote.
+Both `check` and `quote` resolve the engine automatically. Repeat the same
+selection on both commands. Use `--engine vllm` with `--lora owner/adapter`
+for adapters. If `model_issue` is `adapter_only`, check the suggested base and
+adapter IDs in `suggested_base_model` and `suggested_lora` when present.
+Review the repositories before running the suggested `nan gpu check`.
+This never starts a rental. For GGUF, choose a format from `quantizations` with the
+`:FORMAT` suffix or `--quantization FORMAT`.
+
+```bash
+nan gpu check owner/model-GGUF --json
+nan gpu check owner/model-GGUF:Q4_K_M
+nan gpu quote owner/model-GGUF --engine llama_cpp --quantization Q4_K_M --minutes 15 --json
+nan gpu check owner/model --engine transformers
+```
+
+`llama_cpp` and the experimental `transformers` backend serve text with
+one sequence and no adapter. Set `--context-length` on a quote to adjust
+the token limit. Check `inference_engine`, `quantization` and the final
+price before launch. A `quantization_unavailable` error can include
+`quantizations` for a new check. A `verified` validation status means
+this account generated output with the same model revision and engine.
+For `engine_mismatch`, verify the requested model, adapter, engine and format
+before requesting another quote. For `unrecognized_engine`, update the CLI
+and run the check again.
+`compatible` and `experimental` are estimates. Always review
+`requires_consent` separately.
 
 **Launch spends GPU credit.** Pass the chosen quote ID and a maximum total
 in EUR, with up to six decimal places. Billing includes startup from
