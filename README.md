@@ -234,7 +234,7 @@ Try asking your agent to compare the maximum EUR cost for five minutes of
 simulation on Spot and on-demand GPUs, without launching anything. Request a
 fresh quote if a price expires. Review the terms before authorizing a launch.
 
-GPU commands use the signed-in session even when `NAN_TOKEN` is set. Run
+Online GPU commands use the signed-in session even when `NAN_TOKEN` is set. Run
 `nan auth login` again if the session expires or its GPU access is revoked.
 Manage credit and Hugging Face access in [Dedicated GPU](https://cloud.nan.builders/gpu).
 A token with read access to the selected repository is enough. Prefer a
@@ -268,6 +268,36 @@ with code 1 and prints one JSON object to stderr. Branch on `error` and use
   If stderr is missing or unreadable, treat a purchase as unconfirmed.
 
 ### Inference
+
+Compare [inference engines](https://nan.builders/docs/dedicated-gpu#inference-engines)
+offline, without signing in or spending credit.
+
+```bash
+nan gpu engines
+nan gpu engines --json
+```
+
+Start with `auto` to let NaN choose a runtime. Choose `vllm` for compatible
+safetensors models when you need image input, LoRA or concurrent requests.
+Use `llama_cpp` for GGUF on up to 16 GPUs. Try `transformers` for unquantized
+safetensors that fit on one GPU. Managed inference never runs custom code
+from public, private or gated Hugging Face repositories.
+
+For agents, schema version 1 lists each policy or runtime in `engines`.
+A null `max_gpus` means the model, engine and available hardware determine
+the limit. Each `example` is an argument array for a live model check.
+For `auto`, `settings` lists the common option. Read the entry matching
+`inference_engine` on the quote for all settings supported by that runtime.
+Use `--context-length` and `--max-sequences` only with `nan gpu quote`.
+
+The `approval_flags` map links the independent quote fields `requires_consent`
+and `restricted` to their launch flags. Get user approval for each true field.
+The `consent` field describes when launch requires `--accept-unverified`.
+For `quote`, check `requires_consent` on the selected offer. For `always`,
+obtain explicit approval every time. Restricted weights separately require
+permission to share the files with the host and `--accept-restricted`.
+
+Sign in to check a specific repository and fetch live offers.
 
 ```bash
 nan gpu status

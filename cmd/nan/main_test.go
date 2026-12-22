@@ -349,3 +349,17 @@ func TestPreparePythonOffline(t *testing.T) {
 		t.Fatal("offline job preparation sent telemetry")
 	}
 }
+
+func TestGPUEnginesOffline(t *testing.T) {
+	sent := signedOutWithAFakePlatform(t)
+	for _, args := range [][]string{{"gpu", "engines"}, {"gpu", "engines", "--json"}, {"--json", "gpu", "engines"}} {
+		if code := run(args); code != 0 {
+			t.Fatalf("%v exited %d", args, code)
+		}
+		telemetry.Drain()
+	}
+	assertNoTelemetryFiles(t)
+	if sent() != "" {
+		t.Fatal("offline inference guide sent telemetry")
+	}
+}

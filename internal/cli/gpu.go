@@ -29,8 +29,9 @@ func newGPUCmd(get func() *app) *cobra.Command {
 	g := gpuCommands(get)
 	cmd := &cobra.Command{
 		Use: "gpu", Short: "Manage dedicated GPU endpoints, keys and batch jobs",
-		Long: `Sign in with nan auth login, then run nan gpu status --json.
-GPU commands use your signed-in session even when NAN_TOKEN is set.
+		Long: `Compare inference engines offline with nan gpu engines.
+For live requests sign in with nan auth login, then run nan gpu status --json.
+Online GPU commands use your signed-in session even when NAN_TOKEN is set.
 
 Checking a model and requesting quotes do not reserve credit. Launching with
 a quote ID and a maximum total in EUR is a paid action. Billing starts at
@@ -40,7 +41,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		return gpuQuery(c.Context(), a, "", nil)
 	})
-	cmd.AddCommand(status, g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
+	cmd.AddCommand(status, g.engines(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
 	return cmd
 }
 
@@ -209,7 +210,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	var q gpuQuote
 	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
 		if err := q.selectEngine(args[0], c.Flags().Changed("quantization")); err != nil {
-			return err
+			return fmt.Errorf("%w\n%s", err, engineGuideHint)
 		}
 		if c.Flags().Changed("lora") {
 			var err error
@@ -219,13 +220,14 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 			}
 		}
 		if !quote {
-			return gpuQuery(c.Context(), a, "/model-info", q)
+			return engineGuidance(gpuQuery(c.Context(), a, "/model-info", q))
 		}
 		if c.Flags().Changed("context-length") && q.Context < 1 || c.Flags().Changed("max-sequences") && q.Sequences < 1 {
 			return gpuInvalid("context length and max sequences must be positive")
 		}
-		return q.request(c.Context(), a, "")
+		return engineGuidance(q.request(c.Context(), a, ""))
 	})
+	cmd.Long = short + ".\n" + engineGuideHint + ".\n" + engineGuideDocs
 	cmd.Flags().StringVar(&q.Engine, "engine", "auto", "inference engine (auto, vllm, llama_cpp or transformers). llama_cpp and transformers serve text only, one sequence at a time")
 	cmd.Flags().StringVar(&q.Quantization, "quantization", "", "GGUF format, e.g. Q4_K_M (also accepted as MODEL:Q4_K_M)")
 	cmd.Flags().StringVar(&q.LoRA, "lora", "", "Hugging Face owner/adapter ID")
@@ -440,6 +442,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 				p.Line("GGUF formats   " + strings.Join(info.Quantizations, ", "))
 			}
 			info.warnings(p)
+			if info.Engine != "" {
+				p.Note("%s", engineGuideHint)
+			}
 		}
 	case strings.Contains(path, "/quotes?") && r.Quotes != nil && r.Currency == "eur":
 		if len(r.Quotes) == 0 {
@@ -456,6 +461,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 		if !p.JSONMode() {
 			for _, q := range r.Quotes {
 				q.offer(p)
+			}
+			if request, ok := body.(gpuQuote); ok && request.Job == nil && r.Quotes[0].Engine != "" {
+				p.Note("%s", engineGuideHint)
 			}
 		}
 	case path == "" && r.Deployments != nil && r.Currency == "eur":
