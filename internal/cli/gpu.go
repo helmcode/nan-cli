@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,17 +104,19 @@ func gpuModel(input string) (string, error) {
 }
 
 type gpuQuote struct {
-	Model     string      `json:"model,omitempty"`
-	LoRA      string      `json:"lora,omitempty"`
-	TextOnly  bool        `json:"text_only,omitempty"`
-	Minutes   int         `json:"minutes,omitempty"`
-	Currency  string      `json:"currency,omitempty"`
-	Billing   string      `json:"billing_mode,omitempty"`
-	Region    string      `json:"region,omitempty"`
-	Spot      bool        `json:"spot,omitempty"`
-	Context   int         `json:"context_length,omitempty"`
-	Sequences int         `json:"max_sequences,omitempty"`
-	Job       *gpuJobSpec `json:"job,omitempty"`
+	Engine       string      `json:"inference_engine,omitempty"`
+	Quantization string      `json:"quantization,omitempty"`
+	Model        string      `json:"model,omitempty"`
+	LoRA         string      `json:"lora,omitempty"`
+	TextOnly     bool        `json:"text_only,omitempty"`
+	Minutes      int         `json:"minutes,omitempty"`
+	Currency     string      `json:"currency,omitempty"`
+	Billing      string      `json:"billing_mode,omitempty"`
+	Region       string      `json:"region,omitempty"`
+	Spot         bool        `json:"spot,omitempty"`
+	Context      int         `json:"context_length,omitempty"`
+	Sequences    int         `json:"max_sequences,omitempty"`
+	Job          *gpuJobSpec `json:"job,omitempty"`
 }
 
 func (q *gpuQuote) flags(c *cobra.Command) {
@@ -160,6 +163,44 @@ func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
 	return fmt.Errorf("%w%s", err, choices.String())
 }
 
+func (q *gpuQuote) selectEngine(input string, hasQuantization bool) error {
+	model, suffix, hasSuffix := strings.Cut(strings.TrimPrefix(strings.TrimSpace(input), "https://huggingface.co/"), ":")
+	id, err := gpuModel(model)
+	if err != nil {
+		return err
+	}
+	q.Model = id
+	switch q.Engine {
+	case "auto":
+		q.Engine = ""
+	case "llama.cpp":
+		q.Engine = "llama_cpp"
+	case "llama_cpp", "transformers", "vllm":
+	default:
+		return gpuInvalid("choose --engine auto, vllm, llama_cpp or transformers")
+	}
+	q.Quantization = strings.ToUpper(q.Quantization)
+	if hasSuffix {
+		suffix = strings.ToUpper(suffix)
+		if hasQuantization && suffix != q.Quantization {
+			return gpuInvalid("choose a single GGUF format with MODEL:FORMAT or --quantization")
+		}
+		q.Quantization = suffix
+	}
+	if hasSuffix || hasQuantization {
+		if !api.ValidGGUFLabel(q.Quantization) {
+			return gpuInvalid("use a GGUF format such as Q4_K_M")
+		}
+		if q.Engine != "" && q.Engine != "llama_cpp" {
+			return gpuInvalid("GGUF requires --engine auto or llama_cpp")
+		}
+	}
+	if (q.Engine == "llama_cpp" || q.Engine == "transformers" || q.Quantization != "") && (q.LoRA != "" || q.Sequences > 1) {
+		return gpuInvalid("this engine requires one sequence and no LoRA. Use --engine vllm for adapters or concurrent sequences")
+	}
+	return nil
+}
+
 func (g gpuCommands) model(quote bool) *cobra.Command {
 	use, short := "check MODEL", "Check Hugging Face model compatibility without reserving credit"
 	if quote {
@@ -167,12 +208,11 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	}
 	var q gpuQuote
 	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
-		var err error
-		q.Model, err = gpuModel(args[0])
-		if err != nil {
+		if err := q.selectEngine(args[0], c.Flags().Changed("quantization")); err != nil {
 			return err
 		}
 		if c.Flags().Changed("lora") {
+			var err error
 			q.LoRA, err = gpuModel(q.LoRA)
 			if err != nil {
 				return err
@@ -186,6 +226,8 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		}
 		return q.request(c.Context(), a, "")
 	})
+	cmd.Flags().StringVar(&q.Engine, "engine", "auto", "inference engine (auto, vllm, llama_cpp or transformers). llama_cpp and transformers serve text only, one sequence at a time")
+	cmd.Flags().StringVar(&q.Quantization, "quantization", "", "GGUF format, e.g. Q4_K_M (also accepted as MODEL:Q4_K_M)")
 	cmd.Flags().StringVar(&q.LoRA, "lora", "", "Hugging Face owner/adapter ID")
 	cmd.Flags().BoolVar(&q.TextOnly, "text-only", false, "disable image inputs")
 	if quote {
@@ -276,6 +318,16 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // Keep the full public wire shape for agents. The terminal uses just the
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
+	LoRA          json.RawMessage
+	ContextLength int `json:"context_length"`
+	EngineConfig  struct {
+		Context   int `json:"max_model_len"`
+		Sequences int `json:"max_num_seqs"`
+	} `json:"engine_config"`
+	Engine                         string `json:"inference_engine"`
+	Validation                     string `json:"validation_status"`
+	Quantization                   string
+	Quantizations                  []string
 	Events                         []gpuObservation `json:"startup_events"`
 	EffectiveEager                 *bool            `json:"effective_enforce_eager"`
 	ID, Model, Region, GPU         string
@@ -306,6 +358,43 @@ type gpuViewData struct {
 	UploadBytes                    int64 `json:"upload_bytes"`
 }
 
+func (v gpuViewData) singleSequence() bool {
+	return v.Engine == "llama_cpp" || v.Engine == "transformers"
+}
+
+func (v gpuViewData) selectionError() error {
+	if v.Engine == "unknown" {
+		return gpuProblem("unrecognized_engine", "unrecognized inference engine. Run nan update and check the model again", nil)
+	}
+	return gpuProblem("engine_mismatch", "the response did not confirm the same model, engine, format and adapter. Check the selection before requesting another quote", nil)
+}
+
+// Never display an offer for a silently substituted engine or GGUF format.
+func (v gpuViewData) matchesEngine(request gpuQuote) bool {
+	if v.Engine == "unknown" || request.Engine != "" && request.Engine != v.Engine {
+		return false
+	}
+	if request.Quantization != "" && request.Quantization != v.Quantization {
+		return false
+	}
+	if v.Quantization != "" && v.Engine != "llama_cpp" {
+		return false
+	}
+	// json.RawMessage keeps explicit JSON null as bytes. Both null and
+	// an omitted field mean the server selected no adapter.
+	hasAdapter := len(v.LoRA) > 0 && string(v.LoRA) != "null"
+	if request.LoRA != "" || v.Engine != "" && hasAdapter {
+		var adapter struct{ Model string }
+		if request.LoRA == "" || json.Unmarshal(v.LoRA, &adapter) != nil || !strings.EqualFold(adapter.Model, request.LoRA) {
+			return false
+		}
+	}
+	if v.singleSequence() && (v.Images || request.LoRA != "" || request.Sequences > 1 || v.EngineConfig.Sequences > 1) {
+		return false
+	}
+	return v.Engine == "" || strings.EqualFold(v.Model, request.Model)
+}
+
 func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 	method := http.MethodGet
 	if body != nil {
@@ -313,6 +402,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 	}
 	var raw json.RawMessage
 	if err := a.client.GPU(ctx, method, path, body, &raw); err != nil {
+		if request, ok := body.(gpuQuote); ok {
+			return gpuAdapterHint(request, err)
+		}
 		return err
 	}
 	var r struct {
@@ -339,8 +431,14 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 	p := a.p
 	switch {
 	case path == "/model-info" && json.Unmarshal(raw, &info) == nil && info.Model != "":
+		if request, ok := body.(gpuQuote); ok && !info.matchesEngine(request) {
+			return info.selectionError()
+		}
 		if !p.JSONMode() {
-			p.Line(fmt.Sprintf("%s   context %d tokens   images %t   %s", runs.SanitizeLine(info.Model), info.Context, info.Images, runs.SanitizeLine(info.Compatibility)))
+			p.Line(fmt.Sprintf("%s   context %d tokens   images %t   %s", runs.SanitizeLine(info.modelLabel()), info.Context, info.Images, runs.SanitizeLine(info.Compatibility)))
+			if len(info.Quantizations) > 0 {
+				p.Line("GGUF formats   " + strings.Join(info.Quantizations, ", "))
+			}
 			info.warnings(p)
 		}
 	case strings.Contains(path, "/quotes?") && r.Quotes != nil && r.Currency == "eur":
@@ -348,6 +446,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 			return gpuProblem("no_capacity", "no offers match, try another region, duration or capacity type", nil)
 		}
 		for _, q := range r.Quotes {
+			if request, ok := body.(gpuQuote); ok && request.Job == nil && (!q.matchesEngine(request) || q.Engine != r.Quotes[0].Engine || q.Quantization != r.Quotes[0].Quantization) {
+				return q.selectionError()
+			}
 			if !validGPUID(q.ID) || q.MaxCost <= 0 || q.Unlimited || q.Recovery != "" && q.Recovery != "none" {
 				return errors.New("expected a capped GPU quote without automatic recovery")
 			}
@@ -404,7 +505,7 @@ func gpuPublicField(field string) bool {
 	switch field {
 	case "request_id", "currency", "balance_micros", "available_micros", "active_jobs", "unavailable_jobs", "deployments", "deployment", "quotes", "jobs", "job",
 		"id", "model", "region", "gpu", "gpu_count", "vram_gb", "status", "endpoint_id", "platform_model", "base_url",
-		"context_length", "max_sequences", "max_context_length", "supported_context_length", "supports_images", "runtime_profile",
+		"context_length", "max_sequences", "max_context_length", "supported_context_length", "supports_images", "runtime_profile", "inference_engine", "quantizations", "validation_status",
 		"restricted", "text_only", "lora", "revision", "compatibility", "compatibility_reasons", "requires_consent", "min_hardware",
 		"recipe", "url", "successful_engine_config", "engine_config", "max_model_len", "max_num_seqs", "max_num_batched_tokens",
 		"gpu_memory_utilization", "enable_prefix_caching", "enable_chunked_prefill", "enforce_eager", "effective_enforce_eager", "dtype", "kv_cache_dtype",
@@ -451,6 +552,27 @@ func gpuPublicValue(value any, depth int) bool {
 		for key, item := range v {
 			if !gpuPublicField(key) {
 				delete(v, key)
+				continue
+			}
+			switch key {
+			case "quantizations":
+				list, _ := item.([]any)
+				v[key] = api.GPUQuantizations(list)
+				continue
+			case "inference_engine":
+				if item != "vllm" && item != "llama_cpp" && item != "transformers" {
+					v[key] = "unknown"
+				}
+				continue
+			case "validation_status":
+				if item != "verified" && item != "compatible" && item != "experimental" {
+					delete(v, key)
+				}
+				continue
+			case "quantization":
+				if label, ok := item.(string); !ok || (!api.ValidGGUFLabel(label) && !slices.Contains(strings.Fields(gpuFormats), label)) {
+					delete(v, key)
+				}
 				continue
 			}
 			if key == "effective_enforce_eager" {
@@ -544,12 +666,33 @@ func gpuList(p *Printer, list []gpuViewData) {
 	}
 }
 
+func (v gpuViewData) modelLabel() string {
+	if v.Engine == "" {
+		return v.Model
+	}
+	return strings.TrimSpace(v.Model + "  " + v.Engine + " " + v.Quantization)
+}
+
 func (v gpuViewData) warnings(p *Printer) {
+	switch v.Validation {
+	case "verified":
+		p.Note("Your account previously generated output with this engine and revision.")
+	case "compatible", "experimental":
+		p.Note("Engine validation  %s", v.Validation)
+	}
 	if v.Restricted {
 		p.Warn("Restricted weights require --accept-restricted")
 	}
 	if v.Consent || v.Compatibility == "unverified" {
-		p.Warn("Unverified model %s requires --accept-unverified", runs.SanitizeLine(strings.Join(v.Reasons, ", ")))
+		reasons := runs.SanitizeLine(strings.Join(v.Reasons, ", "))
+		if v.Validation == "verified" {
+			if reasons == "" {
+				reasons = "the compatibility risks"
+			}
+			p.Warn("Consent is still required despite the earlier run. Review %s before using --accept-unverified", reasons)
+		} else {
+			p.Warn("Unverified model %s requires --accept-unverified", reasons)
+		}
 	}
 }
 
@@ -571,12 +714,23 @@ func (v gpuViewData) offer(p *Printer) {
 	if eager := v.eagerLabel(); eager != "" {
 		mode += "  " + eager
 	}
-	label := v.Model
+	label := v.modelLabel()
 	if v.Job != nil {
 		label = strings.TrimSpace(v.Job.label() + " " + label)
 	}
 	p.Line(runs.SanitizeLine(fmt.Sprintf("%s  %s  %dx %s  %s  %s", v.ID, label, v.GPUCount, v.GPU, v.Region, mode)))
 	p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), v.Minutes, runs.SanitizeLine(v.Expires)))
+	if v.singleSequence() {
+		context := v.ContextLength
+		if context <= 0 {
+			context = v.EngineConfig.Context
+		}
+		limits := "  text only   one sequence at a time"
+		if context > 0 {
+			limits += fmt.Sprintf("   context %d tokens", context)
+		}
+		p.Line(limits)
+	}
 	p.Line(fmt.Sprintf("  Billed from allocation, including up to %ds startup and %ds release.", v.Startup, v.Release))
 	v.warnings(p)
 }
@@ -631,7 +785,7 @@ func (v gpuViewData) progress(p *Printer) {
 	if v.FailureCode != "" {
 		v.Failure = v.FailureCode
 	}
-	fields := []string{v.ID, v.Model, v.Status, v.Phase, v.Failure, v.GPU, gpuEUR(v.Cost), v.eagerLabel()}
+	fields := []string{v.ID, v.modelLabel(), v.Status, v.Phase, v.Failure, v.GPU, gpuEUR(v.Cost), v.eagerLabel()}
 	if v.Expires != "" {
 		fields = append(fields, "expires", v.Expires)
 	}
