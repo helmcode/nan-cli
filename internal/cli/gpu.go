@@ -41,7 +41,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		return gpuQuery(c.Context(), a, "", nil)
 	})
-	cmd.AddCommand(status, g.engines(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
+	cmd.AddCommand(status, g.engines(), g.compare(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
 	return cmd
 }
 
@@ -105,19 +105,21 @@ func gpuModel(input string) (string, error) {
 }
 
 type gpuQuote struct {
-	Engine       string      `json:"inference_engine,omitempty"`
-	Quantization string      `json:"quantization,omitempty"`
-	Model        string      `json:"model,omitempty"`
-	LoRA         string      `json:"lora,omitempty"`
-	TextOnly     bool        `json:"text_only,omitempty"`
-	Minutes      int         `json:"minutes,omitempty"`
-	Currency     string      `json:"currency,omitempty"`
-	Billing      string      `json:"billing_mode,omitempty"`
-	Region       string      `json:"region,omitempty"`
-	Spot         bool        `json:"spot,omitempty"`
-	Context      int         `json:"context_length,omitempty"`
-	Sequences    int         `json:"max_sequences,omitempty"`
-	Job          *gpuJobSpec `json:"job,omitempty"`
+	MinCheckpointStep    int         `json:"min_checkpoint_step,omitempty"`
+	AllowStaleCheckpoint bool        `json:"allow_stale_checkpoint,omitempty"`
+	Engine               string      `json:"inference_engine,omitempty"`
+	Quantization         string      `json:"quantization,omitempty"`
+	Model                string      `json:"model,omitempty"`
+	LoRA                 string      `json:"lora,omitempty"`
+	TextOnly             bool        `json:"text_only,omitempty"`
+	Minutes              int         `json:"minutes,omitempty"`
+	Currency             string      `json:"currency,omitempty"`
+	Billing              string      `json:"billing_mode,omitempty"`
+	Region               string      `json:"region,omitempty"`
+	Spot                 bool        `json:"spot,omitempty"`
+	Context              int         `json:"context_length,omitempty"`
+	Sequences            int         `json:"max_sequences,omitempty"`
+	Job                  *gpuJobSpec `json:"job,omitempty"`
 }
 
 func (q *gpuQuote) flags(c *cobra.Command) {
@@ -320,6 +322,7 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // Keep the full public wire shape for agents. The terminal uses just the
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
+	gpuCheckpoint
 	LoRA          json.RawMessage
 	ContextLength int `json:"context_length"`
 	EngineConfig  struct {
@@ -454,6 +457,11 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 			if request, ok := body.(gpuQuote); ok && request.Job == nil && (!q.matchesEngine(request) || q.Engine != r.Quotes[0].Engine || q.Quantization != r.Quotes[0].Quantization) {
 				return q.selectionError()
 			}
+			if request, ok := body.(gpuQuote); ok && request.Job != nil {
+				if err := request.checkResume(q.Job, r.Quotes[0].Job); err != nil {
+					return err
+				}
+			}
 			if !validGPUID(q.ID) || q.MaxCost <= 0 || q.Unlimited || q.Recovery != "" && q.Recovery != "none" {
 				return errors.New("expected a capped GPU quote without automatic recovery")
 			}
@@ -522,6 +530,9 @@ func gpuPublicField(field string) bool {
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
 		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
 		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
+		"checkpoint_step", "checkpoint_at", "checkpoint_expires_at", "checkpoint_lag_steps", "checkpoint_status", "next_checkpoint_seconds",
+		"restored_step", "restored_at", "restored_examples", "optimizer_restored", "restored_fingerprint", "replayed_steps", "cumulative_cost_micros", "steps_per_second", "eta_seconds",
+		"resume_step", "resume_file", "resume_fingerprint",
 		"quantization", "base_precision", "adapter", "learning_rate", "rank", "seed", "diffusion", "job_state", "step", "total", "artifact_bytes", "artifact_parts", "upload_bytes", "has_checkpoint":
 		return true
 	}
@@ -558,7 +569,7 @@ func gpuPublicValue(value any, depth int) bool {
 	switch v := value.(type) {
 	case map[string]any:
 		for key, item := range v {
-			if !gpuPublicField(key) {
+			if !gpuPublicField(key) || !validCheckpointField(key, item) {
 				delete(v, key)
 				continue
 			}
@@ -740,6 +751,9 @@ func (v gpuViewData) offer(p *Printer) {
 		p.Line(limits)
 	}
 	p.Line(fmt.Sprintf("  Billed from allocation, including up to %ds startup and %ds release.", v.Startup, v.Release))
+	if v.Job != nil {
+		v.Job.resumeSummary(p)
+	}
 	v.warnings(p)
 }
 
@@ -808,11 +822,14 @@ func (v gpuViewData) progress(p *Printer) {
 		} else if v.Total > 0 {
 			progress += fmt.Sprintf("  %d/%d", v.Step, v.Total)
 		}
-		progress += fmt.Sprintf("  checkpoint %t", v.Checkpoint)
+		if v.Health == "" {
+			progress += fmt.Sprintf("  checkpoint %t", v.Checkpoint)
+		}
 		if v.UploadBytes == 0 {
 			progress += fmt.Sprintf("  artifact %d bytes", v.Bytes)
 		}
 		p.Line(runs.SanitizeLine(progress))
+		v.checkpointSummary(p)
 		if v.JobState == "failed" && v.Failure == "quantizer_unavailable" {
 			p.Note("The conversion tools could not be verified or started. Check support before paying for another attempt.")
 		}

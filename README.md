@@ -363,6 +363,104 @@ nan gpu keys create workstation --out "$HOME/.config/nan/gpu.key"
 nan gpu keys revoke KEY_ID
 ```
 
+### Compare two dedicated endpoints
+
+Check `nan gpu status --json` and pick two distinct **ready** endpoint IDs
+under the same account. Use a dedicated account key saved by `nan gpu keys
+create` in a private file. The comparison never creates a key, buys GPUs or
+stops either endpoint. Both rentals keep billing until released.
+
+Save a UTF-8 file named `cases.jsonl` with one JSON object per line. Start with
+a small synthetic sample and inspect the messages before sending them.
+
+```jsonl
+{"id":"a","task":"math","messages":[{"role":"user","content":"Reply with the result of 2 + 2. Digits only."}],"exact":"4"}
+{"id":"b","task":"math","messages":[{"role":"user","content":"Give the sum of 2 and 2 as JSON with a sum field."}],"fields":{"sum":4}}
+{"id":"c","messages":[{"role":"user","content":"Quote the title from this heading. Article 1. Scope"}],"citations":["Article 1"],"exclude":["Article 2"]}
+```
+
+```bash
+nan gpu compare --base BASE_ENDPOINT_UUID --variant VARIANT_ENDPOINT_UUID \
+  --key-file "$HOME/.config/nan/gpu.key" --input cases.jsonl --send-messages \
+  --max-tokens 512 --timeout 60s --max-duration 30m --max-failures 3 \
+  --out results.jsonl --json
+```
+
+Only the text messages, endpoint selector and generation settings go to the
+dedicated chat API. The CLI checks that the account key lists both endpoints
+and sends one pair at a time with temperature zero. A listed endpoint may
+still be loading. A 503 stops the comparison. There are no automatic retries.
+The duration limit applies to the comparison, never to the rentals.
+
+- Give each case a unique, non-sensitive `id`. Optionally group cases by
+  `task`. Use short labels and JSON field names of up to 64 ASCII letters,
+  digits, periods, underscores or hyphens, beginning with a letter or digit.
+  Use text-only system, user or assistant messages. Keep the file within
+  1,024 cases, 128 KiB per line, 256 messages per case and 8 MiB total.
+- Scoring runs locally. `exact` includes whitespace. `fields` matches the
+  selected top-level JSON fields, preserving types and number spellings.
+  `citations` requires all literal substrings. `exclude` forbids each literal
+  substring. Matching is case-sensitive. All rules must pass. Omit rules to
+  leave the case unscored.
+- The summary counts variant wins and losses on valid pairs scored on both
+  sides. `by_task` identifies groups by their first input row, starting at 1.
+  `usage_samples` counts responses reporting both token counts. Costs and
+  effective model, adapter and runtime evidence remain `null` when unknown.
+- Check `status` even on exit 0. `complete` means every pair was valid,
+  `partial` includes failed pairs, and `stopped` includes a `stop_reason`.
+  Empty answers, truncations, network errors and HTTP failures count as
+  delivery failures. An incorrect but complete answer is a scoring loss
+  only when the base passed. The failure limit counts failed pairs across
+  the run. Authentication, availability and rate-limit errors can stop it
+  sooner. Limits are 1–8,192 output tokens, 1–10 failed pairs, 1s–2m per
+  request and 1s–2h overall. The example uses the defaults.
+- Without `--out` the command writes only a summary. With `--out` it creates
+  a new private JSONL file with per-rule results, HTTP status, elapsed time
+  and observed tokens for each side, including skipped rows after a cutoff.
+  Add `--include-answers` to store final answers for your own local evaluator.
+  Missing or truncated text, reasoning fields and responses over 64 KiB stay
+  out of the answer export. Recognizable inline reasoning or credentials
+  trigger `answer_withheld`. Treat answers as sensitive, untrusted text.
+  Never execute model output or commit the key, cases or report.
+
+### Import a Hugging Face dataset
+
+Sign in with `nan auth login`. Choose one UTF-8 JSONL file in a dataset
+repository and copy the full 40-character commit SHA from its history.
+Check the file locally first.
+
+```bash
+nan gpu jobs import-hf owner/dataset --revision COMMIT_SHA --file data/train.jsonl --json
+```
+
+For a private or gated dataset, get access on Hugging Face first. Set
+`HF_TOKEN` locally through your secret manager with read access to that
+repository. Add `--use-hf-token` to each command. By default the CLI uses
+anonymous Hugging Face access even if the variable is set. Never pass a
+token as a command argument.
+
+The CLI checks [dataset metadata](https://huggingface.co/docs/huggingface_hub/package_reference/hf_api#huggingface_hub.HfApi.dataset_info)
+before downloading a single file into memory. It verifies the revision,
+size and any LFS SHA-256 digest. It never runs dataset code. A successful
+preview returns `valid`, `uploaded: false`, `revision`, `rows`, `bytes` and
+`sha256`. Review the pinned file and your permission to share its contents
+with NaN and the rented GPU before adding `--upload`.
+
+```bash
+nan gpu jobs import-hf owner/dataset --revision COMMIT_SHA --file data/train.jsonl --use-hf-token --upload --json
+```
+
+The upload sends the validated JSONL file to NaN. The JSON result includes
+the preview fields with `uploaded: true` and the dataset `id` to use as
+`--data-id`. Compare `revision` and `sha256` with the preview to verify the
+source and contents. The Hugging Face credential stays with the Hub.
+Neither step starts a job or rents a GPU. The same 8 MiB total and 64 KiB
+per line limits as `nan gpu jobs upload` apply. Use one `{"text":"..."}`
+per line for up to 100,000 samples or 128–512 distinct
+`{"positive":"...","negative":"..."}` pairs. Duplicate JSON keys and
+recognizable credentials are rejected. Convert other layouts to this
+format before importing.
+
 ### Managed jobs
 
 ```bash
@@ -454,9 +552,27 @@ Use `nan gpu jobs stop JOB_ID` to request a final stop. Download when
 part's size and content type and never overwrites or extracts the archive.
 Save keys and archives on a filesystem that supports hard links.
 After an interruption, wait until the rental's `status` is `failed` or
-`stopped`. If `has_checkpoint` is true, request a new quote with
-`nan gpu jobs quote KIND --resume-from JOB_ID --minutes 15`.
-This reuses saved settings and requires a separate paid launch.
+`stopped`. Inspect `nan gpu jobs show JOB_ID --json` before resuming.
+`step` tracks computation. `checkpoint_step` is the last confirmed save,
+`checkpoint_lag_steps` is the gap and `restored_step` is where a continuation
+actually restarted. Unknown values never imply zero. A save in progress
+can fail. Stopping cannot force a new save.
+
+For example, with 1,025 steps computed and 1,017 saved, up to eight steps
+may need repeating. When `has_checkpoint` is true and the saved step is
+acceptable, request a free quote using the original job kind.
+
+```bash
+nan gpu jobs quote finetune --resume-from JOB_ID --min-checkpoint-step 1017 --minutes 15
+```
+
+Review `job.resume_step`, `job.resume_file`, `job.resume_fingerprint` and
+the maximum price before a separate paid launch. For `checkpoint_too_old`,
+review the save status and possible repeated charges. Never add
+`--allow-stale-checkpoint` automatically. This explicit opt-in permits a
+stale or unverified save, and never lowers an explicit minimum. If the
+server reports `checkpoint_already_resumed`, reconcile with
+`nan gpu jobs ls` before considering another purchase.
 Completed uploads, checkpoints and artifacts expire after 24 hours.
 Job inputs need more than three hours remaining at quote and launch.
 
