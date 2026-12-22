@@ -1,0 +1,183 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"reflect"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+type compareMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Only the messages are eligible for serialization into inference requests.
+type compareCase struct {
+	ID        string           `json:"id"`
+	Task      string           `json:"task"`
+	Messages  []compareMessage `json:"messages"`
+	Exact     *string          `json:"exact"`
+	Fields    map[string]any   `json:"fields"`
+	Citations []string         `json:"citations"`
+	Exclude   []string         `json:"exclude"`
+}
+
+var compareLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func compareName(s string) bool {
+	return compareLabel.MatchString(s) && !gpuCredential.MatchString(s) && !validGPUID(s)
+}
+
+// Reject ambiguous duplicate keys (including escaped spellings), trailing
+// values and extreme nesting before decoding typed user input or model JSON.
+func compareJSON(data []byte, target any) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	_, input := target.(*compareCase)
+	if !compareValue(d, 0, input, input) {
+		return false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return false
+	}
+	d = json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if input {
+		d.DisallowUnknownFields()
+	}
+	return d.Decode(target) == nil
+}
+
+func compareValue(d *json.Decoder, depth int, input, required bool) bool {
+	if depth > 24 {
+		return false
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return !required || token != nil
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		strict := input
+		if delim == '{' {
+			k, err := d.Token()
+			name, ok := k.(string)
+			if err != nil || !ok || seen[name] || input && strings.ToLower(name) != name {
+				return false
+			}
+			seen[name] = true
+			// Expected field names belong to the model, not to the case schema.
+			if input && depth == 0 && name == "fields" {
+				strict = false
+			}
+		}
+		if !compareValue(d, depth+1, strict, input) {
+			return false
+		}
+	}
+	_, err = d.Token()
+	return err == nil
+}
+
+func compareRead(data []byte) ([]compareCase, error) {
+	lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+	if len(lines) > 1024 {
+		return nil, gpuInvalid("--input accepts at most 1024 JSONL rows")
+	}
+	cases := make([]compareCase, 0, len(lines))
+	seen := make(map[string]bool, len(lines))
+	for i, line := range lines {
+		var row compareCase
+		if len(line) > 128<<10 || !compareJSON(line, &row) || seen[row.ID] || !row.valid() {
+			return nil, gpuProblem("invalid_dataset", fmt.Sprintf("invalid or duplicate case at row %d. Check nan gpu compare --help", i+1), nil)
+		}
+		seen[row.ID] = true
+		cases = append(cases, row)
+	}
+	return cases, nil
+}
+
+func (c compareCase) valid() bool {
+	if !compareName(c.ID) || c.Task != "" && !compareName(c.Task) || len(c.Messages) == 0 || len(c.Messages) > 256 {
+		return false
+	}
+	for _, m := range c.Messages {
+		if (m.Role != "system" && m.Role != "user" && m.Role != "assistant") || strings.TrimSpace(m.Content) == "" || gpuCredential.MatchString(m.Content) {
+			return false
+		}
+	}
+	if c.Exact != nil && strings.TrimSpace(*c.Exact) == "" || c.Fields != nil && (len(c.Fields) == 0 || len(c.Fields) > 64) {
+		return false
+	}
+	for field := range c.Fields {
+		if !compareName(field) {
+			return false
+		}
+	}
+	for _, list := range [][]string{c.Citations, c.Exclude} {
+		if list != nil && (len(list) == 0 || len(list) > 64) {
+			return false
+		}
+		for _, text := range list {
+			if strings.TrimSpace(text) == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type compareScore struct {
+	Pass      *bool           `json:"pass"`
+	Exact     *bool           `json:"exact,omitempty"`
+	Fields    map[string]bool `json:"fields,omitempty"`
+	Citations []bool          `json:"citations,omitempty"`
+	Exclude   []bool          `json:"exclude,omitempty"`
+}
+
+func (c compareCase) score(answer string) compareScore {
+	var result compareScore
+	pass := true
+	if c.Exact != nil {
+		match := answer == *c.Exact
+		result.Exact = &match
+		pass = match
+	}
+	if len(c.Fields) > 0 {
+		var obj map[string]any
+		valid := compareJSON([]byte(answer), &obj)
+		result.Fields = make(map[string]bool, len(c.Fields))
+		for field, expected := range c.Fields {
+			value, found := obj[field]
+			match := valid && found && reflect.DeepEqual(expected, value)
+			result.Fields[field] = match
+			pass = pass && match
+		}
+	}
+	for _, quote := range c.Citations {
+		found := strings.Contains(answer, quote)
+		result.Citations = append(result.Citations, found)
+		pass = pass && found
+	}
+	for _, forbidden := range c.Exclude {
+		absent := !strings.Contains(answer, forbidden)
+		result.Exclude = append(result.Exclude, absent)
+		pass = pass && absent
+	}
+	if c.Exact != nil || len(c.Fields)+len(c.Citations)+len(c.Exclude) > 0 {
+		result.Pass = &pass
+	}
+	return result
+}

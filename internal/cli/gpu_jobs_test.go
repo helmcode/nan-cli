@@ -46,7 +46,11 @@ func TestGPUJobQuote(t *testing.T) {
 				if r.Method != "POST" || r.URL.RequestURI() != "/api/gpu/jobs/quotes?regions=2" || !sameGPUJSON(string(body), want) {
 					t.Errorf("job quote %s, want %s", body, want)
 				}
-				_, _ = io.WriteString(w, `{"currency":"eur","quotes":[{"id":"`+gpuID+`","max_cost_micros":342000,"job":`+tc.job+`}]}`)
+				reply := tc.job
+				if tc.name == "resume" {
+					reply = reply[:len(reply)-1] + `,"resume_file":"` + checkpointFile + `","resume_step":27,"resume_fingerprint":"` + checkpointHash + `"}`
+				}
+				_, _ = io.WriteString(w, `{"currency":"eur","quotes":[{"id":"`+gpuID+`","max_cost_micros":342000,"job":`+reply+`}]}`)
 			}, args...)
 			if err != nil || !strings.Contains(out, "0,342 €") {
 				t.Errorf("quote %q, err %v", out, err)

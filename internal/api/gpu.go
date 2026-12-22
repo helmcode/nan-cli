@@ -204,6 +204,10 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
 		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote"
+	case "checkpoint_too_old":
+		err.Message = "the save is old or unverified. Inspect nan gpu jobs show JOB_ID and review --min-checkpoint-step. Only use --allow-stale-checkpoint if you accept paying for repeated work. It never lowers an explicit minimum"
+	case "checkpoint_already_resumed":
+		err.Message = "this checkpoint has already been used for a continuation. Check nan gpu jobs ls before any new purchase"
 	case "invalid_checkpoint":
 		err.Message = "resume requires a failed or stopped job with an available checkpoint of the same kind"
 	case "invalid_job_inputs":

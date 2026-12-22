@@ -20,18 +20,22 @@ import (
 const gpuFormats = "int8 nvfp4 fp8 awq gptq gguf-q4_k_m gguf-q5_k_m gguf-q6_k gguf-q8_0 gguf-q4_0 gguf-q5_0 gguf-q3_k_m gguf-q2_k gguf-q4_k_s gguf-q5_k_s"
 
 type gpuJobSpec struct {
-	BasePrecision string  `json:"base_precision,omitempty"`
-	Quantization  string  `json:"quantization,omitempty"`
-	Adapter       bool    `json:"adapter,omitempty"`
-	Kind          string  `json:"kind"`
-	DataID        string  `json:"data_id,omitempty"`
-	Resume        string  `json:"resume_from,omitempty"`
-	Steps         int     `json:"steps,omitempty"`
-	Length        int     `json:"sequence_length,omitempty"`
-	Rate          float64 `json:"learning_rate,omitempty"`
-	Rank          int     `json:"rank,omitempty"`
-	Seed          *int    `json:"seed,omitempty"`
-	Diffusion     float64 `json:"diffusion,omitempty"`
+	// Returned by the service only. The client never chooses a file or hash.
+	ResumeStep        int     `json:"resume_step,omitempty"`
+	ResumeFile        string  `json:"resume_file,omitempty"`
+	ResumeFingerprint string  `json:"resume_fingerprint,omitempty"`
+	BasePrecision     string  `json:"base_precision,omitempty"`
+	Quantization      string  `json:"quantization,omitempty"`
+	Adapter           bool    `json:"adapter,omitempty"`
+	Kind              string  `json:"kind"`
+	DataID            string  `json:"data_id,omitempty"`
+	Resume            string  `json:"resume_from,omitempty"`
+	Steps             int     `json:"steps,omitempty"`
+	Length            int     `json:"sequence_length,omitempty"`
+	Rate              float64 `json:"learning_rate,omitempty"`
+	Rank              int     `json:"rank,omitempty"`
+	Seed              *int    `json:"seed,omitempty"`
+	Diffusion         float64 `json:"diffusion,omitempty"`
 }
 
 func (j gpuJobSpec) label() string {
@@ -93,7 +97,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
+	jobs.AddCommand(list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
 	return jobs
 }
 
@@ -103,6 +107,12 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 	var seed int
 	cmd := g.command("quote KIND [MODEL]", "Price a new job or a checkpoint resume", cobra.RangeArgs(1, 2), func(a *app, c *cobra.Command, args []string) error {
 		job.Kind = args[0]
+		if (c.Flags().Changed("min-checkpoint-step") || c.Flags().Changed("allow-stale-checkpoint")) && !c.Flags().Changed("resume-from") {
+			return gpuInvalid("checkpoint guards require --resume-from JOB_ID")
+		}
+		if c.Flags().Changed("min-checkpoint-step") && q.MinCheckpointStep <= 0 {
+			return gpuInvalid("--min-checkpoint-step requires a positive saved step")
+		}
 		job.BasePrecision = strings.ToLower(job.BasePrecision)
 		job.Quantization = strings.ToLower(job.Quantization)
 		if c.Flags().Changed("seed") {
@@ -147,7 +157,11 @@ finetune on supported dense floating-point weights.
 Use --adapter with abliterate for a paired attention LoRA. A quality
 check can reject the result after allocation. Charges may still apply.
 
-For a checkpoint, keep the same kind and pass --resume-from JOB_ID.
+Inspect nan gpu jobs show JOB_ID before resuming. Keep the same kind and
+pass --resume-from JOB_ID --min-checkpoint-step STEP to require a verified
+saved step. Only use --allow-stale-checkpoint after reviewing the risk of
+paying for repeated work. It never lowers an explicit minimum.
+Stopping does not force a new save.
 Omit the model, dataset and settings. Review and launch the new quote
 separately. Spot interruptions never trigger a new purchase automatically.`
 	q.flags(cmd)
@@ -156,6 +170,8 @@ separately. Spot interruptions never trigger a new purchase automatically.`
 	flags.StringVar(&job.Quantization, "quantization", "", "quantize output (default int8): "+gpuFormats)
 	flags.BoolVar(&job.Adapter, "adapter", false, "export an attention LoRA from abliterate instead of full weights")
 	flags.StringVar(&job.DataID, "data-id", "", "uploaded dataset UUID")
+	flags.IntVar(&q.MinCheckpointStep, "min-checkpoint-step", 0, "require a checkpoint at or after this positive step on resume")
+	flags.BoolVar(&q.AllowStaleCheckpoint, "allow-stale-checkpoint", false, "accept an old or unverifiable checkpoint for this quote after reviewing possible repeated work")
 	flags.StringVar(&job.Resume, "resume-from", "", "job UUID with a saved checkpoint")
 	flags.IntVar(&job.Steps, "steps", 0, "number of steps (1 to 10000)")
 	flags.IntVar(&job.Length, "sequence-length", 0, "training or paired prompt length (32 to 2048)")
@@ -183,7 +199,7 @@ func (j gpuJobSpec) validateSettings(c *cobra.Command, args []string, preview bo
 		return errors.New("--quantization requires a new quantize job and one of: " + gpuFormats)
 	}
 	if changed("resume-from") {
-		if !validGPUID(j.Resume) || len(args) != 1 || changed("data-id") || changed("steps") || changed("sequence-length") || changed("learning-rate") || changed("rank") || changed("seed") || changed("diffusion") {
+		if !slices.Contains([]string{"train", "finetune", "simulation"}, j.Kind) || !validGPUID(j.Resume) || len(args) != 1 || changed("data-id") || changed("steps") || changed("sequence-length") || changed("learning-rate") || changed("rank") || changed("seed") || changed("diffusion") {
 			return errors.New("resume with KIND --resume-from JOB_ID and the rental options only")
 		}
 		return nil
@@ -227,20 +243,28 @@ func gpuUpload(a *app, c *cobra.Command, args []string) error {
 	if err := validateGPUData(data); err != nil {
 		return gpuProblem("invalid_dataset", err.Error(), err)
 	}
+	id, err := uploadValidatedGPUData(a, c, data)
+	if err != nil {
+		return err
+	}
+	if a.p.JSONMode() {
+		return a.p.JSON(map[string]string{"id": id})
+	}
+	a.p.Success("Dataset uploaded, use --data-id %s", id)
+	return nil
+}
+
+func uploadValidatedGPUData(a *app, c *cobra.Command, data []byte) (string, error) {
 	var result struct {
 		ID string `json:"id"`
 	}
 	if err := a.client.GPU(c.Context(), http.MethodPost, "/jobs/data", data, &result); err != nil {
-		return err
+		return "", err
 	}
 	if !validGPUID(result.ID) {
-		return errors.New("invalid dataset ID returned")
+		return "", errors.New("invalid dataset ID returned")
 	}
-	if a.p.JSONMode() {
-		return a.p.JSON(result)
-	}
-	a.p.Success("Dataset uploaded, use --data-id %s", result.ID)
-	return nil
+	return result.ID, nil
 }
 
 func validateGPUData(data []byte) error {
