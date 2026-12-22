@@ -215,8 +215,56 @@ Omit `--input` for a script without data. Choose a new output file. The CLI retu
 does not run Python, contact NaN, authenticate or reserve credit. It checks encoding
 and size only. Keep the bundle private because it contains the source and input in
 plaintext. The source must be nonempty UTF-8 without NUL and fit in 256 KiB. Input
-can contain up to 1 MiB. The encoded bundle must fit in 2 MiB. Hosted Python jobs
-and custom images remain unavailable. Do not send this file to the dataset uploader.
+can contain up to 1 MiB. The encoded bundle must fit in 2 MiB. Check hosted
+runtime availability with `nan gpu jobs capabilities`. Keep bundles separate
+from the dataset uploader.
+
+### Prepare a Hugging Face script for an isolated job
+
+Use `nan gpu jobs prepare-hf` for one self-contained Python file from a
+Hugging Face model, dataset or Space. Copy the full 40-character commit SHA
+from the repository history. Start with a preview.
+
+```bash
+nan gpu jobs prepare-hf owner/repo --revision COMMIT_SHA --file jobs/run.py --json
+```
+
+The default `--repo-type` is `model`. Choose `dataset` or `space` for the
+other [Hub repository types](https://huggingface.co/docs/huggingface_hub/package_reference/hf_api#huggingface_hub.HfApi.repo_info).
+For private or gated repositories, obtain read access on Hugging Face, set
+`HF_TOKEN` locally through a secret manager and add `--use-hf-token`. The CLI
+sends the token only to the Hub. Never put credentials in the script or
+input. Preparation contacts Hugging Face to read the pinned file. It requires
+no NaN sign-in, executes no Python and uses no GPU credit.
+
+Review the exact source at that revision, its license, and any local input.
+The CLI checks for recognizable secrets and rejects sensitive paths. These
+checks cannot establish that the code is safe or that it will run. To write
+a private local bundle, give `--out` a new file name.
+
+```bash
+nan gpu jobs prepare-hf owner/repo --revision COMMIT_SHA --file jobs/run.py \
+  --input sample.bin --out job.json --json
+```
+
+Only `--out` writes a file. The report includes `source_sha256` for the
+downloaded script, `sha256` for the complete bundle, byte counts and
+`bundle_written`. Compare both digests across runs with the same input.
+Keep the bundle private. It contains the script and optional binary input
+using the same format as `prepare-python`.
+
+- Supply one UTF-8 `.py` file up to 256 KiB and optional local input up to
+  1 MiB. The encoded bundle must fit within 2 MiB.
+- Other repository files, weights and dependencies are excluded. The isolated
+  Python runtime provides PyTorch and CUDA, has no network or SSH, and
+  limits execution to 70 seconds and output to 1 MiB. Scripts that need
+  runtime downloads or additional packages must be adapted first.
+  This workflow does not enable `trust_remote_code` in managed inference.
+- Run `nan gpu jobs capabilities` after signing in. **Requesting an isolated
+  quote uploads the entire bundle.** Only after reviewing and authorizing
+  that transfer, run `nan gpu jobs isolated quote --python job.json --json`.
+  Verify the returned bundle digest and maximum cost before separately
+  approving a paid launch.
 
 ### Managed GPU commands
 
@@ -337,7 +385,7 @@ and run the check again.
 **Launch spends GPU credit.** Pass the chosen quote ID and a maximum total
 in EUR, with up to six decimal places. Billing includes startup from
 allocation and release until verified. The CLI accepts 5 to 120 minutes.
-Spot can be interrupted. There is no automatic replacement or renewal.
+Spot can be interrupted. A launch alone never authorizes another purchase.
 For restricted weights or unverified compatibility, review the warnings and
 the consent flags in `nan gpu launch --help` before proceeding.
 
@@ -575,6 +623,50 @@ server reports `checkpoint_already_resumed`, reconcile with
 `nan gpu jobs ls` before considering another purchase.
 Completed uploads, checkpoints and artifacts expire after 24 hours.
 Job inputs need more than three hours remaining at quote and launch.
+
+### Optional automatic job continuations
+
+By default, each rental needs a separate launch. A plan lets the server
+buy further segments even after you close the CLI. Agents should obtain
+explicit approval for the total, deadline and segment count before enabling
+one. Start with a running, original single-GPU `train`, `finetune` or
+`simulation` job. A resumed job cannot be a new root.
+
+Inspect the root ID and limits with `nan gpu jobs show ROOT_ID --json`.
+For example, to authorize up to three rentals in total for up to €12.50,
+set `UNTIL` to a future RFC3339 deadline including the time zone, then run
+
+```bash
+nan gpu jobs plan enable ROOT_ID --max-eur 12.50 --max-segments 3 --until "$UNTIL" --confirm
+nan gpu jobs plan show ROOT_ID --json
+```
+
+The total budget and the 2–10 segment limit both include the original
+rental. `plan.spent_micros` tracks settled charges in millionths of a euro.
+Check the current job for ongoing usage. The server accounts for holds,
+available credit and the next rental's full maximum. Startup, service and
+release must fit before the deadline. The deadline limits new purchases
+and does not stop a running job.
+
+Only a timeout or Spot interruption with a healthy, advancing checkpoint
+can trigger another purchase. The model, GPU, region, Spot or on-demand
+setting and rental minutes stay fixed. Prices may change. Check
+`plan.state` and `plan.reason` if capacity, access, files or limits prevent
+continuation. A plan does not guarantee completion.
+
+**Cancel future purchases separately from stopping a running job.**
+
+```bash
+nan gpu jobs plan cancel ROOT_ID --confirm
+nan gpu jobs plan show ROOT_ID --json
+```
+
+Use `plan.current_id` as `CURRENT_ID` in `nan gpu jobs show CURRENT_ID`.
+If the rental is still running and you want to stop it, use
+`nan gpu jobs stop CURRENT_ID` and verify release. Billing can continue
+until release. If a change times out or returns `plan_outcome_unknown`,
+check `nan gpu jobs plan show ROOT_ID --json` before retrying. Never infer
+that a purchase was prevented from a missing response.
 
 ## Agent runs
 

@@ -197,13 +197,14 @@ func (g gpuCommands) isolatedQuote() *cobra.Command {
 		quote.render(a.p)
 		return nil
 	})
-	cmd.Flags().StringVar(&pythonPath, "python", "", "prepared Python bundle from nan gpu jobs prepare-python")
+	cmd.Flags().StringVar(&pythonPath, "python", "", "Python bundle from prepare-python or prepare-hf")
 	cmd.Flags().StringVar(&imagePath, "image", "", "local app-v1 OCI or Docker layout directory")
 	cmd.Flags().StringVar(&digest, "digest", "", "trusted linux/amd64 manifest digest for --image")
 	cmd.Long = `Price one isolated custom job on one external disposable VM with one
 on-demand GPU from a local bundle.
 
-Use --python BUNDLE.json with a file produced by nan gpu jobs prepare-python.
+Use --python BUNDLE.json with a file produced by nan gpu jobs prepare-python
+or nan gpu jobs prepare-hf. Review the source and input before uploading.
 The Python runtime includes PyTorch and CUDA.
 Or use --image DIRECTORY --digest sha256:HEX with an offline Linux amd64
 app-v1 OCI or Docker schema 2 layout containing an executable /app/job. The
@@ -234,7 +235,7 @@ func readIsolatedPythonBundle(path string) ([]byte, error) {
 		return nil, gpuProblem("invalid_bundle", "--python must name a regular prepared bundle file", nil)
 	}
 	if err := validatePreparedPythonBundle(data); err != nil {
-		return nil, gpuProblem("invalid_bundle", "--python must name a bundle prepared by nan gpu jobs prepare-python", nil)
+		return nil, gpuProblem("invalid_bundle", "--python must name a bundle prepared by nan gpu jobs prepare-python or prepare-hf", nil)
 	}
 	return data, nil
 }

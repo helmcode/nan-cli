@@ -1,0 +1,150 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const planCurrent = "cf3dad26-c7a8-415e-8eb4-9c846ad67ab0"
+
+func planFixture() (args, request, response string) {
+	deadline := time.Now().UTC().Truncate(time.Second).Add(6 * time.Hour)
+	args = "jobs plan enable " + gpuID + " --max-eur 42.000001 --max-segments 3 --until " + deadline.In(time.FixedZone("CET", 3600)).Format(time.RFC3339) + " --confirm"
+	stamp := deadline.Format(time.RFC3339)
+	request = `{"budget_micros":42000001,"max_segments":3,"until":"` + stamp + `","confirm":true}`
+	response = `{"plan":{"root_id":"` + gpuID + `","current_id":"` + planCurrent + `","state":"active","budget_micros":42000001,"spent_micros":2100000,"until":"` + stamp + `","segments":2,"max_segments":3,"gpu":"H200 SXM","region":"North America","spot":true,"minutes":20}}`
+	return
+}
+
+func TestGPUPlanCommands(t *testing.T) {
+	enable, request, response := planFixture()
+	for _, tc := range []struct {
+		name, args, method, body, reply string
+		want                            []string
+	}{
+		{"enable", enable, "POST", request, response, []string{"active", "automatic", "CLI", "nan gpu jobs plan cancel " + gpuID + " --confirm"}},
+		{"cancel", "jobs plan cancel " + gpuID + " --confirm", "DELETE", "", strings.Replace(response, `"active"`, `"cancelled","reason":"cancelled"`, 1), []string{"cancelled", "future", "nan gpu jobs show " + planCurrent, "nan gpu jobs stop " + planCurrent}},
+		{"show", "jobs plan show " + gpuID, "GET", "", strings.Replace(response, `"active"`, `"blocked","reason":"budget_limit"`, 1), []string{"blocked", "budget_limit"}},
+		{"done", "jobs plan show " + gpuID, "GET", "", strings.Replace(response, `"active"`, `"completed"`, 1), []string{"completed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != tc.method || r.URL.RequestURI() != "/api/gpu/jobs/"+gpuID+"/plan" || r.Header.Get("Authorization") != "Bearer session" || r.Header.Get("Cookie") != "" {
+					t.Error("unexpected request")
+				}
+				b, err := io.ReadAll(r.Body)
+				if err != nil || tc.body == "" && len(b) > 0 || tc.body != "" && (!sameGPUJSON(string(b), tc.body) || r.Header.Get("Content-Type") != "application/json") {
+					t.Errorf("unexpected body %s", b)
+				}
+				_, _ = io.WriteString(w, strings.Replace(tc.reply, `"plan":{`, `"provider":"private","plan":{"api_key":"private",`, 1))
+			}
+			out, err := runGPU(t, "session", serve, strings.Fields(tc.args)...)
+			if err != nil || strings.Contains(out, "private") {
+				t.Fatalf("out=%s err=%v", out, err)
+			}
+			wantAll(t, tc.name, out, gpuID, planCurrent, "42,000001 €", "2,1 €", "2/3", "H200 SXM", "North America", "Spot", "20 min", "until")
+			wantAll(t, tc.name, out, tc.want...)
+			out, err = runGPU(t, "session", serve, strings.Fields(tc.args+" --json")...)
+			if err != nil || !sameGPUJSON(out, tc.reply) || calls.Load() != 2 {
+				t.Fatalf("out=%s err=%v calls=%d", out, err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestGPUPlanValidation(t *testing.T) {
+	enable, _, _ := planFixture()
+	deadline := strings.Fields(enable)[9]
+	for _, cmd := range []string{
+		"jobs plan cancel " + gpuID, "jobs plan cancel " + gpuID + " --confirm=false", "jobs plan show not-a-uuid", "jobs plan enable " + gpuID + " --confirm",
+		strings.TrimSuffix(enable, " --confirm"), strings.Replace(enable, "--confirm", "--confirm=false", 1),
+		strings.Replace(enable, "--max-segments 3", "--max-segments 1", 1), strings.Replace(enable, "--max-segments 3", "--max-segments 11", 1),
+		strings.Replace(enable, "42.000001", "0", 1), strings.Replace(enable, "42.000001", "0.0000001", 1), strings.Replace(enable, "42.000001", "9007199254.740992", 1),
+		strings.Replace(enable, deadline, "2001-01-01T10:00:00Z", 1), strings.Replace(enable, deadline, "2099-12-01T10:00:00", 1), strings.Replace(enable, deadline, "2099-12-01T10:00:00+24:00", 1),
+	} {
+		out, err := runGPU(t, "session", func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") }, strings.Fields(cmd+" --json")...)
+		if err == nil || gpuFailure(err).Code != "invalid_arguments" || out != "" {
+			t.Errorf("%s: %v %q", cmd, err, out)
+		}
+	}
+	_, err := runGPU(t, "", func(http.ResponseWriter, *http.Request) { t.Error("unsigned request") }, strings.Fields(enable)...)
+	if err == nil || gpuFailure(err).Code != "not_logged_in" {
+		t.Errorf("expected session required, got %v", err)
+	}
+}
+
+func TestGPUPlanAmbiguousChanges(t *testing.T) {
+	enable, _, response := planFixture()
+	cancel := "jobs plan cancel " + gpuID + " --confirm"
+	for _, tc := range []struct {
+		args   string
+		status int
+		reply  string
+	}{
+		{enable, 503, `{"error":"unavailable","message":"private"}`},
+		{cancel, 408, `{"error":"private"}`},
+		{cancel, 200, response},
+		{enable, 200, `{"plan":null}`},
+		{enable, 200, `{"plan":`},
+		{enable, 200, strings.Replace(response, gpuID, planCurrent, 1)},
+		{enable, 200, strings.Replace(response, "42000001", "42000002", 1)},
+		{enable, 200, strings.Replace(response, `"max_segments":3`, `"max_segments":4`, 1)},
+		{enable, 200, strings.Replace(response, `"until":`, `"until":"2099-12-30T00:00:00Z","other":`, 1)},
+		{enable, 200, strings.Replace(response, `"spot":true`, `"spot":null`, 1)},
+	} {
+		human, d := gpuRefusal(t, tc.args+" --json", tc.status, tc.reply)
+		wantAll(t, "ambiguous", d, "plan_outcome_unknown", "nan gpu jobs plan show "+gpuID)
+		wantAll(t, "ambiguous", human, "before retrying", "billing")
+	}
+}
+
+func TestGPUPlanErrors(t *testing.T) {
+	enable, _, response := planFixture()
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{409, "plan_limit"}, {409, "plan_conflict"}, {404, "not_found"}} {
+		human, d := gpuRefusal(t, enable, tc.status, `{"error":"`+tc.code+`","message":"private"}`)
+		wantAll(t, tc.code, d, tc.code, fmt.Sprint(tc.status))
+		if tc.status == 409 {
+			wantAll(t, tc.code, human, "nan gpu jobs plan show")
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(response, planCurrent, "private", 1), strings.Replace(response, "active", "private", 1),
+		strings.Replace(response, "North America", "private", 1), strings.Replace(response, "H200 SXM", "Bearer private", 1),
+		strings.Replace(response, `"spent_micros":2100000`, `"spent_micros":null`, 1), strings.Replace(response, `"segments":2`, `"segments":7`, 1),
+	} {
+		_, d := gpuRefusal(t, "jobs plan show "+gpuID, 200, bad)
+		wantAll(t, "invalid response", d, "invalid_plan")
+	}
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Replace(response, `"active"`, `"blocked","reason":"private"`, 1))
+	}, "jobs", "plan", "show", gpuID, "--json")
+	if err != nil || strings.Contains(out, "private") || !sameGPUJSON(out, strings.Replace(response, `"active"`, `"blocked","reason":"unknown"`, 1)) {
+		t.Fatalf("unrecognized reason: %s %v", out, err)
+	}
+}
+
+func TestGPUPlanOnDemandRoot(t *testing.T) {
+	enable, request, reply := planFixture()
+	reply = strings.NewReplacer(planCurrent, gpuID, `"spot":true`, `"spot":false`, `"segments":2`, `"segments":1`, `"spent_micros":2100000`, `"spent_micros":0`).Replace(reply)
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if !sameGPUJSON(string(data), request) {
+			t.Errorf("unexpected request %s", data)
+		}
+		_, _ = io.WriteString(w, reply)
+	}, strings.Fields(enable)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "on demand", out, "On-demand", "1/3", "settled", "0 €", "42,000001 €")
+}

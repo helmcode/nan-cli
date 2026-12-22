@@ -85,30 +85,14 @@ starts a GPU rental. Check nan gpu jobs capabilities before requesting a hosted 
 					return gpuProblem("invalid_input", "--input must be a regular file up to 1 MiB", nil)
 				}
 			}
-			payload, err := json.Marshal(gpuPrepareBundle{
-				Version:  1,
-				Source:   string(source),
-				InputB64: base64.StdEncoding.EncodeToString(data),
-			})
-			if err != nil || len(payload) > gpuPrepareBundleLimit {
-				return gpuProblem("bundle_too_large", "prepared bundle would exceed 2 MiB", nil)
+			payload, err := encodeGPUPythonBundle(source, data)
+			if err != nil {
+				return err
+			}
+			if err := saveGPUPythonBundle(out, payload); err != nil {
+				return err
 			}
 			digest := sha256.Sum256(payload)
-			if err := gpuSave(out, func(f *os.File) error {
-				if err := f.Chmod(0o600); err != nil {
-					return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
-				}
-				if _, err := f.Write(payload); err != nil {
-					return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
-				}
-				return nil
-			}); err != nil {
-				var local *gpuReportedError
-				if errors.As(err, &local) {
-					return local
-				}
-				return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
-			}
 			result := gpuPrepareResult{
 				LocalOnly:   true,
 				SHA256:      hex.EncodeToString(digest[:]),
@@ -128,6 +112,37 @@ starts a GPU rental. Check nan gpu jobs capabilities before requesting a hosted 
 	cmd.Flags().StringVar(&input, "input", "", "optional binary input file up to 1 MiB")
 	cmd.Flags().StringVar(&out, "out", "", "required new private file for the local bundle")
 	return cmd
+}
+
+func encodeGPUPythonBundle(source, data []byte) ([]byte, error) {
+	payload, err := json.Marshal(gpuPrepareBundle{
+		Version:  1,
+		Source:   string(source),
+		InputB64: base64.StdEncoding.EncodeToString(data),
+	})
+	if err != nil || len(payload) > gpuPrepareBundleLimit {
+		return nil, gpuProblem("bundle_too_large", "prepared bundle would exceed 2 MiB", nil)
+	}
+	return payload, nil
+}
+
+func saveGPUPythonBundle(out string, payload []byte) error {
+	if err := gpuSave(out, func(f *os.File) error {
+		if err := f.Chmod(0o600); err != nil {
+			return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
+		}
+		if _, err := f.Write(payload); err != nil {
+			return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
+		}
+		return nil
+	}); err != nil {
+		var local *gpuReportedError
+		if errors.As(err, &local) {
+			return local
+		}
+		return gpuProblem("prepare_write_failed", "could not write --out as a new private file", nil)
+	}
+	return nil
 }
 
 func readGPURegularFile(path string, limit int) ([]byte, error) {

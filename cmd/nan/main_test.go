@@ -363,3 +363,15 @@ func TestGPUEnginesOffline(t *testing.T) {
 		t.Fatal("offline inference guide sent telemetry")
 	}
 }
+
+func TestPrepareHFNoTelemetry(t *testing.T) {
+	sent := signedOutWithAFakePlatform(t)
+	if code := run([]string{"gpu", "jobs", "prepare-hf", "owner/repo", "--file", "file.py", "--revision", "main", "--json"}); code == 0 {
+		t.Fatal("unlocked revision accepted")
+	}
+	telemetry.Drain()
+	assertNoTelemetryFiles(t)
+	if sent() != "" {
+		t.Fatal("preparation sent telemetry")
+	}
+}

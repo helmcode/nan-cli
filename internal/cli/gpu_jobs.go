@@ -97,7 +97,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
+	jobs.AddCommand(list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
 	return jobs
 }
 
@@ -163,7 +163,8 @@ saved step. Only use --allow-stale-checkpoint after reviewing the risk of
 paying for repeated work. It never lowers an explicit minimum.
 Stopping does not force a new save.
 Omit the model, dataset and settings. Review and launch the new quote
-separately. Spot interruptions never trigger a new purchase automatically.`
+separately. Automatic purchases require an explicit plan on the original
+running job. See nan gpu jobs plan enable --help.`
 	q.flags(cmd)
 	flags := cmd.Flags()
 	flags.StringVar(&job.BasePrecision, "base-precision", "", "finetune with a frozen NF4 base (QLoRA), converted from floating-point weights")
