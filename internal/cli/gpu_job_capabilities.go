@@ -139,6 +139,8 @@ func (g gpuCommands) jobCapabilities() *cobra.Command {
 		a.p.Line("  nan gpu jobs check-tensor MAIN.py")
 		a.p.Line("  nan gpu jobs prepare-python MAIN.py --out bundle.json")
 		a.p.Line("  nan gpu jobs check-image DIRECTORY --digest sha256:HEX")
+		a.p.Line("Review a script from Hugging Face before requesting an isolated quote")
+		a.p.Line("  nan gpu jobs prepare-hf OWNER/REPO --revision SHA --file MAIN.py")
 		a.p.Line("Isolated commands:")
 		a.p.Line("  nan gpu jobs isolated quote --python BUNDLE.json")
 		a.p.Line("  nan gpu jobs isolated quote --image DIRECTORY --digest sha256:HEX")
@@ -160,6 +162,9 @@ Offline commands work without uploading or renting:
   nan gpu jobs check-tensor MAIN.py      check a local PyTorch calculation
   nan gpu jobs prepare-python MAIN.py --out bundle.json    prepare a private local bundle
   nan gpu jobs check-image DIRECTORY --digest sha256:HEX         check a local image definition
+
+Download one pinned Hugging Face script for local review
+  nan gpu jobs prepare-hf OWNER/REPO --revision SHA --file MAIN.py
 
 Isolated commands run one reviewed program when its runtime is available:
   nan gpu jobs isolated quote --python BUNDLE.json

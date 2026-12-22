@@ -74,7 +74,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "download", "create", "publish":
+		case "launch", "download", "create", "publish", "enable", "cancel":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)

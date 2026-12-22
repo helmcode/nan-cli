@@ -41,7 +41,7 @@ func TestGPUJobCapabilitiesReportsModesAndOfflineTools(t *testing.T) {
 	for _, want := range []string{
 		"Managed jobs", "train, finetune, simulation, abliterate, quantize, tensor",
 		"spot", "on-demand", "isolation_unavailable", "job isolation is unavailable",
-		"check-tensor", "prepare-python", "check-image DIRECTORY --digest sha256:HEX",
+		"check-tensor", "prepare-python", "prepare-hf", "check-image DIRECTORY --digest sha256:HEX",
 		"does not guarantee live inventory, budget or model eligibility",
 		"nothing was uploaded, reserved or launched",
 	} {
@@ -71,7 +71,7 @@ func TestGPUJobCapabilitiesUnavailable(t *testing.T) {
 	}
 	for _, text := range []string{
 		"Managed jobs", "unavailable", "no managed job modes", "isolation_unavailable",
-		"check-tensor", "prepare-python", "check-image DIRECTORY --digest sha256:HEX",
+		"check-tensor", "prepare-python", "prepare-hf", "check-image DIRECTORY --digest sha256:HEX",
 	} {
 		if !strings.Contains(strings.ToLower(human), strings.ToLower(text)) {
 			t.Errorf("human output lacks %q: %q", text, human)

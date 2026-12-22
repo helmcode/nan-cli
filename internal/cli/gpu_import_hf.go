@@ -57,16 +57,26 @@ var (
 	importToken     = regexp.MustCompile(`^hf_[a-zA-Z0-9]{20,128}$`)
 )
 
-func (o gpuImportOptions) validate() error {
+type gpuHubFile struct {
+	Repo, Revision, File, RepoType string
+	UseToken                       bool
+}
+
+func (o gpuHubFile) validate(extension string) error {
+	switch o.RepoType {
+	case "model", "dataset", "space":
+	default:
+		return gpuInvalid("--repo-type must be model, dataset or space")
+	}
 	repo, err := gpuModel(o.Repo)
 	if err != nil || repo != o.Repo || gpuCredential.MatchString(o.Repo) || strings.Contains(o.Repo, "./") || strings.HasSuffix(repo, ".") {
-		return gpuInvalid("provide the exact Hugging Face OWNER/DATASET ID")
+		return gpuInvalid("provide the exact Hugging Face OWNER/REPO ID")
 	}
 	if !importCommit.MatchString(o.Revision) {
 		return gpuInvalid("--revision must be a full 40-character commit SHA")
 	}
-	if !strings.HasSuffix(o.File, ".jsonl") || len(o.File) > 512 || strings.Contains(o.File, "..") || gpuCredential.MatchString(o.File) {
-		return gpuInvalid("--file must name one relative .jsonl path")
+	if !strings.HasSuffix(o.File, extension) || len(o.File) > 512 || strings.Contains(o.File, "..") || gpuCredential.MatchString(o.File) {
+		return gpuInvalid("--file must name one relative " + extension + " path")
 	}
 	for _, part := range strings.Split(o.File, "/") {
 		if !importComponent.MatchString(part) || strings.HasSuffix(part, ".") {
@@ -76,16 +86,15 @@ func (o gpuImportOptions) validate() error {
 	return nil
 }
 
-func (o gpuImportOptions) run(a *app, c *cobra.Command, rt http.RoundTripper) error {
-	o.Revision = strings.ToLower(o.Revision)
-	if err := o.validate(); err != nil {
-		return err
+func (o gpuHubFile) read(ctx context.Context, rt http.RoundTripper, extension string, limit int64) ([]byte, error) {
+	if err := o.validate(extension); err != nil {
+		return nil, err
 	}
 	token := ""
 	if o.UseToken {
 		token = strings.TrimSpace(os.Getenv("HF_TOKEN"))
 		if !importToken.MatchString(token) {
-			return gpuInvalid("set HF_TOKEN locally to a scoped read token for this dataset")
+			return nil, gpuInvalid("set HF_TOKEN locally to a scoped read token for this repository")
 		}
 	}
 	if rt == nil {
@@ -93,11 +102,28 @@ func (o gpuImportOptions) run(a *app, c *cobra.Command, rt http.RoundTripper) er
 	}
 	client := &http.Client{Transport: rt, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(c.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	data, err := o.download(ctx, client, token)
+	data, err := o.download(ctx, client, token, limit)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" && bytes.Contains(data, []byte(token)) {
+		return nil, gpuProblem("hf_file_unverified", "file contains a possible access credential", nil)
+	}
+	return data, nil
+}
+
+func (o gpuImportOptions) run(a *app, c *cobra.Command, rt http.RoundTripper) error {
+	o.Revision = strings.ToLower(o.Revision)
+	file := gpuHubFile{Repo: o.Repo, Revision: o.Revision, File: o.File, RepoType: "dataset", UseToken: o.UseToken}
+	data, err := file.read(c.Context(), rt, ".jsonl", api.GPUChunkSize)
 	if err != nil {
 		return err
+	}
+	token := ""
+	if o.UseToken {
+		token = strings.TrimSpace(os.Getenv("HF_TOKEN"))
 	}
 	if err := validateGPUData(data); err != nil {
 		return gpuProblem("invalid_dataset", err.Error(), err)
@@ -148,8 +174,8 @@ type gpuImportFile struct {
 
 const importHub = "https://huggingface.co"
 
-func (o gpuImportOptions) download(ctx context.Context, client *http.Client, token string) ([]byte, error) {
-	metadata, err := o.fetch(ctx, client, importHub+"/api/datasets/"+o.Repo+"/revision/"+o.Revision+"?blobs=true", token, api.GPUChunkSize, false)
+func (o gpuHubFile) download(ctx context.Context, client *http.Client, token string, limit int64) ([]byte, error) {
+	metadata, err := o.fetch(ctx, client, importHub+"/api/"+o.RepoType+"s/"+o.Repo+"/revision/"+o.Revision+"?blobs=true", token, api.GPUChunkSize, false)
 	if err != nil {
 		return nil, err
 	}
@@ -158,33 +184,37 @@ func (o gpuImportOptions) download(ctx context.Context, client *http.Client, tok
 		Files []gpuImportFile `json:"siblings"`
 	}
 	if json.Unmarshal(metadata, &info) != nil || info.SHA != o.Revision {
-		return nil, gpuProblem("hf_revision_unverified", "could not verify dataset revision", nil)
+		return nil, gpuProblem("hf_revision_unverified", "could not verify the pinned Hub revision", nil)
 	}
 	var file *gpuImportFile
 	for i := range info.Files {
 		if info.Files[i].Name == o.File {
 			if file != nil {
-				return nil, gpuProblem("hf_file_unverified", "dataset file path is ambiguous", nil)
+				return nil, gpuProblem("hf_file_unverified", "repository file path is ambiguous", nil)
 			}
 			file = &info.Files[i]
 		}
 	}
-	if file == nil || file.Size <= 0 || file.Size > api.GPUChunkSize || file.LFS != nil && (file.LFS.Size != file.Size || len(file.LFS.SHA) != 64) {
-		return nil, gpuProblem("hf_file_unverified", "choose a nonempty .jsonl file with verified size up to 8 MiB at this revision", nil)
+	if file == nil || file.Size <= 0 || file.Size > limit || file.LFS != nil && (file.LFS.Size != file.Size || len(file.LFS.SHA) != 64) {
+		return nil, gpuProblem("hf_file_unverified", "choose a nonempty file within the size limit at this revision", nil)
 	}
-	data, err := o.fetch(ctx, client, importHub+"/datasets/"+o.Repo+"/resolve/"+o.Revision+"/"+o.File, token, file.Size, true)
+	prefix := "/" + o.RepoType + "s/"
+	if o.RepoType == "model" {
+		prefix = "/"
+	}
+	data, err := o.fetch(ctx, client, importHub+prefix+o.Repo+"/resolve/"+o.Revision+"/"+o.File, token, file.Size, true)
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) != file.Size || file.LFS != nil && fmt.Sprintf("%x", sha256.Sum256(data)) != file.LFS.SHA {
-		return nil, gpuProblem("hf_file_unverified", "downloaded file does not match the pinned dataset metadata", nil)
+		return nil, gpuProblem("hf_file_unverified", "downloaded file does not match the pinned file metadata", nil)
 	}
 	return data, nil
 }
 
 // Preserve credentials only for the exact same-origin Hub cache path.
 // A signed download URL never receives the bearer token or a Referer.
-func (o gpuImportOptions) redirect(u *url.URL) (bool, bool) {
+func (o gpuHubFile) redirect(u *url.URL) (bool, bool) {
 	if u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
 		return false, false
 	}
@@ -192,7 +222,7 @@ func (o gpuImportOptions) redirect(u *url.URL) (bool, bool) {
 	case "huggingface.co":
 		// The Hub can escape a nested filename as data%2Ftrain.jsonl.
 		// Path decodes exactly once, so a double-encoded slash cannot match.
-		return u.Path == "/api/resolve-cache/datasets/"+o.Repo+"/"+o.Revision+"/"+o.File, true
+		return u.Path == "/api/resolve-cache/"+o.RepoType+"s/"+o.Repo+"/"+o.Revision+"/"+o.File, true
 	case "cas-bridge.xethub.hf.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co", "cdn-lfs.huggingface.co":
 		return true, false
 	default:
@@ -200,8 +230,8 @@ func (o gpuImportOptions) redirect(u *url.URL) (bool, bool) {
 	}
 }
 
-func (o gpuImportOptions) fetch(ctx context.Context, client *http.Client, target, token string, limit int64, allowRedirect bool) ([]byte, error) {
-	failure := gpuProblem("hf_download_failed", "could not verify the Hugging Face download. Check dataset, file and revision", nil)
+func (o gpuHubFile) fetch(ctx context.Context, client *http.Client, target, token string, limit int64, allowRedirect bool) ([]byte, error) {
+	failure := gpuProblem("hf_download_failed", "could not verify the Hugging Face download. Check repository, file and revision", nil)
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
@@ -233,7 +263,7 @@ func (o gpuImportOptions) fetch(ctx context.Context, client *http.Client, target
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404 {
-			return nil, gpuProblem("hf_access_required", "check dataset, revision and file. For private or gated datasets obtain access and pass --use-hf-token", nil)
+			return nil, gpuProblem("hf_access_required", "check repository, revision and file. For private or gated files obtain access and pass --use-hf-token", nil)
 		}
 		if resp.StatusCode != 200 || resp.ContentLength > limit {
 			return nil, failure

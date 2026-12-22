@@ -116,3 +116,11 @@ func TestGPUCheckpointGuardErrors(t *testing.T) {
 	wantAll(t, "duplicate", d, "checkpoint_already_resumed")
 	wantAll(t, "duplicate", human, "nan gpu jobs ls")
 }
+
+func TestGPUCheckpointDifferentPins(t *testing.T) {
+	const offer = `{"id":"` + gpuID + `","max_cost_micros":342000,"job":{"kind":"finetune","resume_from":"` + gpuID + `","resume_file":"` + checkpointFile + `","resume_step":27,"resume_fingerprint":"` + checkpointHash + `"}}`
+	for _, other := range []string{strings.Replace(offer, checkpointFile, gpuID, 1), strings.Replace(offer, `"resume_step":27`, `"resume_step":28`, 1), strings.Replace(offer, checkpointHash, strings.Repeat("a", 64), 1)} {
+		_, diag := gpuRefusal(t, "jobs quote finetune --resume-from "+gpuID+" --allow-stale-checkpoint --minutes 15 --json", 200, `{"currency":"eur","quotes":[`+offer+","+other+`]}`)
+		wantAll(t, "different resume pins", diag, "invalid_checkpoint")
+	}
+}
