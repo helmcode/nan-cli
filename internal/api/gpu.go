@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,14 +59,78 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
 	}
-	return nil, gpuError(resp)
+	return nil, gpuError(resp, path)
 }
 
-func gpuError(resp *http.Response) error {
+type GPUAlternative struct {
+	Region       string `json:"region"`
+	Spot         bool   `json:"spot"`
+	GPUCount     int    `json:"gpu_count"`
+	HourlyMicros int64  `json:"hourly_micros"`
+}
+
+func gpuAlternatives(items []json.RawMessage) []GPUAlternative {
+	var options []GPUAlternative
+	for _, item := range items {
+		var wire struct {
+			Region       string
+			Spot         *bool
+			GPUCount     int   `json:"gpu_count"`
+			HourlyMicros int64 `json:"hourly_micros"`
+		}
+		if json.Unmarshal(item, &wire) != nil || wire.Spot == nil || wire.GPUCount <= 0 || wire.HourlyMicros <= 0 ||
+			!slices.Contains([]string{"Africa", "Asia", "Europe", "Latam", "North America", "Oceania"}, wire.Region) {
+			continue
+		}
+		if slices.ContainsFunc(options, func(a GPUAlternative) bool { return a.Region == wire.Region && a.Spot == *wire.Spot }) {
+			continue
+		}
+		options = append(options, GPUAlternative{wire.Region, *wire.Spot, wire.GPUCount, wire.HourlyMicros})
+		if len(options) == 3 {
+			break
+		}
+	}
+	return options
+}
+
+func gpuError(resp *http.Response, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
-	var wire struct{ Error string }
+	var wire struct {
+		Error        string
+		ModelIssue   string `json:"model_issue"`
+		Alternatives []json.RawMessage
+	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
+	route, _, _ := strings.Cut(path, "?")
+	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
+		wire.Error == "no_capacity_for_hardware_floor" || wire.Error == "no_recovery_capacity")
+	outage := err.Status == http.StatusServiceUnavailable && wire.Error == "unavailable"
+	if (route == "/quotes" || route == "/jobs/quotes") && (capacityError || outage) {
+		err.GPUAlternatives = gpuAlternatives(wire.Alternatives)
+	}
+	if err.Status == http.StatusUnprocessableEntity && wire.Error == "variant_search_unavailable" {
+		err.Message = "variant search requires a public repository. Check the exact model ID and Hugging Face access with nan gpu check"
+		return err
+	}
+	if err.Status == http.StatusUnprocessableEntity && (route == "/model-info" || route == "/quotes") {
+		if wire.Error == "unsupported_weights" || wire.Error == "unsupported_model" {
+			switch wire.ModelIssue {
+			case "gguf_only":
+				err.Message = "only GGUF weights found. Open Quantizations in Dedicated GPU to look for a Safetensors version"
+			case "adapter_only":
+				err.Message = "this repository contains an adapter. Use the base model ID with --lora owner/adapter"
+			case "missing_weight_metadata":
+				err.Message = "could not verify weight sizes. Choose a Safetensors repository with complete file metadata"
+			case "missing_checkpoint":
+				err.Message = "no complete checkpoint found. Check the model ID or open Quantizations in Dedicated GPU"
+			}
+			if err.Message != "" {
+				err.GPUModelIssue = wire.ModelIssue
+				return err
+			}
+		}
+	}
 	switch wire.Error {
 	case "gpu_cli_approval_required":
 		// Older servers can still return a session code during a rollout.

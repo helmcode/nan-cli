@@ -252,6 +252,13 @@ with code 1 and prints one JSON object to stderr. Branch on `error` and use
 ```
 
 - For `quote_expired`, obtain a new quote and ask for approval again.
+- Capacity errors on inference and job quotes may include up to three
+  `alternatives` with `region`, `spot`, `gpu_count` and estimated total
+  `hourly_micros` in EUR. Confirm any region or Spot change, then request a
+  fresh quote with `--region` and `--spot=true` or `--spot=false`. Nothing
+  is reserved. Review the new total and obtain approval before launch.
+- On model checks and inference quotes, use the optional `model_issue` and
+  `message` to correct the repository or pass an adapter with `--lora`.
 - For `launch_outcome_unknown`, billing may already have started. Check
   `nan gpu status --json` or `nan gpu jobs ls --json` before any retry.
 - For `key_outcome_unknown`, check `nan gpu keys ls --json`. A key may have

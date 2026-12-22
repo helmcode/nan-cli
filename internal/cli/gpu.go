@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/helmcode/nan-cli/internal/runs"
 	"github.com/helmcode/nan-cli/internal/session"
 )
@@ -126,7 +127,37 @@ func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
 	if q.Minutes < 5 || q.Minutes > 120 {
 		return gpuInvalid("set --minutes between 5 and 120")
 	}
-	return gpuQuery(ctx, a, path+"/quotes?regions=2", q)
+	err := gpuQuery(ctx, a, path+"/quotes?regions=2", q)
+	var refusal *api.Error
+	if !errors.As(err, &refusal) || len(refusal.GPUAlternatives) == 0 {
+		return err
+	}
+	if refusal.Status == http.StatusServiceUnavailable && !q.Spot {
+		refusal.GPUAlternatives = nil
+		return err
+	}
+	reason := "requested GPU capacity unavailable"
+	switch refusal.GPUCode {
+	case "no_recovery_capacity":
+		reason = "automatic replacement unavailable for this selection"
+	case "no_capacity_for_hardware_floor":
+		reason = "no available GPUs meet the model's hardware requirements in this selection"
+	case "unavailable":
+		reason = "Spot pricing temporarily unavailable"
+	}
+	refusal.Message = reason + ". Alternatives are estimates only. Request a new quote and review the total before launch"
+	if a.p.JSONMode() {
+		return err
+	}
+	var choices strings.Builder
+	for _, option := range refusal.GPUAlternatives {
+		label := "GPU"
+		if option.GPUCount > 1 {
+			label = "GPUs"
+		}
+		fmt.Fprintf(&choices, "\n  --region %q --spot=%t    %d %s    %s/hr total", option.Region, option.Spot, option.GPUCount, label, gpuEUR(option.HourlyMicros))
+	}
+	return fmt.Errorf("%w%s", err, choices.String())
 }
 
 func (g gpuCommands) model(quote bool) *cobra.Command {

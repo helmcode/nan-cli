@@ -14,9 +14,11 @@ import (
 // person, so the message is passed on as it came; only an answer without one
 // is described by its status.
 type Error struct {
-	GPUCode string
-	Status  int
-	Message string
+	GPUCode         string
+	GPUModelIssue   string
+	GPUAlternatives []GPUAlternative
+	Status          int
+	Message         string
 }
 
 func (e *Error) Error() string {
