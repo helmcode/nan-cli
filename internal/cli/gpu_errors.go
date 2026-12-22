@@ -65,9 +65,11 @@ func gpuJSONRequested(cmd *cobra.Command, args []string) bool {
 }
 
 type gpuDiagnostic struct {
-	Code    string `json:"error"`
-	Message string `json:"message"`
-	Status  int    `json:"status,omitempty"`
+	Code         string               `json:"error"`
+	Message      string               `json:"message"`
+	Status       int                  `json:"status,omitempty"`
+	Alternatives []api.GPUAlternative `json:"alternatives,omitempty"`
+	ModelIssue   string               `json:"model_issue,omitempty"`
 }
 
 type gpuReportedError struct {
@@ -103,21 +105,24 @@ func gpuFailure(err error) gpuDiagnostic {
 		d.Status = status
 		return d
 	case errors.Is(err, session.ErrNotLoggedIn):
-		return gpuDiagnostic{"not_logged_in", "run nan auth login", 0}
+		return gpuDiagnostic{Code: "not_logged_in", Message: "run nan auth login"}
 	case errors.Is(err, api.ErrSessionExpired):
-		return gpuDiagnostic{"session_expired", "session expired, run nan auth login", 401}
+		return gpuDiagnostic{Code: "session_expired", Message: "session expired, run nan auth login", Status: 401}
 	case remote != nil && remote.GPUCode != "":
-		return gpuDiagnostic{remote.GPUCode, remote.Message, status}
+		return gpuDiagnostic{
+			Code: remote.GPUCode, Message: remote.Message, Status: status,
+			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue,
+		}
 	case errors.Is(err, context.Canceled):
-		return gpuDiagnostic{"cancelled", "request cancelled, verify GPU status", 0}
+		return gpuDiagnostic{Code: "cancelled", Message: "request cancelled, verify GPU status"}
 	case errors.Is(err, context.DeadlineExceeded):
-		return gpuDiagnostic{"timeout", "request timed out, verify GPU status", 0}
+		return gpuDiagnostic{Code: "timeout", Message: "request timed out, verify GPU status"}
 	case errors.Is(err, api.ErrUnreachable):
-		return gpuDiagnostic{"unreachable", "could not reach nan.builders, check your connection and GPU status", 0}
+		return gpuDiagnostic{Code: "unreachable", Message: "could not reach nan.builders, check your connection and GPU status"}
 	case errors.As(err, &flag):
-		return gpuDiagnostic{"invalid_arguments", "check the command arguments with --help", 0}
+		return gpuDiagnostic{Code: "invalid_arguments", Message: "check the command arguments with --help"}
 	default:
-		return gpuDiagnostic{"gpu_request_failed", "GPU command could not be completed. Check nan gpu status before retrying", status}
+		return gpuDiagnostic{Code: "gpu_request_failed", Message: "GPU command could not be completed. Check nan gpu status before retrying", Status: status}
 	}
 }
 
