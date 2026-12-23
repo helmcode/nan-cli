@@ -86,7 +86,8 @@ func (o gpuHubFile) validate(extension string) error {
 	return nil
 }
 
-func (o gpuHubFile) read(ctx context.Context, rt http.RoundTripper, extension string, limit int64) ([]byte, error) {
+// read updates File to the verified relative path selected for a chat tokenizer.
+func (o *gpuHubFile) read(ctx context.Context, rt http.RoundTripper, extension string, limit int64) ([]byte, error) {
 	if err := o.validate(extension); err != nil {
 		return nil, err
 	}
@@ -174,7 +175,7 @@ type gpuImportFile struct {
 
 const importHub = "https://huggingface.co"
 
-func (o gpuHubFile) download(ctx context.Context, client *http.Client, token string, limit int64) ([]byte, error) {
+func (o *gpuHubFile) download(ctx context.Context, client *http.Client, token string, limit int64) ([]byte, error) {
 	metadata, err := o.fetch(ctx, client, importHub+"/api/"+o.RepoType+"s/"+o.Repo+"/revision/"+o.Revision+"?blobs=true", token, api.GPUChunkSize, false)
 	if err != nil {
 		return nil, err
@@ -186,14 +187,37 @@ func (o gpuHubFile) download(ctx context.Context, client *http.Client, token str
 	if json.Unmarshal(metadata, &info) != nil || info.SHA != o.Revision {
 		return nil, gpuProblem("hf_revision_unverified", "could not verify the pinned Hub revision", nil)
 	}
-	var file *gpuImportFile
+	// Match the managed training worker. Only absence in the pinned
+	// manifest allows the compatibility file. Never retry a failed root.
+	tokenizer := o.RepoType == "model" && o.File == "tokenizer.json"
+	var file, compat *gpuImportFile
 	for i := range info.Files {
-		if info.Files[i].Name == o.File {
-			if file != nil {
-				return nil, gpuProblem("hf_file_unverified", "repository file path is ambiguous", nil)
-			}
-			file = &info.Files[i]
+		candidate := &info.Files[i]
+		var slot **gpuImportFile
+		switch {
+		case candidate.Name == o.File:
+			slot = &file
+		case tokenizer && candidate.Name == "tokenizer-compat/tokenizer.json":
+			slot = &compat
+		default:
+			continue
 		}
+		if *slot != nil {
+			return nil, gpuProblem("hf_file_unverified", "repository file path is ambiguous", nil)
+		}
+		*slot = candidate
+	}
+	if tokenizer {
+		if file == nil {
+			file = compat
+		}
+		if file == nil {
+			return nil, gpuProblem("hf_tokenizer_missing", "expected tokenizer.json or tokenizer-compat/tokenizer.json at this revision", nil)
+		}
+		if file.Size <= 0 || file.Size > limit {
+			return nil, gpuProblem("hf_tokenizer_size", "the pinned tokenizer must be nonempty and at most 128 MiB", nil)
+		}
+		o.File = file.Name
 	}
 	if file == nil || file.Size <= 0 || file.Size > limit || file.LFS != nil && (file.LFS.Size != file.Size || len(file.LFS.SHA) != 64) {
 		return nil, gpuProblem("hf_file_unverified", "choose a nonempty file within the size limit at this revision", nil)
@@ -223,7 +247,7 @@ func (o gpuHubFile) redirect(u *url.URL) (bool, bool) {
 		// The Hub can escape a nested filename as data%2Ftrain.jsonl.
 		// Path decodes exactly once, so a double-encoded slash cannot match.
 		return u.Path == "/api/resolve-cache/"+o.RepoType+"s/"+o.Repo+"/"+o.Revision+"/"+o.File, true
-	case "cas-bridge.xethub.hf.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co", "cdn-lfs.huggingface.co":
+	case "us.aws.cdn.hf.co", "us.gcp.cdn.hf.co", "cas-bridge.xethub.hf.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co", "cdn-lfs.huggingface.co":
 		return true, false
 	default:
 		return false, false

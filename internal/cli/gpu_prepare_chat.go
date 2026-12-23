@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,10 @@ type chatStats struct {
 	P95        int    `json:"p95_tokens"`
 	Max        int    `json:"max_tokens"`
 	Revision   string `json:"tokenizer_revision,omitempty"`
+	Path       string `json:"tokenizer_path,omitempty"`
+	SHA256     string `json:"tokenizer_sha256,omitempty"`
+	Size       int    `json:"tokenizer_bytes,omitempty"`
+	Format     string `json:"format,omitempty"`
 	Written    bool   `json:"written"`
 }
 
@@ -68,9 +73,15 @@ func (g gpuCommands) prepareChat() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "prepare-chat OWNER/MODEL", Short: "Check conversations and prepare assistant-only LoRA training locally",
 		Long: `Read JSONL rows containing messages with role and content. Use alternating
-user and assistant turns with optional initial system (except Gemma).
+user and assistant turns. ChatML permits consecutive initial system messages.
+Llama 3 permits one initial system message and Gemma permits none.
+Use chatml-empty-think only when the serving prompt adds <think></think>
+immediately before each answer. Leave that prefix out of assistant content.
+Only answer text is supervised, excluding the prefix and end marker.
 Choose the exact static layout for your base model. The CLI downloads only
-tokenizer.json at the supplied commit and runs no Hub templates or code.
+tokenizer.json or, if absent, tokenizer-compat/tokenizer.json at the supplied
+commit and runs no Hub templates or code. JSON reports path, revision, size
+and SHA-256. Check these against the intended model before training.
 Requires tokenizers in a trusted Python 3.10+ environment visible to python3 -I.
 No upload or GPU rental. Preview aggregate lengths and mask counts, then
 use --out to save private training text and spans. Use the same base
@@ -78,8 +89,8 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 		Example:     "  nan gpu jobs prepare-chat owner/model --revision SHA --format chatml --input train.jsonl --validation valid.jsonl --out ready.jsonl --json",
 		Annotations: map[string]string{"local-only": "true"}, Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			if limit < 32 || limit > 2048 || (format != "chatml" && format != "llama3" && format != "gemma") {
-				return gpuInvalid("choose --format chatml, llama3 or gemma and a sequence length of 32 to 2048")
+			if limit < 32 || limit > 2048 || (format != "chatml" && format != "chatml-empty-think" && format != "llama3" && format != "gemma") {
+				return gpuInvalid("choose --format chatml, chatml-empty-think, llama3 or gemma and a sequence length of 32 to 2048")
 			}
 			train, err := readGPURegularFile(input, api.GPUChunkSize)
 			if err != nil || len(train) == 0 {
@@ -101,7 +112,8 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 			if err != nil {
 				return err
 			}
-			s.Revision = source.Revision
+			s.Revision, s.Path, s.Size, s.Format = source.Revision, source.File, len(tok), format
+			s.SHA256 = fmt.Sprintf("%x", sha256.Sum256(tok))
 			if out != "" {
 				if err := gpuSave(out, func(f *os.File) error { _, err := f.Write(data); return err }); err != nil {
 					return err
@@ -112,6 +124,7 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 			if p.JSONMode() {
 				return p.JSON(s)
 			}
+			p.Line(fmt.Sprintf("Tokenizer %s · %d bytes · SHA-256 %s", s.Path, s.Size, s.SHA256))
 			p.Line(fmt.Sprintf("Train %d · validation %d · supervised tokens %d · P50 %d · P95 %d · max %d", s.Train, s.Validation, s.Labels, s.P50, s.P95, s.Max))
 			if s.Written {
 				p.Line("Saved locally. Upload separately with nan gpu jobs upload.")
@@ -126,7 +139,7 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 	f.BoolVar(&source.UseToken, "use-hf-token", false, "use a local read token for restricted Hub access")
 	f.StringVar(&input, "input", "", "training conversations in JSONL")
 	f.StringVar(&valid, "validation", "", "optional held-out conversations in JSONL")
-	f.StringVar(&format, "format", "", "chatml, llama3 or gemma")
+	f.StringVar(&format, "format", "", "chatml, chatml-empty-think, llama3 or gemma")
 	f.IntVar(&limit, "sequence-length", 512, "maximum tokens, no truncation")
 	f.StringVar(&out, "out", "", "new local JSONL file")
 	return cmd

@@ -25,6 +25,9 @@ def render(line, fmt, split):
     messages = row["messages"]
     if type(messages) is not list or not 2 <= len(messages) <= 129:
         raise ValueError()
+    empty_think = fmt == "chatml-empty-think"
+    if empty_think:
+        fmt = "chatml"
     text, prefix, middle, suffix = FORMATS[fmt]
     spans = []
     expected = "user"
@@ -34,7 +37,9 @@ def render(line, fmt, split):
         role, value = msg["role"], msg["content"]
         if not isinstance(value, str) or not value.strip() or "\0" in value or any(tag.strip() in value for tag in FORMATS[fmt] if tag.strip()):
             raise ValueError()
-        if role == "system" and not i and fmt != "gemma":
+        if role == "system" and fmt != "gemma" and (
+            not i or (fmt == "chatml" and messages[i - 1]["role"] == "system")
+        ):
             pass
         elif role == expected:
             expected = "assistant" if role == "user" else "user"
@@ -43,6 +48,10 @@ def render(line, fmt, split):
         name = "model" if role == "assistant" and fmt == "gemma" else role
         text += prefix + name + middle
         if role == "assistant":
+            if empty_think:
+                if "<think>" in value or "</think>" in value:
+                    raise ValueError()
+                text += "<think></think>"
             spans.append((len(text), len(text) + len(value)))
         text += value + suffix + ("" if fmt == "llama3" else "\n")
     if expected != "user" or not spans:
@@ -82,7 +91,9 @@ def run():
     tokenizer = Tokenizer.from_str(stream.read(n).decode("utf8"))
     tokenizer.no_padding()
     tokenizer.no_truncation()
-    for tag in FORMATS[fmt]:
+    markers = (FORMATS["chatml"] + ("<think>", "</think>")
+               if fmt == "chatml-empty-think" else FORMATS[fmt])
+    for tag in markers:
         if tag.strip() and tokenizer.token_to_id(tag.strip()) is None:
             print("template")
             return
