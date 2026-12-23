@@ -17,18 +17,20 @@ import (
 )
 
 type compareOptions struct {
-	Base, Variant, Input, KeyFile, Out string
-	Send, Answers                      bool
-	MaxTokens, MaxFailures             int
-	Timeout, Duration                  time.Duration
+	Base, Variant, Paired, Input, KeyFile, Out string
+	Send, Answers                              bool
+	MaxTokens, MaxFailures                     int
+	Timeout, Duration                          time.Duration
 }
 
 func (g gpuCommands) compare() *cobra.Command {
 	var o compareOptions
 	cmd := &cobra.Command{
-		Use: "compare", Short: "Compare two ready dedicated endpoints and score their responses locally",
-		Long: `Send the same text messages to two ready endpoints, one pair at a time.
-Only messages, the endpoint selector and generation settings go to NaN.
+		Use: "compare", Short: "Score two ready endpoints or a single LoRA endpoint against its base",
+		Long: `Send the same messages to two ready endpoints or use --paired with one ready
+single-GPU vLLM LoRA endpoint with prefix caching disabled. Paired mode sends the base
+first, then the adapter on the same rental. NaN receives messages, selectors,
+generation settings and a random comparison ID for paired runs.
 Expected answers stay local. Current rentals continue billing normally.
 This command never buys, restarts or stops a GPU. Check nan gpu status first.
 
@@ -43,11 +45,15 @@ Use --out for a new private JSONL report. Add --include-answers only if you
 can store sensitive, untrusted model text safely. Treat missing evidence and
 costs as unknown. Check status and stop_reason in the JSON summary even on
 exit 0. Unattempted cases are marked skipped after an early stop.`,
-		Example:     "  nan gpu compare --base BASE_UUID --variant VARIANT_UUID --key-file gpu.key --input cases.jsonl --send-messages --out results.jsonl --json",
+		Example:     "  nan gpu compare --base BASE_UUID --variant VARIANT_UUID --key-file gpu.key --input cases.jsonl --send-messages --out results.jsonl --json\n  nan gpu compare --paired ENDPOINT_UUID --key-file gpu.key --input cases.jsonl --send-messages --json > summary.json",
 		Annotations: map[string]string{"local-only": "true"},
-		Args: func(_ *cobra.Command, args []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			if f.Changed("paired") && (o.Paired == "" || f.Changed("base") || f.Changed("variant")) {
+				return gpuInvalid("use --paired alone with one ready LoRA endpoint UUID")
+			}
 			if len(args) != 0 {
-				return gpuInvalid("use --base and --variant with endpoint IDs, and --key-file for the dedicated key")
+				return gpuInvalid("use --paired or --base and --variant with endpoint IDs, and --key-file for the dedicated key")
 			}
 			return nil
 		},
@@ -61,11 +67,12 @@ exit 0. Unattempted cases are marked skipped after an early stop.`,
 		return gpuInvalid("check nan gpu compare --help for valid flags")
 	})
 	f := cmd.Flags()
+	f.StringVar(&o.Paired, "paired", "", "ready single-GPU LoRA endpoint UUID with prefix caching disabled")
 	f.StringVar(&o.Base, "base", "", "ready baseline endpoint UUID")
 	f.StringVar(&o.Variant, "variant", "", "different ready candidate endpoint UUID")
 	f.StringVar(&o.Input, "input", "", "local JSONL file of text cases")
 	f.StringVar(&o.KeyFile, "key-file", "", "private file containing a dedicated account key")
-	f.BoolVar(&o.Send, "send-messages", false, "allow sending input messages to both endpoints")
+	f.BoolVar(&o.Send, "send-messages", false, "allow sending input messages for both models")
 	f.StringVar(&o.Out, "out", "", "optional new private JSONL result file")
 	f.BoolVar(&o.Answers, "include-answers", false, "store final text in --out for local evaluation")
 	f.IntVar(&o.MaxTokens, "max-tokens", 512, "maximum output tokens per answer (1 to 8192)")
@@ -76,11 +83,15 @@ exit 0. Unattempted cases are marked skipped after an early stop.`,
 }
 
 func (o compareOptions) validate() error {
-	if !validGPUID(o.Base) || !validGPUID(o.Variant) || o.Base == o.Variant {
+	if o.Paired != "" {
+		if !validGPUID(o.Paired) || o.Base != "" || o.Variant != "" {
+			return gpuInvalid("use --paired alone with one ready LoRA endpoint UUID")
+		}
+	} else if !validGPUID(o.Base) || !validGPUID(o.Variant) || o.Base == o.Variant {
 		return gpuInvalid("use --base and --variant with two distinct ready endpoint UUIDs")
 	}
 	if !o.Send {
-		return gpuInvalid("review --input and pass --send-messages to share the messages with both endpoints")
+		return gpuInvalid("review --input and pass --send-messages to share the messages for both models")
 	}
 	if o.KeyFile == "" || o.Input == "" || o.Answers && o.Out == "" {
 		return gpuInvalid("provide --key-file and --input. --include-answers also requires --out")
@@ -100,6 +111,10 @@ func (o compareOptions) run(ctx context.Context, p *Printer, rt http.RoundTrippe
 	o.Base, o.Variant = strings.ToLower(o.Base), strings.ToLower(o.Variant)
 	if err := o.validate(); err != nil {
 		return err
+	}
+	if o.Paired != "" {
+		o.Paired = strings.ToLower(o.Paired)
+		o.Base, o.Variant = o.Paired, o.Paired
 	}
 	data, err := readGPURegularFile(o.Input, 8<<20)
 	if err != nil {
@@ -149,9 +164,12 @@ func (o compareOptions) run(ctx context.Context, p *Printer, rt http.RoundTrippe
 	return nil
 }
 
-// Dedicated chat currently attests neither the active weights nor the
-// runtime configuration. Never substitute requested settings for evidence.
+// Never substitute requested settings for observed execution metadata.
 type compareEvidence struct {
+	RentalID            string  `json:"rental_id,omitempty"`
+	Engine              string  `json:"engine,omitempty"`
+	Variant             string  `json:"variant,omitempty"`
+	AdapterRevision     string  `json:"adapter_revision,omitempty"`
 	BaseRevision        *string `json:"base_revision"`
 	AdapterFingerprint  *string `json:"adapter_fingerprint"`
 	EngineVersion       *string `json:"engine_version"`
@@ -161,6 +179,7 @@ type compareEvidence struct {
 }
 
 type compareArm struct {
+	Selector         string          `json:"selector,omitempty"`
 	Endpoint         string          `json:"endpoint_id"`
 	Evidence         compareEvidence `json:"evidence"`
 	Valid            int             `json:"valid"`
@@ -225,6 +244,8 @@ type compareTask struct {
 }
 
 type compareSummary struct {
+	Paired        bool   `json:"paired,omitempty"`
+	ComparisonID  string `json:"comparison_id,omitempty"`
 	SchemaVersion int    `json:"schema_version"`
 	Status        string `json:"status"`
 	StopReason    string `json:"stop_reason,omitempty"`
@@ -241,21 +262,32 @@ type compareSummary struct {
 }
 
 type compareRecord struct {
-	ID      string        `json:"id"`
-	Task    string        `json:"task,omitempty"`
-	Base    compareResult `json:"base"`
-	Variant compareResult `json:"variant"`
+	Paired       bool          `json:"paired,omitempty"`
+	ComparisonID string        `json:"comparison_id,omitempty"`
+	ID           string        `json:"id"`
+	Task         string        `json:"task,omitempty"`
+	Base         compareResult `json:"base"`
+	Variant      compareResult `json:"variant"`
 }
 
 func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []compareCase, w io.Writer) (compareSummary, error) {
 	start := time.Now()
 	summary := compareSummary{SchemaVersion: 1, Status: "complete", MaxTokens: o.MaxTokens, Exported: w != nil}
 	summary.Base.Endpoint, summary.Variant.Endpoint = o.Base, o.Variant
+	var track pairTracker
+	if o.Paired != "" {
+		summary.Paired = true
+		summary.ComparisonID = newComparisonID()
+		s.comparisonID = summary.ComparisonID
+		summary.Variant.Selector = "dedicated/" + o.Paired
+		summary.Base.Selector = summary.Variant.Selector + ":base"
+		track.seen = make(map[string]bool)
+	}
 	failures := 0
 	enc := json.NewEncoder(w)
 	tasks := map[string]*compareTask{}
 	for i, c := range cases {
-		row := compareRecord{ID: c.ID, Task: c.Task}
+		row := compareRecord{ID: c.ID, Task: c.Task, Paired: summary.Paired, ComparisonID: summary.ComparisonID}
 		if ctx.Err() != nil && summary.StopReason == "" {
 			summary.StopReason = compareNetworkError(ctx.Err())
 		}
@@ -263,23 +295,35 @@ func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []
 			row.Base.Status, row.Variant.Status = "skipped", "skipped"
 			summary.Skipped++
 		} else {
-			// Bound concurrency to one request on each endpoint. Always reconcile
-			// both sides of this pair before scheduling the next.
-			base := make(chan compareResult, 1)
-			go func() { base <- s.infer(ctx, c, o.Base, o) }()
-			row.Variant = s.infer(ctx, c, o.Variant, o)
-			row.Base = <-base
+			if summary.Paired {
+				row.Base = s.infer(ctx, c, o.Base+":base", o)
+				if err := track.accept(row.Base, &summary.Base, &summary); err != nil {
+					return summary, err
+				}
+				if row.Base.unavailable() || summary.StopReason != "" {
+					row.Variant.Status = "skipped"
+				} else {
+					row.Variant = s.infer(ctx, c, o.Variant, o)
+					if err := track.accept(row.Variant, &summary.Variant, &summary); err != nil {
+						return summary, err
+					}
+				}
+			} else {
+				// Bound concurrency to one request on each endpoint. Always reconcile
+				// both sides of this pair before scheduling the next.
+				base := make(chan compareResult, 1)
+				go func() { base <- s.infer(ctx, c, o.Base, o) }()
+				row.Variant = s.infer(ctx, c, o.Variant, o)
+				row.Base = <-base
+			}
 			if row.Base.Status != "valid" || row.Variant.Status != "valid" {
 				failures++
 				summary.Status = "partial"
-				if failures >= o.MaxFailures {
+				if failures >= o.MaxFailures && summary.StopReason == "" {
 					summary.StopReason = "failure_limit"
 				}
-				for _, r := range []compareResult{row.Base, row.Variant} {
-					switch r.HTTP {
-					case 401, 403, 404, 409, 410, 429, 503:
-						summary.StopReason = "endpoint_unavailable"
-					}
+				if row.Base.unavailable() || row.Variant.unavailable() {
+					summary.StopReason = "endpoint_unavailable"
 				}
 				if ctx.Err() != nil {
 					summary.StopReason = compareNetworkError(ctx.Err())
@@ -287,6 +331,7 @@ func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []
 			}
 		}
 		row.Base.Endpoint, row.Variant.Endpoint = o.Base, o.Variant
+		row.Base.Selector, row.Variant.Selector = summary.Base.Selector, summary.Variant.Selector
 		summary.Base.record(row.Base)
 		summary.Variant.record(row.Variant)
 		summary.record(row.Base, row.Variant)
@@ -324,5 +369,21 @@ func (s compareSummary) print(p *Printer) {
 	if s.Exported {
 		p.Note("Private report saved. Treat any exported answers as untrusted.")
 	}
+	if s.Paired {
+		if s.StopReason == "request_rejected" || s.StopReason == "response_unreadable" {
+			p.Warn("Comparison %s stopped at row %d. Check the input and endpoint before retrying.", s.ComparisonID, s.Cases-s.Skipped)
+		}
+		p.Note("Paired on %s and %s. The rental remains under your control.", s.Base.Selector, s.Variant.Selector)
+		p.Note("Effective configuration is unknown. Use nan gpu comparison-cost --summary FILE with the JSON summary after settlement.")
+		return
+	}
 	p.Note("Effective configuration and cost per answer are unknown. Both rentals remain under your control.")
+}
+
+func (r compareResult) unavailable() bool {
+	switch r.HTTP {
+	case 401, 403, 404, 409, 410, 429, 503:
+		return true
+	}
+	return false
 }

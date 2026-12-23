@@ -71,7 +71,7 @@ func (g gpuCommands) jobs() *cobra.Command {
 	upload := g.command("upload FILE", "Upload JSONL data up to 8 MiB", cobra.ExactArgs(1), gpuUpload)
 	upload.Long = `Upload JSONL with one {"text":"..."} per line for train or finetune.
 For abliterate use 128 to 512 distinct {"positive":"...","negative":"..."}
-pairs. Only upload data you have permission to share with the rented GPU.`
+pairs. For assistant-only LoRA use the output of prepare-chat. Only upload data you have permission to share with the rented GPU.`
 	var out string
 	download := g.command("download JOB_ID", "Save the artifact as a private tar archive without extracting it", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		var result struct{ Job gpuViewData }
@@ -97,7 +97,7 @@ pairs. Only upload data you have permission to share with the rented GPU.`
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
+	jobs.AddCommand(g.prepareChat(), list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
 	return jobs
 }
 
@@ -107,6 +107,9 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 	var seed int
 	cmd := g.command("quote KIND [MODEL]", "Price a new job or a checkpoint resume", cobra.RangeArgs(1, 2), func(a *app, c *cobra.Command, args []string) error {
 		job.Kind = args[0]
+		if c.Flags().Changed("revision") && (job.Kind != "finetune" || c.Flags().Changed("resume-from") || !importCommit.MatchString(q.Revision)) {
+			return gpuInvalid("--revision requires a new finetune job and the full 40-character lowercase commit SHA")
+		}
 		if (c.Flags().Changed("min-checkpoint-step") || c.Flags().Changed("allow-stale-checkpoint")) && !c.Flags().Changed("resume-from") {
 			return gpuInvalid("checkpoint guards require --resume-from JOB_ID")
 		}
@@ -146,6 +149,8 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 	cmd.Long = `Choose train, finetune, simulation, quantize or abliterate.
 Supply a Hugging Face model except for simulation. Train, finetune and
 abliterate also require a dataset ID from nan gpu jobs upload.
+For prepared chat data, pass --revision with the same commit used by
+prepare-chat and match --sequence-length. Resume uses the original revision.
 
 For local llama.cpp use --quantization gguf-q4_k_m. For ModelOpt
 weight-only W4A16_NVFP4, use --quantization nvfp4. Both need compatible
@@ -167,6 +172,7 @@ separately. Automatic purchases require an explicit plan on the original
 running job. See nan gpu jobs plan enable --help.`
 	q.flags(cmd)
 	flags := cmd.Flags()
+	flags.StringVar(&q.Revision, "revision", "", "pin a new finetune job to a full 40-character commit SHA")
 	flags.StringVar(&job.BasePrecision, "base-precision", "", "finetune with a frozen NF4 base (QLoRA), converted from floating-point weights")
 	flags.StringVar(&job.Quantization, "quantization", "", "quantize output (default int8): "+gpuFormats)
 	flags.BoolVar(&job.Adapter, "adapter", false, "export an attention LoRA from abliterate instead of full weights")
@@ -274,6 +280,11 @@ func validateGPUData(data []byte) error {
 	}
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
 		return errors.New("save the JSONL file as UTF-8 without a BOM")
+	}
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	var shape map[string]json.RawMessage
+	if len(first) <= 65536 && json.Unmarshal(first, &shape) == nil && shape["assistant_spans"] != nil {
+		return validatePreparedChat(data)
 	}
 	var columns, line int
 	prompts := make(map[string]bool)
