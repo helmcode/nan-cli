@@ -28,6 +28,7 @@ import (
 
 const (
 	gpuIsolatedBundleLimit       = 2 << 20
+	gpuIsolatedDockerLimit       = 8 << 20
 	gpuIsolatedOutputLimit       = 1 << 20
 	gpuIsolatedPacketLimit       = 64<<20 + 128<<10
 	gpuIsolatedTimeout           = 70
@@ -174,8 +175,8 @@ func (g gpuCommands) isolatedQuote() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if len(payload) > gpuIsolatedBundleLimit {
-			return gpuProblem("bundle_too_large", "the bundle must be at most 2 MiB", nil)
+		if runtimeName == "docker" && len(payload) > gpuIsolatedDockerLimit {
+			return oversizedDocker()
 		}
 		sum := sha256.Sum256(payload)
 		hash := hex.EncodeToString(sum[:])
@@ -208,9 +209,9 @@ or nan gpu jobs prepare-hf. Review the source and input before uploading.
 The Python runtime includes PyTorch and CUDA.
 Or use --image DIRECTORY --digest sha256:HEX with an offline Linux amd64
 app-v1 OCI or Docker schema 2 layout containing an executable /app/job. The
-CLI verifies and packs the image locally before sending the bundle. Both
-bundles must be at most 2 MiB decoded (about 2.8 MiB as base64 in the
-request).
+CLI verifies and packs the image locally before sending the bundle. Use
+nan gpu jobs pull-image for a pinned registry image. Before base64, the
+limit is 2 MiB for Python or 8 MiB for Docker including packet framing.
 
 Requesting a quote uploads the bundle for validation and pricing but does not
 reserve a GPU. Review the runtime, GPU, coarse region, hourly and maximum
@@ -224,6 +225,10 @@ untrusted bytes and is never rendered. No automatic retry charges.
 	cmd.Example = `  nan gpu jobs isolated quote --python bundle.json --json
   nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json`
 	return cmd
+}
+
+func oversizedDocker() error {
+	return gpuProblem("bundle_too_large", "the packed Docker application must be at most 8 MiB including framing", nil)
 }
 
 func readIsolatedPythonBundle(path string) ([]byte, error) {

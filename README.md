@@ -219,6 +219,58 @@ can contain up to 1 MiB. The encoded bundle must fit in 2 MiB. Check hosted
 runtime availability with `nan gpu jobs capabilities`. Keep bundles separate
 from the dataset uploader.
 
+### Pull a pinned image for an isolated job
+
+Use a trusted Linux or macOS machine with Python 3.10+ and a private working
+directory. Get the digest of **one linux/amd64 manifest** from a trusted source.
+Replace `HEX` with its 64 lowercase hex characters. Tags and multi-platform
+indexes are rejected.
+
+```bash
+nan gpu jobs pull-image ghcr.io/owner/image@sha256:HEX --out ./layout --json
+nan gpu jobs check-image ./layout --digest sha256:HEX --json
+```
+
+`pull-image` downloads over HTTPS from Docker Hub (`docker.io`), GHCR
+(`ghcr.io`) or Quay (`quay.io`). It verifies each digest and writes a new
+private `blobs/sha256` layout. `check-image` repeats the checks offline.
+Neither command requires a Docker daemon, signs in to NaN, executes the
+image or spends credit.
+
+For a private pull, add `--auth-file ./registry.json` to `pull-image`.
+Create this file with permissions `0600` and one `auths` entry keyed by
+the exact registry name. Use the base64 encoding of `username:read_token`.
+Base64 is reversible. Keep the file out of Git and the image.
+
+```json
+{"auths":{"ghcr.io":{"auth":"BASE64_OF_USERNAME_COLON_READ_TOKEN"}}}
+```
+
+Only the registry's predefined token service receives these credentials.
+The CLI requests pull access to the named repository. It sends no
+authorization headers to storage redirects or NaN. Credential helpers,
+implicit Docker credentials and proxy settings are ignored.
+
+The `app-v1` profile accepts OCI or Docker schema 2 with an explicit manifest
+media type and one to four restricted USTAR layers. Keep regular files under
+`app/` and use an executable `/app/job` entrypoint without arguments, ports
+or volumes. Layers together must fit within 64 MiB stored and 64 MiB
+unpacked. The packed Docker application including framing must fit within
+**8 MiB** before base64 encoding. Python bundles retain their 2 MiB limit.
+
+Review the source and embedded files before uploading. A verified digest
+cannot establish safety or CUDA compatibility. After signing in, run
+`nan gpu jobs capabilities --json`. Only if Docker is available and the
+owner authorizes uploading the packed application to NaN, request a quote.
+
+```bash
+nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
+```
+
+A quote does not reserve a GPU. Starting requires separate approval of
+the maximum charge. Use only non-sensitive inputs. The program runs for
+up to 70 seconds without network access or SSH.
+
 ### Prepare a Hugging Face script for an isolated job
 
 Use `nan gpu jobs prepare-hf` for one self-contained Python file from a
