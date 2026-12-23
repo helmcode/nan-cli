@@ -42,7 +42,14 @@ func compareJSON(data []byte, target any) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	_, input := target.(*compareCase)
-	if !compareValue(d, 0, input, input) {
+	// encoding/json accepts case-insensitive aliases. Keep the keys in
+	// responses and summaries canonical, including fields that allow null.
+	lower := input
+	switch target.(type) {
+	case *compareSummary, *comparisonBill, *compareResponse:
+		lower = true
+	}
+	if !compareValue(d, 0, lower, input) {
 		return false
 	}
 	if _, err := d.Token(); err != io.EOF {
@@ -56,7 +63,7 @@ func compareJSON(data []byte, target any) bool {
 	return d.Decode(target) == nil
 }
 
-func compareValue(d *json.Decoder, depth int, input, required bool) bool {
+func compareValue(d *json.Decoder, depth int, lower, required bool) bool {
 	if depth > 24 {
 		return false
 	}
@@ -70,20 +77,20 @@ func compareValue(d *json.Decoder, depth int, input, required bool) bool {
 	}
 	seen := map[string]bool{}
 	for d.More() {
-		strict := input
+		strict := lower
 		if delim == '{' {
 			k, err := d.Token()
 			name, ok := k.(string)
-			if err != nil || !ok || seen[name] || input && strings.ToLower(name) != name {
+			if err != nil || !ok || seen[name] || lower && strings.ToLower(name) != name {
 				return false
 			}
 			seen[name] = true
 			// Expected field names belong to the model, not to the case schema.
-			if input && depth == 0 && name == "fields" {
+			if required && depth == 0 && name == "fields" {
 				strict = false
 			}
 		}
-		if !compareValue(d, depth+1, strict, input) {
+		if !compareValue(d, depth+1, strict, lower && required) {
 			return false
 		}
 	}

@@ -16,8 +16,9 @@ import (
 const compareAPI = "https://api.nan.builders/dedicated/v1"
 
 type compareService struct {
-	client *http.Client
-	key    string
+	comparisonID string
+	client       *http.Client
+	key          string
 }
 
 func newCompareService(key string, timeout time.Duration, rt http.RoundTripper) compareService {
@@ -30,7 +31,7 @@ func newCompareService(key string, timeout time.Duration, rt http.RoundTripper) 
 	}}
 }
 
-func (s compareService) request(ctx context.Context, payload []byte) ([]byte, int, string) {
+func (s compareService) request(ctx context.Context, payload []byte, headers *http.Header) ([]byte, int, string) {
 	method, url := http.MethodGet, compareAPI+"/models"
 	if payload != nil {
 		method, url = http.MethodPost, compareAPI+"/chat/completions"
@@ -42,6 +43,9 @@ func (s compareService) request(ctx context.Context, payload []byte) ([]byte, in
 	req.Header.Set("Authorization", "Bearer "+s.key)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+		if s.comparisonID != "" {
+			req.Header.Set("X-NaN-Comparison-ID", s.comparisonID)
+		}
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
@@ -59,6 +63,9 @@ func (s compareService) request(ctx context.Context, payload []byte) ([]byte, in
 	if len(body) > maxBody || !utf8.Valid(body) {
 		return nil, res.StatusCode, "invalid_response"
 	}
+	if headers != nil {
+		*headers = res.Header
+	}
 	return body, res.StatusCode, ""
 }
 
@@ -74,14 +81,14 @@ func compareNetworkError(err error) string {
 }
 
 func (s compareService) verify(ctx context.Context, base, variant string) error {
-	body, status, failure := s.request(ctx, nil)
+	body, status, failure := s.request(ctx, nil, nil)
 	var response struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return gpuProblem("invalid_gpu_key", "use a dedicated account key with access to both endpoints", nil)
+		return gpuProblem("invalid_gpu_key", "use a dedicated account key with access to the selected endpoints", nil)
 	}
 	if failure != "" || !compareJSON(body, &response) {
 		return gpuProblem("comparison_unavailable", "could not verify endpoint access. Check nan gpu status before trying again", nil)
@@ -92,12 +99,14 @@ func (s compareService) verify(ctx context.Context, base, variant string) error 
 		b = b || m.ID == "dedicated/"+variant
 	}
 	if !a || !b {
-		return gpuProblem("endpoint_unavailable", "both endpoints must be listed under the same dedicated account key. Check nan gpu status", nil)
+		return gpuProblem("endpoint_unavailable", "the selected endpoints must be listed under your dedicated account key. Check nan gpu status", nil)
 	}
 	return nil
 }
 
 type compareResult struct {
+	Selector         string       `json:"selector,omitempty"`
+	Evidence         *pairProof   `json:"evidence,omitempty"`
 	Endpoint         string       `json:"endpoint_id"`
 	EffectiveConfig  *string      `json:"effective_config"`
 	Cost             *int64       `json:"cost_micros"`
@@ -141,15 +150,29 @@ func (s compareService) infer(ctx context.Context, c compareCase, endpoint strin
 		Temperature int              `json:"temperature"`
 	}{model, c.Messages, o.MaxTokens, 0})
 	start := time.Now()
-	body, status, failure := s.request(ctx, raw)
+	var headers http.Header
+	body, status, failure := s.request(ctx, raw, &headers)
 	r := compareResult{HTTP: status, ElapsedMS: time.Since(start).Milliseconds(), Status: failure}
 	if failure != "" {
+		if o.Paired != "" && status == http.StatusOK {
+			r.Status = "response_unreadable"
+		}
 		return r
 	}
 	var response compareResponse
 	if !compareJSON(body, &response) || response.Model != model || len(response.Choices) != 1 {
 		r.Status = "invalid_response"
+		if o.Paired != "" && !json.Valid(body) {
+			r.Status = "response_unreadable"
+		}
 		return r
+	}
+	if o.Paired != "" {
+		r.Evidence = pairHeaders(headers, strings.HasSuffix(model, ":base"))
+		if r.Evidence == nil {
+			r.Status = "invalid_response"
+			return r
+		}
 	}
 	choice := response.Choices[0]
 	if choice.Message.Role != "" && choice.Message.Role != "assistant" {

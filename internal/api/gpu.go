@@ -182,6 +182,10 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "run nan auth login to sign in through your browser"
 	case "price_changed":
 		err.Message = "the GPU offer changed, request a new quote and review the price"
+	case "lora_unavailable":
+		err.Message = "check adapter access or use your completed finetune job with an unexpired result"
+	case "lora_mismatch":
+		err.Message = "use the same base model and revision used to train the adapter"
 	case "job_input_changed":
 		err.Message = "the job input changed, verify the original file before requesting another quote"
 	case "isolation_unavailable":
@@ -250,7 +254,7 @@ func gpuError(resp *http.Response, path string) error {
 	case "unsupported_weights":
 		err.Message = "could not validate the weights. Check the Safetensors format, shard layout, file sizes and checkpoint metadata"
 	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model",
-		"invalid_lora", "lora_unsupported", "lora_mismatch", "lora_changed", "model_mismatch",
+		"invalid_lora", "lora_unsupported", "lora_changed", "model_mismatch",
 		"vision_layout_unsupported", "context_metadata_missing", "invalid_engine_config", "conflicting_engine_config",
 		"billing_mode_required", "currency_required", "invalid_recovery", "no_recovery_capacity", "unavailable",
 		"invalid_region", "invalid_minutes", "invalid_key_name", "rate_limited", "key_limit", "endpoint_limit",

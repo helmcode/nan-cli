@@ -41,7 +41,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		return gpuQuery(c.Context(), a, "", nil)
 	})
-	cmd.AddCommand(status, g.engines(), g.compare(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
+	cmd.AddCommand(status, g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
 	return cmd
 }
 
@@ -105,6 +105,7 @@ func gpuModel(input string) (string, error) {
 }
 
 type gpuQuote struct {
+	Revision             string      `json:"revision,omitempty"`
 	MinCheckpointStep    int         `json:"min_checkpoint_step,omitempty"`
 	AllowStaleCheckpoint bool        `json:"allow_stale_checkpoint,omitempty"`
 	Engine               string      `json:"inference_engine,omitempty"`
@@ -210,7 +211,14 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		use, short = "quote MODEL", "Compare time-limited GPU offers without reserving credit"
 	}
 	var q gpuQuote
+	var loraJob string
 	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
+		if c.Flags().Changed("lora-job") {
+			if c.Flags().Changed("lora") || !validGPUID(loraJob) {
+				return gpuInvalid("use --lora-job with one completed finetune job UUID, or --lora with a Hugging Face adapter")
+			}
+			q.LoRA = "job:" + strings.ToLower(loraJob)
+		}
 		if err := q.selectEngine(args[0], c.Flags().Changed("quantization")); err != nil {
 			return fmt.Errorf("%w\n%s", err, engineGuideHint)
 		}
@@ -232,6 +240,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	cmd.Long = short + ".\n" + engineGuideHint + ".\n" + engineGuideDocs
 	cmd.Flags().StringVar(&q.Engine, "engine", "auto", "inference engine (auto, vllm, llama_cpp or transformers). llama_cpp and transformers serve text only, one sequence at a time")
 	cmd.Flags().StringVar(&q.Quantization, "quantization", "", "GGUF format, e.g. Q4_K_M (also accepted as MODEL:Q4_K_M)")
+	cmd.Flags().StringVar(&loraJob, "lora-job", "", "your completed NaN finetune job UUID (vLLM only, exclusive with --lora)")
 	cmd.Flags().StringVar(&q.LoRA, "lora", "", "Hugging Face owner/adapter ID")
 	cmd.Flags().BoolVar(&q.TextOnly, "text-only", false, "disable image inputs")
 	if quote {
@@ -322,6 +331,7 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // Keep the full public wire shape for agents. The terminal uses just the
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
+	Revision string `json:"revision"`
 	gpuCheckpoint
 	LoRA          json.RawMessage
 	ContextLength int `json:"context_length"`
@@ -374,6 +384,16 @@ func (v gpuViewData) selectionError() error {
 	return gpuProblem("engine_mismatch", "the response did not confirm the same model, engine, format and adapter. Check the selection before requesting another quote", nil)
 }
 
+const gpuJobAdapter = "_nan--jobs/"
+
+func (v gpuViewData) jobRevision() string {
+	var adapter struct{ Model, Revision string }
+	if v.Engine != "vllm" || json.Unmarshal(v.LoRA, &adapter) != nil || !strings.HasPrefix(adapter.Model, gpuJobAdapter) || !revision40(adapter.Revision) {
+		return ""
+	}
+	return adapter.Revision
+}
+
 // Never display an offer for a silently substituted engine or GGUF format.
 func (v gpuViewData) matchesEngine(request gpuQuote) bool {
 	if v.Engine == "unknown" || request.Engine != "" && request.Engine != v.Engine {
@@ -390,7 +410,14 @@ func (v gpuViewData) matchesEngine(request gpuQuote) bool {
 	hasAdapter := len(v.LoRA) > 0 && string(v.LoRA) != "null"
 	if request.LoRA != "" || v.Engine != "" && hasAdapter {
 		var adapter struct{ Model string }
-		if request.LoRA == "" || json.Unmarshal(v.LoRA, &adapter) != nil || !strings.EqualFold(adapter.Model, request.LoRA) {
+		if request.LoRA == "" || json.Unmarshal(v.LoRA, &adapter) != nil {
+			return false
+		}
+		if job, managed := strings.CutPrefix(request.LoRA, "job:"); managed {
+			if adapter.Model != gpuJobAdapter+job || v.jobRevision() == "" {
+				return false
+			}
+		} else if !strings.EqualFold(adapter.Model, request.LoRA) {
 			return false
 		}
 	}
@@ -454,10 +481,13 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 			return gpuProblem("no_capacity", "no offers match, try another region, duration or capacity type", nil)
 		}
 		for _, q := range r.Quotes {
-			if request, ok := body.(gpuQuote); ok && request.Job == nil && (!q.matchesEngine(request) || q.Engine != r.Quotes[0].Engine || q.Quantization != r.Quotes[0].Quantization) {
+			if request, ok := body.(gpuQuote); ok && request.Job == nil && (!q.matchesEngine(request) || q.Engine != r.Quotes[0].Engine || q.Quantization != r.Quotes[0].Quantization || q.jobRevision() != r.Quotes[0].jobRevision()) {
 				return q.selectionError()
 			}
 			if request, ok := body.(gpuQuote); ok && request.Job != nil {
+				if request.Revision != "" && (q.Revision != request.Revision || q.Model != request.Model || q.Job == nil || q.Job.Kind != request.Job.Kind) {
+					return gpuProblem("revision_mismatch", "the offer did not confirm the requested model, job and revision. Check the tokenizer commit before quoting again", nil)
+				}
 				if err := request.checkResume(q.Job, r.Quotes[0].Job); err != nil {
 					return err
 				}
@@ -689,7 +719,11 @@ func (v gpuViewData) modelLabel() string {
 	if v.Engine == "" {
 		return v.Model
 	}
-	return strings.TrimSpace(v.Model + "  " + v.Engine + " " + v.Quantization)
+	label := strings.TrimSpace(v.Model + "  " + v.Engine + " " + v.Quantization)
+	if revision := v.jobRevision(); revision != "" {
+		label += "  LoRA revision " + revision
+	}
+	return label
 }
 
 func (v gpuViewData) warnings(p *Printer) {
@@ -736,6 +770,9 @@ func (v gpuViewData) offer(p *Printer) {
 	label := v.modelLabel()
 	if v.Job != nil {
 		label = strings.TrimSpace(v.Job.label() + " " + label)
+		if v.Job.Kind == "finetune" && importCommit.MatchString(v.Revision) {
+			label += "  revision " + v.Revision
+		}
 	}
 	p.Line(runs.SanitizeLine(fmt.Sprintf("%s  %s  %dx %s  %s  %s", v.ID, label, v.GPUCount, v.GPU, v.Region, mode)))
 	p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), v.Minutes, runs.SanitizeLine(v.Expires)))

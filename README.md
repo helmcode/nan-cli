@@ -370,6 +370,21 @@ nan gpu quote owner/model-GGUF --engine llama_cpp --quantization Q4_K_M --minute
 nan gpu check owner/model --engine transformers
 ```
 
+For a private LoRA from one of your completed NaN `finetune` jobs, use the
+original base model and `--lora-job` instead of `--lora`. Keep the result
+available through startup. NaN checks ownership, artifact expiry and the
+training revision, without requiring you to publish the adapter on the Hub.
+
+```bash
+nan gpu check owner/model --lora-job JOB_UUID --engine vllm --json
+nan gpu quote owner/model --lora-job JOB_UUID --engine vllm --minutes 15 --json
+```
+
+Check the adapter revision in `lora.revision` and the usual consent flags
+before launch. For paired comparisons choose a single GPU with prefix
+caching disabled. A managed job adapter requires `--accept-restricted`.
+If the artifact is unavailable, check `nan gpu jobs show JOB_UUID`.
+
 `llama_cpp` and the experimental `transformers` backend serve text with
 one sequence and no adapter. Set `--context-length` on a quote to adjust
 the token limit. Check `inference_engine`, `quantization` and the final
@@ -410,6 +425,52 @@ nan gpu keys ls
 nan gpu keys create workstation --out "$HOME/.config/nan/gpu.key"
 nan gpu keys revoke KEY_ID
 ```
+
+### Compare a LoRA with its base on one GPU
+
+Use one **ready** single-GPU vLLM LoRA endpoint with prefix caching disabled.
+This works with compatible managed and Hub adapters. Use the same private
+key file and `cases.jsonl` format as in the two-endpoint example below.
+Keep other clients off this rental if you want to measure its cost.
+
+```bash
+mkdir -m 700 nan-paired &&
+  nan gpu compare --paired ENDPOINT_UUID --key-file "$HOME/.config/nan/gpu.key" \
+    --input cases.jsonl --send-messages --out nan-paired/results.jsonl \
+    --json > nan-paired/summary.json
+```
+
+Use a fresh directory for each run. Each pair sends the same messages
+sequentially to `dedicated/ENDPOINT_UUID:base` and `dedicated/ENDPOINT_UUID`.
+The CLI checks the listed endpoint once. It sends a fresh comparison UUID on
+both chat requests and scores answers locally. Never combine `--paired` with
+`--base` or `--variant`. Comparison leaves the rental running and billing.
+
+The summary and rows include `paired`, `comparison_id`, a shared `endpoint_id`
+and distinct `selector` values. Each successful arm includes the same rental
+ID, vLLM engine, base revision, and the variant name. The adapter arm also
+includes its revision. Execution IDs appear only in the per-case report.
+For `comparison_evidence_mismatch`, check the endpoint and rental state.
+Identity mismatches produce no report. Requests may already have run.
+An HTTP 400 or unreadable response after a valid pair preserves the earlier
+results. Check `status: stopped` and `stop_reason` (`request_rejected` or
+`response_unreadable`). Review the affected row before retrying.
+
+After you finish with the endpoint and release the GPU, check the cost with
+your signed-in CLI session. This sends only the rental and comparison IDs
+from the local summary.
+
+```bash
+nan gpu comparison-cost --summary nan-paired/summary.json --json
+```
+
+For `pending`, check again after settlement. For `shared`, activity could
+not be attributed exclusively to this run. Only `settled` returns the full
+rental total in EUR micros. GPUs bill by time, including startup and release.
+The CLI reports rental averages only for a complete run with two valid
+responses per case and matching request counts. Each of `average_per_valid`,
+`average_per_100_valid` and `average_per_pair` is an exact fraction
+(`numerator_micros` divided by `denominator`) or `null` if unavailable.
 
 ### Compare two dedicated endpoints
 
@@ -508,6 +569,39 @@ per line for up to 100,000 samples or 128–512 distinct
 `{"positive":"...","negative":"..."}` pairs. Duplicate JSON keys and
 recognizable credentials are rejected. Convert other layouts to this
 format before importing.
+
+### Prepare assistant-only training data
+
+Use JSONL conversations like `{"messages":[{"role":"user","content":"2 + 2?"},{"role":"assistant","content":"4"}]}`. Alternate turns, ending with an
+assistant answer. Use an optional initial system message except on Gemma.
+Choose the matching static layout (`chatml`, `llama3` or `gemma`) and a full
+40-character lowercase Hugging Face commit SHA. A trusted Python 3.10+ with
+`tokenizers` available to `python3 -I` is required. Preparation fetches
+`tokenizer.json` from the Hub without executing repository code. Use
+`--use-hf-token` only for authorized access with an existing local read token.
+
+```bash
+nan gpu jobs prepare-chat owner/model --revision COMMIT_SHA --format chatml \
+  --input train.jsonl --validation valid.jsonl --sequence-length 512 --json
+```
+
+The mask supervises assistant content only. End-of-turn markers receive no
+training loss. Test that the adapted model stops correctly on unseen cases.
+
+Preview up to 10,000 training rows and 16 optional validation rows, with
+64 KiB per line and 8 MiB total. Inspect the supervised token count and
+lengths. Fix duplicates, overlap and invalid masks before continuing. Use
+`--out ready.jsonl` to save private plaintext data locally. Upload with
+`nan gpu jobs upload ready.jsonl --json` only after authorizing data sharing.
+Quote with the same revision and sequence length as the preview.
+
+```bash
+nan gpu jobs quote finetune owner/model --revision COMMIT_SHA \
+  --data-id DATA_ID --sequence-length 512 --minutes 30 --json
+```
+
+`--revision` applies only to new `finetune` jobs. On `revision_mismatch`,
+stop and check the commit. Resume keeps the original revision.
 
 ### Managed jobs
 
