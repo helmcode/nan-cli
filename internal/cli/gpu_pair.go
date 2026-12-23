@@ -90,6 +90,8 @@ func (t *pairTracker) accept(r compareResult, arm *compareArm, summary *compareS
 	if p.Variant == "adapter" {
 		t.adapter = p.AdapterRevision
 	}
-	arm.Evidence = compareEvidence{RentalID: p.RentalID, BaseRevision: &p.BaseRevision, AdapterRevision: p.AdapterRevision, Engine: p.Engine, Variant: p.Variant}
+	arm.Evidence = compareEvidence{EffectiveParameters: pairedSettings(), RentalID: p.RentalID, BaseRevision: &p.BaseRevision, AdapterRevision: p.AdapterRevision, Engine: p.Engine, Variant: p.Variant}
 	return nil
 }
+
+func pairedSettings() *string { s := "gpu_count=1,enable_prefix_caching=false"; return &s }

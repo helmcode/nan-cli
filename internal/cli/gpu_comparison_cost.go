@@ -9,16 +9,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const comparisonSummaryLimit = 512 << 10
+
 func (g gpuCommands) comparisonCost() *cobra.Command {
 	var file string
 	cmd := g.command("comparison-cost", "Check the rental cost of a paired comparison", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		if file == "" || strings.HasPrefix(file, "-") || strings.Contains(file, "://") || gpuCredential.MatchString(file) {
 			return gpuInvalid("provide --summary with a local JSON file from nan gpu compare --paired")
 		}
-		raw, err := readGPURegularFile(file, 256<<10)
+		raw, err := readGPURegularFile(file, comparisonSummaryLimit)
 		var s compareSummary
 		if err != nil || !compareJSON(raw, &s) || !s.validForCost() {
-			return gpuInvalid("use the paired --json summary with evidence for both arms (up to 256 KiB). The --out JSONL file contains individual cases")
+			return gpuInvalid("use the paired --json summary with evidence for both arms (up to 512 KiB). The --out JSONL file contains individual cases")
 		}
 		path := "/comparisons/" + s.Base.Evidence.RentalID + "/cost?comparison_id=" + s.ComparisonID
 		var wire json.RawMessage
@@ -121,6 +123,7 @@ type comparisonAverage struct {
 }
 
 type comparisonCostResult struct {
+	AllocationMethod string `json:"allocation_method,omitempty"`
 	comparisonBill
 	PerValid   *comparisonAverage `json:"average_per_valid"`
 	PerHundred *comparisonAverage `json:"average_per_100_valid"`
@@ -130,6 +133,7 @@ type comparisonCostResult struct {
 func (b comparisonBill) result(s compareSummary) comparisonCostResult {
 	r := comparisonCostResult{comparisonBill: b}
 	if b.Status == "settled" && s.Status == "complete" && *b.Requests == 2*s.Cases && *b.Requests == *b.RentalRequests {
+		r.AllocationMethod = "exclusive_rental_equal_share"
 		r.PerValid = &comparisonAverage{*b.Cost, 2 * s.Cases}
 		r.PerHundred = &comparisonAverage{100 * *b.Cost, 2 * s.Cases}
 		r.PerPair = &comparisonAverage{*b.Cost, s.Cases}

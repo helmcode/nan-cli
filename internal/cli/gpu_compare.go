@@ -17,6 +17,12 @@ import (
 )
 
 type compareOptions struct {
+	Checkpoint, RentalUntil                    string
+	Batch                                      int
+	Diagnostics, TaskLabels, Resume, Progress  bool
+	journal                                    *compareJournal
+	progressOut                                io.Writer
+	deadline                                   time.Time
 	Base, Variant, Paired, Input, KeyFile, Out string
 	Send, Answers                              bool
 	MaxTokens, MaxFailures                     int
@@ -39,6 +45,19 @@ Use short, non-sensitive IDs and optional task labels. Example rows
 {"id":"a","messages":[{"role":"user","content":"2 + 2?"}],"exact":"4"}
 {"id":"b","messages":[{"role":"user","content":"Return a JSON sum of 2 and 2."}],"fields":{"sum":4}}
 {"id":"c","messages":[{"role":"user","content":"Cite the clause."}],"citations":["Article 1"],"exclude":["Article 2"]}
+
+For fields, field_metrics measures exact JSON objects, keys and values separately
+from the original pass rule (all expected fields must match, extras allowed).
+Use --diagnostics for optional Markdown and explicit alias diagnostics. Supply
+"aliases":{"sum":"total"} alongside "fields":{"sum":4} to diagnose alternate
+keys. Diagnostics never change the primary score.
+
+Use --checkpoint NEW_DIR for durable private receipts, --batch-size N to pause
+between pairs and --resume to continue with the same input, settings, endpoints
+and key. Choose a new --out each time. Checkpoints include IDs, task and scores,
+and answers only with --include-answers. Never retry an uncertain in-flight pair.
+--progress writes JSON lines to stderr. Set --rental-until to the earliest
+expiry from gpu status to stop before the last 30 seconds. Rentals keep running.
 
 All supplied rules must pass. Omit rules to evaluate exported answers yourself.
 Use --out for a new private JSONL report. Add --include-answers only if you
@@ -67,6 +86,13 @@ exit 0. Unattempted cases are marked skipped after an early stop.`,
 		return gpuInvalid("check nan gpu compare --help for valid flags")
 	})
 	f := cmd.Flags()
+	f.StringVar(&o.Checkpoint, "checkpoint", "", "new private directory for durable per-pair results")
+	f.BoolVar(&o.Resume, "resume", false, "reuse the verified prefix in --checkpoint without repeating completed pairs")
+	f.IntVar(&o.Batch, "batch-size", 0, "pause after N new pairs (1 to 1024, requires --checkpoint)")
+	f.BoolVar(&o.Progress, "progress", false, "report completed and pending counts on stderr as JSON lines")
+	f.StringVar(&o.RentalUntil, "rental-until", "", "earliest rental expiry (RFC3339), leave 30 seconds for shutdown")
+	f.BoolVar(&o.Diagnostics, "diagnostics", false, "also diagnose fenced JSON and explicitly mapped aliases without changing pass rates")
+	f.BoolVar(&o.TaskLabels, "task-labels", false, "include local task names in the JSON summary")
 	f.StringVar(&o.Paired, "paired", "", "ready single-GPU LoRA endpoint UUID with prefix caching disabled")
 	f.StringVar(&o.Base, "base", "", "ready baseline endpoint UUID")
 	f.StringVar(&o.Variant, "variant", "", "different ready candidate endpoint UUID")
@@ -96,7 +122,10 @@ func (o compareOptions) validate() error {
 	if o.KeyFile == "" || o.Input == "" || o.Answers && o.Out == "" {
 		return gpuInvalid("provide --key-file and --input. --include-answers also requires --out")
 	}
-	for _, path := range []string{o.Input, o.KeyFile, o.Out} {
+	if o.Checkpoint == "" && (o.Resume || o.Batch != 0) || o.Batch < 0 || o.Batch > 1024 {
+		return gpuInvalid("use --checkpoint with --resume or --batch-size 1 to 1024")
+	}
+	for _, path := range []string{o.Input, o.KeyFile, o.Out, o.Checkpoint} {
 		if strings.HasPrefix(path, "-") || strings.Contains(path, "://") || gpuCredential.MatchString(path) {
 			return gpuInvalid("use local file paths, never inline keys or URLs")
 		}
@@ -133,6 +162,13 @@ func (o compareOptions) run(ctx context.Context, p *Printer, rt http.RoundTrippe
 	if err != nil || !gpuKeyPattern.MatchString(key) {
 		return gpuInvalid("--key-file must contain one dedicated account key")
 	}
+	o.progressOut = p.errOut
+	if o.RentalUntil != "" {
+		o.deadline, err = time.Parse(time.RFC3339, o.RentalUntil)
+		if err != nil {
+			return gpuInvalid("provide the earliest --rental-until in RFC3339 format with time zone")
+		}
+	}
 	var summary compareSummary
 	execute := func(w io.Writer) error {
 		ctx, cancel := context.WithTimeout(ctx, o.Duration)
@@ -141,6 +177,14 @@ func (o compareOptions) run(ctx context.Context, p *Printer, rt http.RoundTrippe
 		defer service.client.CloseIdleConnections()
 		if err := service.verify(ctx, o.Base, o.Variant); err != nil {
 			return err
+		}
+		if o.Checkpoint != "" {
+			j, e := o.openJournal(data, key, len(rows))
+			if e != nil {
+				return e
+			}
+			defer func() { _ = j.root.Close() }()
+			o.journal = j
 		}
 		var runErr error
 		summary, runErr = service.evaluate(ctx, o, rows, w)
@@ -179,18 +223,19 @@ type compareEvidence struct {
 }
 
 type compareArm struct {
-	Selector         string          `json:"selector,omitempty"`
-	Endpoint         string          `json:"endpoint_id"`
-	Evidence         compareEvidence `json:"evidence"`
-	Valid            int             `json:"valid"`
-	Scored           int             `json:"scored"`
-	Passed           int             `json:"passed"`
-	UsageSamples     int             `json:"usage_samples"`
-	PromptTokens     int64           `json:"observed_prompt_tokens"`
-	CompletionTokens int64           `json:"observed_completion_tokens"`
-	Cost             *int64          `json:"cost_micros"`
-	Per100           *int64          `json:"cost_per_100_valid_micros"`
-	Outcomes         map[string]int  `json:"outcomes"`
+	FieldMetrics     compareFieldTotals `json:"field_metrics"`
+	Selector         string             `json:"selector,omitempty"`
+	Endpoint         string             `json:"endpoint_id"`
+	Evidence         compareEvidence    `json:"evidence"`
+	Valid            int                `json:"valid"`
+	Scored           int                `json:"scored"`
+	Passed           int                `json:"passed"`
+	UsageSamples     int                `json:"usage_samples"`
+	PromptTokens     int64              `json:"observed_prompt_tokens"`
+	CompletionTokens int64              `json:"observed_completion_tokens"`
+	Cost             *int64             `json:"cost_micros"`
+	Per100           *int64             `json:"cost_per_100_valid_micros"`
+	Outcomes         map[string]int     `json:"outcomes"`
 }
 
 func (a *compareArm) record(r compareResult) {
@@ -200,6 +245,7 @@ func (a *compareArm) record(r compareResult) {
 	a.Outcomes[r.Status]++
 	if r.Status == "valid" {
 		a.Valid++
+		a.FieldMetrics.record(r.Score)
 	}
 	if r.Score.Pass != nil {
 		a.Scored++
@@ -239,16 +285,20 @@ func (p *comparePairs) record(a, b compareResult) {
 }
 
 type compareTask struct {
-	FirstRow int `json:"first_row"`
+	Task     string `json:"task,omitempty"`
+	FirstRow int    `json:"first_row"`
 	comparePairs
 }
 
 type compareSummary struct {
-	Paired        bool   `json:"paired,omitempty"`
-	ComparisonID  string `json:"comparison_id,omitempty"`
-	SchemaVersion int    `json:"schema_version"`
-	Status        string `json:"status"`
-	StopReason    string `json:"stop_reason,omitempty"`
+	Restored        int    `json:"restored_pairs,omitempty"`
+	Pending         int    `json:"pending_pairs"`
+	RentalsContinue bool   `json:"rentals_continue"`
+	Paired          bool   `json:"paired,omitempty"`
+	ComparisonID    string `json:"comparison_id,omitempty"`
+	SchemaVersion   int    `json:"schema_version"`
+	Status          string `json:"status"`
+	StopReason      string `json:"stop_reason,omitempty"`
 	comparePairs
 	Tasks       []*compareTask `json:"by_task,omitempty"`
 	Base        compareArm     `json:"base"`
@@ -272,12 +322,15 @@ type compareRecord struct {
 
 func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []compareCase, w io.Writer) (compareSummary, error) {
 	start := time.Now()
-	summary := compareSummary{SchemaVersion: 1, Status: "complete", MaxTokens: o.MaxTokens, Exported: w != nil}
+	summary := compareSummary{RentalsContinue: true, SchemaVersion: 1, Status: "complete", MaxTokens: o.MaxTokens, Exported: w != nil}
 	summary.Base.Endpoint, summary.Variant.Endpoint = o.Base, o.Variant
 	var track pairTracker
 	if o.Paired != "" {
 		summary.Paired = true
 		summary.ComparisonID = newComparisonID()
+		if o.journal != nil {
+			summary.ComparisonID = o.journal.id
+		}
 		s.comparisonID = summary.ComparisonID
 		summary.Variant.Selector = "dedicated/" + o.Paired
 		summary.Base.Selector = summary.Variant.Selector + ":base"
@@ -288,45 +341,43 @@ func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []
 	tasks := map[string]*compareTask{}
 	for i, c := range cases {
 		row := compareRecord{ID: c.ID, Task: c.Task, Paired: summary.Paired, ComparisonID: summary.ComparisonID}
-		if ctx.Err() != nil && summary.StopReason == "" {
-			summary.StopReason = compareNetworkError(ctx.Err())
+		restored := o.journal != nil && i < o.journal.done
+		if !restored && summary.StopReason == "" {
+			switch {
+			case ctx.Err() != nil:
+				summary.StopReason = compareNetworkError(ctx.Err())
+			case !o.deadline.IsZero() && time.Until(o.deadline) <= 30*time.Second:
+				summary.StopReason = "rental_deadline"
+			case o.Batch > 0 && i-summary.Restored >= o.Batch:
+				summary.StopReason = "batch_limit"
+			}
 		}
-		if summary.StopReason != "" {
+		if !restored && summary.StopReason != "" {
 			row.Base.Status, row.Variant.Status = "skipped", "skipped"
 			summary.Skipped++
 		} else {
-			if summary.Paired {
-				row.Base = s.infer(ctx, c, o.Base+":base", o)
-				if err := track.accept(row.Base, &summary.Base, &summary); err != nil {
-					return summary, err
-				}
-				if row.Base.unavailable() || summary.StopReason != "" {
-					row.Variant.Status = "skipped"
-				} else {
-					row.Variant = s.infer(ctx, c, o.Variant, o)
-					if err := track.accept(row.Variant, &summary.Variant, &summary); err != nil {
-						return summary, err
-					}
-				}
-			} else {
-				// Bound concurrency to one request on each endpoint. Always reconcile
-				// both sides of this pair before scheduling the next.
-				base := make(chan compareResult, 1)
-				go func() { base <- s.infer(ctx, c, o.Base, o) }()
-				row.Variant = s.infer(ctx, c, o.Variant, o)
-				row.Base = <-base
+			if err := s.runPair(ctx, o, c, i, &row, &track, &summary, restored); err != nil {
+				return summary, err
+			}
+			if restored {
+				summary.Restored++
 			}
 			if row.Base.Status != "valid" || row.Variant.Status != "valid" {
-				failures++
 				summary.Status = "partial"
-				if failures >= o.MaxFailures && summary.StopReason == "" {
-					summary.StopReason = "failure_limit"
-				}
-				if row.Base.unavailable() || row.Variant.unavailable() {
-					summary.StopReason = "endpoint_unavailable"
-				}
-				if ctx.Err() != nil {
-					summary.StopReason = compareNetworkError(ctx.Err())
+				if !restored {
+					failures++
+					if failures >= o.MaxFailures && summary.StopReason == "" {
+						summary.StopReason = "failure_limit"
+					}
+					if row.Base.unavailable() || row.Variant.unavailable() {
+						summary.StopReason = "endpoint_unavailable"
+					}
+					if ctx.Err() != nil {
+						summary.StopReason = compareNetworkError(ctx.Err())
+					}
+					if !o.deadline.IsZero() && time.Until(o.deadline) <= 30*time.Second {
+						summary.StopReason = "rental_deadline"
+					}
 				}
 			}
 		}
@@ -338,9 +389,15 @@ func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []
 		if c.Task != "" {
 			if tasks[c.Task] == nil {
 				tasks[c.Task] = &compareTask{FirstRow: i + 1}
+				if o.TaskLabels {
+					tasks[c.Task].Task = c.Task
+				}
 				summary.Tasks = append(summary.Tasks, tasks[c.Task])
 			}
 			tasks[c.Task].record(row.Base, row.Variant)
+		}
+		if summary.Skipped == 0 {
+			o.progress(i+1, len(cases), summary.StopReason)
 		}
 		if w != nil {
 			if err := enc.Encode(row); err != nil {
@@ -351,8 +408,85 @@ func (s compareService) evaluate(ctx context.Context, o compareOptions, cases []
 	if summary.StopReason != "" {
 		summary.Status = "stopped"
 	}
+	summary.Pending = summary.Skipped
+	if summary.Skipped > 0 {
+		o.progress(len(cases)-summary.Skipped, len(cases), summary.StopReason)
+	}
 	summary.Elapsed = time.Since(start).Milliseconds()
 	return summary, nil
+}
+
+func (s compareService) runPair(ctx context.Context, o compareOptions, c compareCase, index int, row *compareRecord, track *pairTracker, summary *compareSummary, restored bool) error {
+	name := fmt.Sprintf("%04d.json", index+1)
+	var f *os.File
+	if restored {
+		if err := o.journal.read(name, row); err != nil {
+			return err
+		}
+		if row.ID != c.ID || row.Task != c.Task || row.ComparisonID != summary.ComparisonID || row.Paired != summary.Paired {
+			return journalError()
+		}
+	} else {
+		if !o.deadline.IsZero() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, o.deadline.Add(-30*time.Second))
+			defer cancel()
+		}
+		if o.journal != nil {
+			claim, err := o.journal.reserve(name + ".started")
+			if err != nil {
+				return err
+			}
+			if claim.Close() != nil {
+				return journalError()
+			}
+			f, err = o.journal.reserve(name)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = f.Close() }()
+		}
+	}
+	if summary.Paired {
+		if !restored {
+			row.Base = s.infer(ctx, c, o.Base+":base", o)
+		}
+		if err := track.accept(row.Base, &summary.Base, summary); err != nil {
+			return err
+		}
+		if !restored {
+			if row.Base.unavailable() || summary.StopReason != "" {
+				row.Variant.Status = "skipped"
+			} else {
+				row.Variant = s.infer(ctx, c, o.Variant, o)
+			}
+		}
+		if row.Variant.Status != "skipped" {
+			if err := track.accept(row.Variant, &summary.Variant, summary); err != nil {
+				return err
+			}
+		}
+	} else if !restored {
+		base := make(chan compareResult, 1)
+		go func() { base <- s.infer(ctx, c, o.Base, o) }()
+		row.Variant = s.infer(ctx, c, o.Variant, o)
+		row.Base = <-base
+	}
+	if summary.Paired {
+		// Both properties are enforced by the paired routing contract. Do not
+		// infer generation settings, precision or runtime version from a request.
+		for _, r := range []*compareResult{&row.Base, &row.Variant} {
+			if r.Evidence != nil {
+				r.EffectiveConfig = pairedSettings()
+			}
+		}
+	}
+	if f != nil {
+		row.Base.Endpoint, row.Variant.Endpoint = o.Base, o.Variant
+		row.Base.Selector, row.Variant.Selector = summary.Base.Selector, summary.Variant.Selector
+		return o.journal.save(f, name, row)
+	}
+	return nil
 }
 
 func (s compareSummary) print(p *Printer) {
@@ -362,6 +496,15 @@ func (s compareSummary) print(p *Printer) {
 		arm  compareArm
 	}{{"Base", s.Base}, {"Variant", s.Variant}} {
 		p.Line(fmt.Sprintf("%-8s %d valid   %d/%d passed   %d input + %d output tokens (%d samples)", a.name, a.arm.Valid, a.arm.Passed, a.arm.Scored, a.arm.PromptTokens, a.arm.CompletionTokens, a.arm.UsageSamples))
+	}
+	for _, a := range []struct {
+		name    string
+		metrics compareFieldTotals
+	}{{"Base", s.Base.FieldMetrics}, {"Variant", s.Variant.FieldMetrics}} {
+		m := a.metrics
+		if m.Cases > 0 {
+			p.Line(fmt.Sprintf("%-8s JSON %d/%d   strict %d/%d   fields %d/%d   omitted %d   false attributions %d", a.name, m.ValidJSON, m.Cases, m.StrictMatch, m.Cases, m.Correct, m.ExpectedFields, m.Omissions, m.FalseAttribution))
+		}
 	}
 	if s.StopReason != "" {
 		p.Warn("Stopped early (%s). %d cases skipped.", s.StopReason, s.Skipped)
@@ -374,7 +517,7 @@ func (s compareSummary) print(p *Printer) {
 			p.Warn("Comparison %s stopped at row %d. Check the input and endpoint before retrying.", s.ComparisonID, s.Cases-s.Skipped)
 		}
 		p.Note("Paired on %s and %s. The rental remains under your control.", s.Base.Selector, s.Variant.Selector)
-		p.Note("Effective configuration is unknown. Use nan gpu comparison-cost --summary FILE with the JSON summary after settlement.")
+		p.Note("Use nan gpu comparison-cost --summary FILE with the final JSON summary after settlement. This command leaves the rental running.")
 		return
 	}
 	p.Note("Effective configuration and cost per answer are unknown. Both rentals remain under your control.")

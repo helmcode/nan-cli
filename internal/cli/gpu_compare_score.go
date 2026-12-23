@@ -18,13 +18,14 @@ type compareMessage struct {
 
 // Only the messages are eligible for serialization into inference requests.
 type compareCase struct {
-	ID        string           `json:"id"`
-	Task      string           `json:"task"`
-	Messages  []compareMessage `json:"messages"`
-	Exact     *string          `json:"exact"`
-	Fields    map[string]any   `json:"fields"`
-	Citations []string         `json:"citations"`
-	Exclude   []string         `json:"exclude"`
+	ID        string            `json:"id"`
+	Task      string            `json:"task"`
+	Messages  []compareMessage  `json:"messages"`
+	Exact     *string           `json:"exact"`
+	Fields    map[string]any    `json:"fields"`
+	Aliases   map[string]string `json:"aliases"`
+	Citations []string          `json:"citations"`
+	Exclude   []string          `json:"exclude"`
 }
 
 var compareLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
@@ -86,7 +87,9 @@ func compareValue(d *json.Decoder, depth int, lower, required bool) bool {
 			}
 			seen[name] = true
 			// Expected field names belong to the model, not to the case schema.
-			if required && depth == 0 && name == "fields" {
+			// Alias keys are canonical field names, so their subtree keeps the
+			// same exemption.
+			if required && depth == 0 && (name == "fields" || name == "aliases") {
 				strict = false
 			}
 		}
@@ -133,6 +136,23 @@ func (c compareCase) valid() bool {
 			return false
 		}
 	}
+	// Aliases are diagnostics-only alternative spellings and only make
+	// sense with fields: at most one alternative per canonical field, a
+	// valid name, and disjoint from every expected key and each other so
+	// no alias is ambiguous.
+	if c.Aliases != nil && (len(c.Fields) == 0 || len(c.Aliases) == 0) {
+		return false
+	}
+	seenAlias := make(map[string]bool, len(c.Aliases))
+	for field, alias := range c.Aliases {
+		if _, known := c.Fields[field]; !known || field == alias || !compareName(alias) || seenAlias[alias] {
+			return false
+		}
+		if _, clash := c.Fields[alias]; clash {
+			return false
+		}
+		seenAlias[alias] = true
+	}
 	for _, list := range [][]string{c.Citations, c.Exclude} {
 		if list != nil && (len(list) == 0 || len(list) > 64) {
 			return false
@@ -152,6 +172,8 @@ type compareScore struct {
 	Fields    map[string]bool `json:"fields,omitempty"`
 	Citations []bool          `json:"citations,omitempty"`
 	Exclude   []bool          `json:"exclude,omitempty"`
+	// Strict JSON structure is reported separately from the legacy subset score.
+	FieldDiagnostics *compareFieldDiagnostics `json:"field_diagnostics,omitempty"`
 }
 
 func (c compareCase) score(answer string) compareScore {
