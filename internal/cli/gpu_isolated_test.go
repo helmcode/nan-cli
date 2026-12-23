@@ -765,3 +765,33 @@ func TestGPUIsolatedHelpAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUIsolatedDockerPacketLimit(t *testing.T) {
+	const framing = len(gpuIsolatedPacketMagic) + sha256.Size + 2 + 2 + 4 + len("app/job")
+	for _, size := range []int{8 << 20, 8<<20 + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			key, dir := testImage(t, fmt.Sprintf("payload_size=%d", size-framing))
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if size > 8<<20 {
+					t.Error("oversized packet transmitted")
+					return
+				}
+				var quote gpuIsolatedQuoteRequest
+				if r.ContentLength <= 10<<20 || r.ContentLength >= 11<<20 || json.NewDecoder(r.Body).Decode(&quote) != nil {
+					t.Error("unexpected request size or encoding")
+					return
+				}
+				raw, err := base64.StdEncoding.DecodeString(quote.BundleB64)
+				if err != nil || len(raw) != size || quote.Runtime != "docker" || quote.SHA256 != isolatedBundleDigest(raw) {
+					t.Error("corrupt packet")
+					return
+				}
+				_, _ = io.WriteString(w, strings.ReplaceAll(strings.ReplaceAll(gpuIsolatedQuoteJSON, gpuIsolatedBundleSHA, quote.SHA256), "python", "docker"))
+			}
+			_, err := runGPU(t, "session", serve, "jobs", "isolated", "quote", "--image", dir, "--digest", key, "--json")
+			if size == 8<<20 && err != nil || size > 8<<20 && (err == nil || !strings.Contains(err.Error(), "8 MiB")) {
+				t.Fatalf("invalid Docker limit: %v", err)
+			}
+		})
+	}
+}

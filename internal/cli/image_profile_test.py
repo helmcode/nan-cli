@@ -17,7 +17,7 @@ def digest(data):
 
 def fixture(root, *, docker=False, platform="amd64", executable=True, entry="/app/job",
             name="app/job", link=False, external=False, duplicate=False, exposed=False,
-            corrupt=False, extra=False, compressed=True):
+            corrupt=False, extra=False, compressed=True, payload_size=None):
     def save(raw, media):
         key = digest(raw)
         path = root / "blobs" / "sha256" / key[7:]
@@ -30,6 +30,8 @@ def fixture(root, *, docker=False, platform="amd64", executable=True, entry="/ap
         f = tarfile.TarInfo(name)
         f.mode = 0o755 if executable else 0o644
         payload = b"#!/bin/sh\ntouch executed\n"
+        if payload_size is not None:
+            payload = b'x' * payload_size
         if link:
             f.type, f.linkname, payload = tarfile.SYMTYPE, "private", b""
         f.size = len(payload)

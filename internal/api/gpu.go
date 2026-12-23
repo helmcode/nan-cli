@@ -193,7 +193,7 @@ func gpuError(resp *http.Response, path string) error {
 	case "invalid_bundle":
 		err.Message = "invalid bundle, prepare it again and check the runtime, size and digest"
 	case "bundle_too_large":
-		err.Message = "bundle exceeds the 2 MiB limit"
+		err.Message = "bundle exceeds the runtime limit (2 MiB for Python, 8 MiB for Docker)"
 	case "bundle_digest_mismatch", "digest_mismatch":
 		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
 	case "runtime_unavailable":
@@ -252,6 +252,9 @@ func gpuError(resp *http.Response, path string) error {
 	case "quantization_unsupported":
 		err.Message = "this operation requires a dense Llama, Mistral, Qwen2 or Qwen3 checkpoint with aligned projection dimensions. Check the source architecture and output format"
 	case "unsupported_weights":
+		if err.Status == http.StatusUnprocessableEntity && (route == "/jobs/check" || route == "/jobs/quotes") && wire.ModelIssue == "pytorch_only" {
+			err.GPUModelIssue = wire.ModelIssue
+		}
 		err.Message = "could not validate the weights. Check the Safetensors format, shard layout, file sizes and checkpoint metadata"
 	case "invalid_spec", "invalid_model", "invalid_payload", "invalid_request", "unsupported_model",
 		"invalid_lora", "lora_unsupported", "lora_changed", "model_mismatch",

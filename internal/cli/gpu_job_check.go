@@ -37,7 +37,7 @@ func (g gpuCommands) jobCheck() *cobra.Command {
 		}{model, job}
 		var result gpuJobCheckResult
 		if err := a.client.GPU(c.Context(), http.MethodPost, "/jobs/check", request, &result); err != nil {
-			return err
+			return job.trainingError(err)
 		}
 
 		// Bind all returned labels to validated input. The service fills in

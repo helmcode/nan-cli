@@ -139,6 +139,8 @@ func (g gpuCommands) jobCapabilities() *cobra.Command {
 		a.p.Line("  nan gpu jobs check-tensor MAIN.py")
 		a.p.Line("  nan gpu jobs prepare-python MAIN.py --out bundle.json")
 		a.p.Line("  nan gpu jobs check-image DIRECTORY --digest sha256:HEX")
+		a.p.Line("Fetch and verify a pinned app-v1 image locally before uploading")
+		a.p.Line("  nan gpu jobs pull-image REGISTRY/OWNER/IMAGE@sha256:HEX --out DIRECTORY")
 		a.p.Line("Review a script from Hugging Face before requesting an isolated quote")
 		a.p.Line("  nan gpu jobs prepare-hf OWNER/REPO --revision SHA --file MAIN.py")
 		a.p.Line("Isolated commands:")

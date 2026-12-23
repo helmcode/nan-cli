@@ -97,7 +97,7 @@ pairs. For assistant-only LoRA use the output of prepare-chat. Only upload data 
 		return nil
 	})
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
-	jobs.AddCommand(g.prepareChat(), list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
+	jobs.AddCommand(g.prepareChat(), list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.pullImage(nil), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
 	return jobs
 }
 
@@ -144,7 +144,7 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 				refusal.Message = "could not validate the job weights. Check the Safetensors format, file sizes and shard layout. Choose a repository with config.json, a compatible tokenizer.json and one model.safetensors file or a complete set of numbered shards at the repository root"
 			}
 		}
-		return err
+		return job.trainingError(err)
 	})
 	cmd.Long = `Choose train, finetune, simulation, quantize or abliterate.
 Supply a Hugging Face model except for simulation. Train, finetune and
@@ -187,6 +187,18 @@ running job. See nan gpu jobs plan enable --help.`
 	flags.IntVar(&seed, "seed", 0, "random seed (0 to 2147483647)")
 	flags.Float64Var(&job.Diffusion, "diffusion", 0, "simulation diffusion (0.000001 to 10000)")
 	return cmd
+}
+
+func (j gpuJobSpec) trainingError(err error) error {
+	var refusal *api.Error
+	if errors.As(err, &refusal) && refusal.GPUModelIssue == "pytorch_only" {
+		if j.Kind == "train" || j.Kind == "finetune" {
+			refusal.Message = "only PyTorch .bin weights were found. Managed training skips pickle files. Choose a Safetensors variant from a source you trust and check that its architecture is supported natively"
+		} else {
+			refusal.GPUModelIssue = ""
+		}
+	}
+	return err
 }
 
 func (j gpuJobSpec) validateSettings(c *cobra.Command, args []string, preview bool) error {
