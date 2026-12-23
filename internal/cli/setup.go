@@ -18,6 +18,13 @@ import (
 	"github.com/helmcode/nan-cli/internal/ui"
 )
 
+// saveKeyHint is how to save a missing API key without it passing through a
+// chat or a shell history: whoever reads it may be an agent.
+const saveKeyHint = "copy yours from https://cloud.nan.builders and save it from your own terminal with nan auth login --api-token " +
+	"(it asks for the key and hides it). Never paste a key into a chat"
+
+var errNoAPIKey = errors.New("no API key on this machine: " + saveKeyHint + ". Scripts can pipe it into --key -")
+
 func newSetupCmd(get func() *app) *cobra.Command {
 	var apiKey string
 	var all bool
@@ -77,7 +84,7 @@ func runSetup(ctx context.Context, a *app, apiKey string, all bool) error {
 	}
 	if apiKey == "" {
 		if !p.Interactive() {
-			return fmt.Errorf("no API key - pass one with --key (or \"--key -\" to read it from stdin)")
+			return errNoAPIKey
 		}
 		var err error
 		if apiKey, err = askAPIKey(ctx); err != nil {
@@ -213,7 +220,7 @@ func runSetupTool(ctx context.Context, a *app, apiKey string, keyGiven bool, too
 			return fmt.Errorf("--key is empty - pass the key, or \"--key -\" to read it from stdin")
 		}
 	} else if apiKey = a.session.APIKey; apiKey == "" {
-		return fmt.Errorf("no API key - pass one with --key (or \"--key -\" to read it from stdin)")
+		return errNoAPIKey
 	}
 	// The saved key is the one every configured tool shares. Writing another
 	// into one tool would split them, and saving it would change the rest

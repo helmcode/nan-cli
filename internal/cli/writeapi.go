@@ -131,15 +131,16 @@ func apiOff(action string) *ExitError {
 // requireWriteAPI asks the platform, for a session, whether it takes writes
 // from the CLI (features.write_api). A token has no /api/auth/me: its
 // request is sent and a refusal is mapped by writeExit instead. When the
-// question itself fails for another reason than an expired session, the
-// write goes ahead and the platform decides.
+// question itself fails for another reason than an expired session or the
+// account pin, the write goes ahead and the platform decides.
 func requireWriteAPI(ctx context.Context, env *runsEnv, what string) error {
 	if env.cred.kind != credSession {
 		return nil
 	}
 	f, err := env.client.Features(ctx)
-	if errors.Is(err, api.ErrSessionExpired) {
-		return authError(env.cred)
+	var blocked *api.AccountError
+	if errors.Is(err, api.ErrSessionExpired) || errors.As(err, &blocked) {
+		return apiExit(err, env.cred)
 	}
 	if err == nil && !f.WriteAPI {
 		return writeAPIOff(what)

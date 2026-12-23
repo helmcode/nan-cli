@@ -572,14 +572,16 @@ func notifOff() *ExitError {
 // member has notifications (features.notifications) and takes them from the
 // CLI (features.write_api). A token has no /api/auth/me: the platform's
 // 404 answers for it. When the question itself fails for another reason
-// than an expired session, the request goes ahead and the platform decides.
+// than an expired session or the account pin, the request goes ahead and the
+// platform decides.
 func requireNotifications(ctx context.Context, env *runsEnv) error {
 	if env.cred.kind != credSession {
 		return nil
 	}
 	f, err := env.client.Features(ctx)
-	if errors.Is(err, api.ErrSessionExpired) {
-		return authError(env.cred)
+	var blocked *api.AccountError
+	if errors.Is(err, api.ErrSessionExpired) || errors.As(err, &blocked) {
+		return apiExit(err, env.cred)
 	}
 	if err != nil {
 		// Unknown is not off: the command goes ahead and the platform,

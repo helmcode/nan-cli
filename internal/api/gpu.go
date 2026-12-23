@@ -22,6 +22,9 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if c.token == "" {
 		return nil, ErrSessionExpired
 	}
+	if err := c.CheckAccount(ctx); err != nil {
+		return nil, err
+	}
 	var payload io.Reader
 	contentType := "application/json"
 	switch value := body.(type) {

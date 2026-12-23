@@ -14,6 +14,8 @@ var Commands = []string{
 	"automations ls", "automations rm", "automations run", "automations show",
 	"automations triggers", "automations triggers add", "automations triggers edit",
 	"automations triggers ls", "automations triggers rm", "automations triggers rotate",
+	"config", "config get", "config get account", "config inspect", "config inspect account",
+	"config set", "config set account", "config unset", "config unset account",
 	"gpu", "gpu status", "gpu engines", "gpu compare", "gpu comparison-cost", "gpu check", "gpu quote", "gpu launch", "gpu stop",
 	"gpu keys", "gpu keys ls", "gpu keys create", "gpu keys revoke",
 	"gpu jobs", "gpu jobs capabilities", "gpu jobs check-image", "gpu jobs pull-image", "gpu jobs prepare-chat", "gpu jobs prepare-python", "gpu jobs prepare-hf", "gpu jobs plan", "gpu jobs plan show", "gpu jobs plan enable", "gpu jobs plan cancel", "gpu jobs tensor", "gpu jobs check-tensor", "gpu jobs upload", "gpu jobs import-hf", "gpu jobs check", "gpu jobs quote", "gpu jobs launch",

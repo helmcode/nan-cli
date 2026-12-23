@@ -33,6 +33,9 @@ var (
 // what to do instead of cobra's "unknown flag", and never a half-run login.
 var retiredLoginFlags = []string{"email", "link", "totp"}
 
+// installGuideURL is the official guide to installing nan and getting access.
+const installGuideURL = "https://nan.builders/docs/cli-install"
+
 var authCmd = &cobra.Command{
 	Use:   "auth",
 	Short: "Manage authentication",
@@ -42,6 +45,12 @@ var loginCmd = &cobra.Command{
 	Use:   "login",
 	Short: "Log in through your browser, or save a platform token with --api-token",
 	Long: `Log in through your browser.
+
+Check first with nan auth status --json. If the session is "active" there is
+no need to log in again. "unverified" means nan.builders could not confirm it,
+usually the network: try again later instead of logging in. The code and the
+page are for you alone, so do not paste them into a chat.
+Guide: ` + installGuideURL + `
 
 This prints a short code and a page on nan.builders, and opens the page in
 your browser. Sign in there if asked, type the code, and approve: this

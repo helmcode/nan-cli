@@ -232,8 +232,9 @@ func (r *Recorder) Finish() {
 // Flush sends the queued events in one batch, with the session they were
 // recorded under; events from any other session are dropped unsent. They
 // leave the queue once the platform took them (202) or refused them for good
-// (400, 413); anything else, a redirect included, keeps them for the next
-// try, which the platform deduplicates by event id.
+// (400, 413); anything else, a redirect or a session the account pin blocks
+// included, keeps them for the next try, which the platform deduplicates by
+// event id.
 func Flush(ctx context.Context) error {
 	osName := osFor(runtime.GOOS)
 	if Disabled() || osName == "" {
@@ -260,7 +261,7 @@ func Flush(ctx context.Context) error {
 		Arch:       runtime.GOARCH,
 		Events:     events,
 	}
-	err = api.New(s.Token).SendCLITelemetry(ctx, batch)
+	err = api.New(s.Token, api.WithAccountPin(session.AccountPin)).SendCLITelemetry(ctx, batch)
 	var refused *api.Error
 	if err == nil || errors.As(err, &refused) &&
 		(refused.Status == http.StatusBadRequest || refused.Status == http.StatusRequestEntityTooLarge) {

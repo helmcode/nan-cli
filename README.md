@@ -1121,6 +1121,28 @@ nan auth status
 nan auth status --json
 ```
 
+Look here before signing in. This is the order to follow, by hand or for an
+agent working for you (guide: <https://nan.builders/docs/cli-install>):
+
+1. `nan --version`. `nan auth status` and `nan setup --tool NAME --dry-run`
+   need v0.2.17 or later. An older nan prints help or an error instead of
+   JSON: that says nothing about your session. Update nan first; an agent
+   should ask you before installing or updating anything.
+2. `nan auth status --json`. What to do with each `session` value:
+
+   | `session` | What to do |
+   |---|---|
+   | `active` | Nothing: do not sign in again |
+   | `unverified` | nan.builders did not confirm it, usually the network. Your session is kept: try again later |
+   | `missing`, `expired`, `unreadable` | `nan auth login`, approved by you in your browser |
+
+3. `nan setup --tool codex --dry-run` checks the saved API key and shows what
+   would change in that one tool. Without a saved key, copy yours from
+   <https://cloud.nan.builders> and save it from your own terminal with
+   `nan auth login --api-token`, which hides what you paste.
+
+Never put a key, a token, a sign-in code or a sign-in link in a chat.
+
 | Commands | Credential, first match wins |
 |---|---|
 | `nan`, `nan me`, `nan metrics`, `nan gpu` | Session only |
@@ -1129,6 +1151,38 @@ nan auth status --json
 | `nan secrets`, `nan notifications`, automation writes | `--token-file`, session (needs `features.write_api`), `NAN_TOKEN`, saved platform token; never an API key |
 | `nan setup` | API key: the saved one, or `--key -` |
 | Approving a proposal, adding sensitive token scopes | Portal only, signed in through the browser |
+
+**Pinning an account.** Optional, for a machine where you use more than one
+account. With a pin, nan sends your session only while it belongs to that
+account. Before each command that uses the session it asks nan.builders whose
+session it is, and sends nothing else if it is another account or it cannot
+tell. Run `nan config --help` to find out whether your version has it.
+
+```bash
+nan config inspect account          # which account your session is, checked now
+nan config set account ACCOUNT_ID   # pin it; refused unless it is that account
+nan config get account              # the pinned account, without asking anyone
+nan config unset account            # remove the pin
+```
+
+- The pin is this profile's, in `~/.config/nan/config.json`. Signing out or
+  signing in as somebody else does not change it.
+- **It covers the session only.** Platform tokens and API keys are separate
+  credentials, and a session does not prove whose they are. nan does not check
+  them, so `nan setup` and commands that use a token or a key work the same
+  with any pin.
+- `nan auth login` is not blocked. If you sign in with another account, the
+  next command that uses the session is.
+- `nan auth status` reports the commands a pin blocks as `unavailable`. It
+  never prints an account ID; only `nan config` does.
+- It guards against mistakes. It is not a security boundary: whoever can run
+  nan as you can change it.
+
+Blocked commands exit as they do for other access problems: in the
+[exit codes](#exit-codes) table, 65 is another account, 69 an account that
+could not be checked and 4 a pin that could not be read. `nan me` and
+`nan metrics` exit 1, and `nan gpu --json` prints `account_mismatch`,
+`account_unverified` or `account_pin_unreadable`.
 
 ## Settings
 
@@ -1146,7 +1200,9 @@ bash|zsh|fish|powershell` prints a completion script for your shell.
 
 Your session and API key are kept in `~/.config/nan/session.json` (mode
 `0600`) on every OS. `nan auth logout` ends the session on the platform,
-deletes that file and takes the key back out of the tools nan configured.
+deletes that file and takes the key back out of the tools nan configured. An
+[account pin](#authentication) is kept apart, in `~/.config/nan/config.json`,
+and signing out leaves it.
 
 ### Telemetry
 
