@@ -196,7 +196,7 @@ func (s compareService) infer(ctx context.Context, c compareCase, endpoint strin
 		r.Status = "invalid_response"
 	default:
 		r.Status = "valid"
-		r.Score = c.score(text)
+		r.Score = c.scoreWithDiagnostics(text, o.Diagnostics)
 		if o.Answers {
 			if len(text) > 64<<10 || gpuCredential.MatchString(text) || comparePrivate.MatchString(text) || strings.Contains(text, s.key) {
 				r.Withheld = true
