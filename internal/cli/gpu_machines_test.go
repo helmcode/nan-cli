@@ -678,7 +678,7 @@ func TestGPUMachineWaitNetworkErrors(t *testing.T) {
 		{wrap(&net.DNSError{IsTemporary: true}), true},
 		{io.ErrUnexpectedEOF, true},
 		{&url.Error{Op: "Get", Err: context.DeadlineExceeded}, true},
-		{wrap(&net.DNSError{IsNotFound: true}), false},
+		{wrap(&net.DNSError{IsNotFound: true}), true},
 		{wrap(x509.UnknownAuthorityError{}), false},
 		{wrap(context.Canceled), false},
 		{api.ErrSessionExpired, false},

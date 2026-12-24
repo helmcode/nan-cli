@@ -352,7 +352,9 @@ func machineTransient(err error) bool {
 	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
-		return dns.IsTimeout || dns.IsTemporary
+		// macOS can report a lost connection as a missing DNS record.
+		// Only the bounded read-only wait loop calls this helper.
+		return dns.IsTimeout || dns.IsTemporary || dns.IsNotFound
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
