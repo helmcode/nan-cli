@@ -424,8 +424,9 @@ chat template SHA-256, reasoning settings and JSON schema support.
 combination still needs a live test. These fields do not attest the host.
 The optional `startup_phase` may be absent once the endpoint is ready.
 
-A quote reserves no credit. Inspect the GPU, region, expiry and total
-`max_cost_micros` before choosing an offer. One EUR is 1,000,000 micros.
+A quote reserves no credit. Inspect the GPU, region and expiry. For a fixed
+duration, `max_cost_micros` is the maximum total. For continuous inference
+it covers the first window only. One EUR is 1,000,000 micros.
 Both `check` and `quote` resolve the engine automatically. Repeat the same
 selection on both commands. Use `--engine vllm` with `--lora owner/adapter`
 for adapters. If `model_issue` is `adapter_only`, check the suggested base and
@@ -468,10 +469,10 @@ and run the check again.
 `compatible` and `experimental` are estimates. Always review
 `requires_consent` separately.
 
-**Launch spends GPU credit.** Pass the chosen quote ID and a maximum total
-in EUR, with up to six decimal places. Billing includes startup from
-allocation and release until verified. The CLI accepts 5 to 120 minutes.
-Spot can be interrupted. A launch alone never authorizes another purchase.
+**Launch spends GPU credit.** For a fixed duration of 5 to 120 minutes, pass
+the quote ID and a maximum total in EUR with up to six decimal places.
+Billing includes startup from allocation and release until verified.
+Spot can be interrupted. Fixed-duration inference ends without renewal.
 For restricted weights or unverified compatibility, review the warnings and
 the consent flags in `nan gpu launch --help` before proceeding.
 
@@ -502,6 +503,48 @@ nan gpu keys ls
 nan gpu keys create workstation --out "$HOME/.config/nan/gpu.key"
 nan gpu keys revoke KEY_ID
 ```
+
+### Continuous inference and automatic replacement
+
+Use `--continuous` for on-demand inference only. Omit `--minutes` and
+`--spot`. Pin the model revision when reproducibility matters.
+
+```bash
+nan gpu quote owner/model --revision "$REVISION" --engine vllm --continuous --json
+```
+
+**Continuous inference has no total cap.** The reservation renews every
+15 minutes while credit lasts. Check your account's automatic top-up settings
+before launch. Startup and release are billable for the original GPU and
+its replacements, including failed starts. Review both limits on the offer.
+
+- `demand_cap_micros` is the maximum hourly rate, including replacements.
+  It equals `hourly_micros` on the quote.
+- `first_window_cost_micros` covers the first 15 minutes plus startup and
+  release. Later renewals and replacements can cost more in total.
+
+Pass both approved limits in EUR with up to six decimal places. The example
+authorizes up to EUR 1.234567 per hour and an initial hold up to EUR 0.700001.
+Omit `--max-eur`. Review and supply `--accept-restricted` and
+`--accept-unverified` separately when required.
+
+```bash
+nan gpu launch QUOTE_ID --continuous --max-hourly-eur 1.234567 --max-first-window-eur 0.700001
+nan gpu status --json
+nan gpu stop ENDPOINT_ID
+```
+
+After an interruption of a ready GPU, NaN can start up to 3 automatic
+replacements. The limit resets after 24 hours of uninterrupted ready time.
+Recovery can pause if capacity or credit runs out or the limit is reached.
+Check `status`, `recovering`, `recovery_attempts` and `reservation_expires_at`.
+Each allocation can have a different `id` and rate. The same
+`dedicated/ENDPOINT_ID` remains in use. NaN does not replay interrupted
+requests. Check the outcome before resubmitting them.
+
+Use the stable `endpoint_id` from status to stop renewals and replacements,
+including during recovery. Use `--if-idle` to protect pending requests.
+Check status until release is confirmed.
 
 ### Compare a LoRA with its base on one GPU
 

@@ -34,13 +34,15 @@ For live requests sign in with nan auth login, then run nan gpu status --json.
 Online GPU commands use your signed-in session even when NAN_TOKEN is set.
 
 Checking a model and requesting quotes do not reserve credit. Launching with
-a quote ID and a maximum total in EUR is a paid action. Billing starts at
+a quote ID spends credit. Choose a maximum total in EUR or authorize
+continuous inference with no total cap. Billing starts at
 allocation and includes startup and release. With --json, read successful
 results from stdout and errors from stderr. Check the exit code first.`,
 	}
 	status := g.command("status", "Show credit, endpoint IDs, progress and costs", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		return gpuQuery(c.Context(), a, "", nil)
 	})
+	status.Long = status.Short + ".\n\n" + continuousHelp
 	cmd.AddCommand(status, g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
 	return cmd
 }
@@ -113,7 +115,8 @@ type gpuQuote struct {
 	Model                string      `json:"model,omitempty"`
 	LoRA                 string      `json:"lora,omitempty"`
 	TextOnly             bool        `json:"text_only,omitempty"`
-	Minutes              int         `json:"minutes,omitempty"`
+	Minutes              *int        `json:"minutes,omitempty"`
+	Recovery             string      `json:"recovery,omitempty"`
 	Currency             string      `json:"currency,omitempty"`
 	Billing              string      `json:"billing_mode,omitempty"`
 	Region               string      `json:"region,omitempty"`
@@ -125,13 +128,13 @@ type gpuQuote struct {
 
 func (q *gpuQuote) flags(c *cobra.Command) {
 	q.Currency, q.Billing = "eur", "allocation"
-	c.Flags().IntVar(&q.Minutes, "minutes", 0, "required time limit in minutes (5 to 120)")
+	q.Minutes = c.Flags().Int("minutes", 0, "required time limit in minutes (5 to 120)")
 	c.Flags().StringVar(&q.Region, "region", "", "Africa, Asia, Europe, Latam, North America or Oceania")
 	c.Flags().BoolVar(&q.Spot, "spot", false, "request interruptible capacity without automatic replacement")
 }
 
 func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
-	if q.Minutes < 5 || q.Minutes > 120 {
+	if q.Recovery != "continuous" && (q.Minutes == nil || *q.Minutes < 5 || *q.Minutes > 120) {
 		return gpuInvalid("set --minutes between 5 and 120")
 	}
 	err := gpuQuery(ctx, a, path+"/quotes?regions=2", q)
@@ -139,7 +142,7 @@ func (q gpuQuote) request(ctx context.Context, a *app, path string) error {
 	if !errors.As(err, &refusal) || len(refusal.GPUAlternatives) == 0 {
 		return err
 	}
-	if refusal.Status == http.StatusServiceUnavailable && !q.Spot {
+	if q.Recovery == "continuous" || refusal.Status == http.StatusServiceUnavailable && !q.Spot {
 		refusal.GPUAlternatives = nil
 		return err
 	}
@@ -208,10 +211,11 @@ func (q *gpuQuote) selectEngine(input string, hasQuantization bool) error {
 func (g gpuCommands) model(quote bool) *cobra.Command {
 	use, short := "check MODEL", "Check Hugging Face model compatibility without reserving credit"
 	if quote {
-		use, short = "quote MODEL", "Compare time-limited GPU offers without reserving credit"
+		use, short = "quote MODEL", "Compare time-limited or continuous GPU offers without reserving credit"
 	}
 	var q gpuQuote
 	var loraJob string
+	var continuous bool
 	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
 		if c.Flags().Changed("revision") && !revision40(q.Revision) {
 			return gpuInvalid("set --revision to a full 40-character lowercase hexadecimal commit SHA")
@@ -235,6 +239,12 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		if !quote {
 			return engineGuidance(gpuQuery(c.Context(), a, "/model-info", q))
 		}
+		if continuous {
+			if c.Flags().Changed("minutes") || c.Flags().Changed("spot") {
+				return gpuInvalid("--continuous cannot be combined with --minutes or --spot")
+			}
+			q.Recovery = "continuous"
+		}
 		if c.Flags().Changed("context-length") && q.Context < 1 || c.Flags().Changed("max-sequences") && q.Sequences < 1 {
 			return gpuInvalid("context length and max sequences must be positive")
 		}
@@ -249,6 +259,9 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	cmd.Flags().BoolVar(&q.TextOnly, "text-only", false, "disable image inputs")
 	if quote {
 		q.flags(cmd)
+		cmd.Long += "\n\nChoose --minutes or --continuous. Spot requires --minutes.\n" + continuousHelp
+		cmd.Flags().Lookup("minutes").Usage = "time limit in minutes (5 to 120), required unless --continuous"
+		cmd.Flags().BoolVar(&continuous, "continuous", false, "quote renewable on-demand inference with automatic replacement and no total cap")
 		cmd.Flags().IntVar(&q.Context, "context-length", 0, "context length in tokens")
 		cmd.Flags().IntVar(&q.Sequences, "max-sequences", 0, "maximum concurrent sequences")
 	}
@@ -274,21 +287,14 @@ func (g gpuCommands) launch(job bool) *cobra.Command {
 	if job {
 		path = "/jobs"
 	}
-	var eur string
-	var in struct {
-		ID         string `json:"quote_id"`
-		Billing    string `json:"billing_mode"`
-		Max        int64  `json:"max_micros"`
-		Restricted bool   `json:"accept_restricted,omitempty"`
-		Unverified bool   `json:"accept_unverified,omitempty"`
-	}
-	cmd := g.command("launch QUOTE_ID", "Start a paid allocation with an explicit spending limit", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
-		limit, err := gpuMicros(eur)
-		if err != nil {
+	var eur, hourly, first string
+	var in gpuLaunch
+	cmd := g.command("launch QUOTE_ID", "Start a paid allocation with explicit spending limits", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		if err := in.limits(c, eur, hourly, first); err != nil {
 			return err
 		}
-		in.ID, in.Billing, in.Max = args[0], "allocation", limit
-		err = gpuQuery(c.Context(), a, path, in)
+		in.ID, in.Billing = args[0], "allocation"
+		err := gpuQuery(c.Context(), a, path, in)
 		if !gpuOutcomeUnknown(err) {
 			return err
 		}
@@ -300,6 +306,13 @@ func (g gpuCommands) launch(job bool) *cobra.Command {
 		return gpuProblem("launch_outcome_unknown", hint, fmt.Errorf("%s. %w", hint, err))
 	})
 	cmd.Flags().StringVar(&eur, "max-eur", "", "required maximum total cost in EUR including startup and release")
+	if !job {
+		cmd.Long = cmd.Short + ".\nUse --max-eur for a fixed duration. For continuous inference, supply\n--continuous, --max-hourly-eur and --max-first-window-eur together.\n\n" + continuousHelp
+		cmd.Flags().Lookup("max-eur").Usage = "maximum total EUR including startup and release, required for fixed duration"
+		cmd.Flags().BoolVar(&in.Continuous, "continuous", false, "authorize automatic renewals and replacements with no total cap")
+		cmd.Flags().StringVar(&hourly, "max-hourly-eur", "", "maximum EUR/hour for continuous inference and replacements")
+		cmd.Flags().StringVar(&first, "max-first-window-eur", "", "maximum EUR for the initial hold only, including startup and release")
+	}
 	cmd.Flags().BoolVar(&in.Restricted, "accept-restricted", false, "allow restricted weights to be shared with the rented GPU")
 	cmd.Flags().BoolVar(&in.Unverified, "accept-unverified", false, "accept startup charges even if the unverified model fails to load")
 	return cmd
@@ -320,6 +333,7 @@ func (g gpuCommands) stop(job bool) *cobra.Command {
 		return gpuChange(c.Context(), a, http.MethodPost, "/deployments/"+args[0]+action, "stop requested, run "+check+" until release is confirmed")
 	})
 	if !job {
+		cmd.Long = cmd.Short + ". For continuous inference, use the stable endpoint_id from nan gpu status --json, including during recovery."
 		cmd.Flags().BoolVar(&ifIdle, "if-idle", false, "refuse to stop when requests are pending (billing continues, no automatic retry)")
 	}
 	return cmd
@@ -374,8 +388,16 @@ type gpuViewData struct {
 	Expires                        string `json:"expires_at"`
 	Startup                        int    `json:"startup_seconds"`
 	Release                        int    `json:"release_seconds"`
-	Minutes                        int
-	Restricted, Spot               bool
+	Minutes                        *int
+	Spot                           *bool
+	Restricted                     bool
+	Billing                        string `json:"billing_mode"`
+	ReservationMinutes             int    `json:"reservation_minutes"`
+	ReservationExpires             string `json:"reservation_expires_at"`
+	FirstWindow                    int64  `json:"first_window_cost_micros"`
+	DemandCap                      int64  `json:"demand_cap_micros"`
+	RecoveryAttempts               int    `json:"recovery_attempts"`
+	Recovering                     bool
 	Consent                        bool     `json:"requires_consent"`
 	Reasons                        []string `json:"compatibility_reasons"`
 	Context                        int      `json:"supported_context_length"`
@@ -526,7 +548,11 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 					return err
 				}
 			}
-			if !validGPUID(q.ID) || q.MaxCost <= 0 || q.Unlimited || q.Recovery != "" && q.Recovery != "none" {
+			if request, ok := body.(gpuQuote); ok && request.Recovery == "continuous" {
+				if !validGPUID(q.ID) || !q.continuousTerms() || q.FirstWindow != q.MaxCost || q.Revision != r.Quotes[0].Revision {
+					return gpuProblem("continuous_quote_mismatch", "the server did not confirm consistent continuous inference terms. Request a fresh quote", nil)
+				}
+			} else if !validGPUID(q.ID) || q.MaxCost <= 0 || !q.capped() {
 				return errors.New("expected a capped GPU quote without automatic recovery")
 			}
 		}
@@ -566,6 +592,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 			r.Job.progress(p)
 		}
 	case (path == "/jobs" || path == "/deployments") && method == http.MethodPost && r.Deployment != nil && validGPUID(r.Deployment.ID):
+		if in, ok := body.(gpuLaunch); ok && !r.Deployment.confirmsLaunch(in) {
+			return errors.New("GPU deployment did not confirm the requested spending limits")
+		}
 		if !p.JSONMode() {
 			r.Deployment.progress(p)
 		}
@@ -812,7 +841,7 @@ func (v gpuViewData) eagerLabel() string {
 
 func (v gpuViewData) offer(p *Printer) {
 	mode := "on-demand"
-	if v.Spot {
+	if v.Spot != nil && *v.Spot {
 		mode = "interruptible Spot"
 	}
 	if eager := v.eagerLabel(); eager != "" {
@@ -826,7 +855,18 @@ func (v gpuViewData) offer(p *Printer) {
 		}
 	}
 	p.Line(runs.SanitizeLine(fmt.Sprintf("%s  %s  %dx %s  %s  %s", v.ID, label, v.GPUCount, v.GPU, v.Region, mode)))
-	p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), v.Minutes, runs.SanitizeLine(v.Expires)))
+	if v.Recovery == "continuous" {
+		if v.Expires != "" {
+			p.Line("  Quote expires " + runs.SanitizeLine(v.Expires))
+		}
+		v.continuousSummary(p, true)
+	} else {
+		var minutes int
+		if v.Minutes != nil {
+			minutes = *v.Minutes
+		}
+		p.Line(fmt.Sprintf("  %s/hour   maximum %s   %d min   expires %s", gpuEUR(v.Hourly), gpuEUR(v.MaxCost), minutes, runs.SanitizeLine(v.Expires)))
+	}
 	v.Capabilities.show(p)
 	if v.singleSequence() {
 		context := v.ContextLength
@@ -902,6 +942,9 @@ func (v gpuViewData) progress(p *Printer) {
 	}
 	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
 	v.Capabilities.show(p)
+	if v.Job == nil && v.Recovery == "continuous" {
+		v.continuousSummary(p, false)
+	}
 	if v.Failure == "insufficient_balance" {
 		p.Note("Wait for verified release, check credit with nan gpu status, then request a fresh quote and approval. No automatic retry.")
 	}

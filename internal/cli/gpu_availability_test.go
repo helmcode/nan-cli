@@ -51,6 +51,7 @@ func TestGPUCapacityEstimates(t *testing.T) {
 		suggest          bool
 	}{
 		{"inference", "quote test/model --minutes 5", "no_capacity", 409, true},
+		{"continuous", "quote test/model --continuous", "no_recovery_capacity", 409, false},
 		{"job", "jobs quote simulation --minutes 5", "no_capacity_for_hardware_floor", 409, true},
 		{"recovery", "quote test/model --minutes 5 --spot", "no_recovery_capacity", 409, true},
 		{"spot outage", "jobs quote simulation --minutes 5 --spot", "unavailable", 503, true},
