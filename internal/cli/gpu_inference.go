@@ -24,7 +24,7 @@ func gpuInferenceProfile(value any) gpuInferenceCapabilities {
 		case "engine_version":
 			digest, found := strings.CutPrefix(s, "sha256:")
 			valid = gpuEngineVersion.MatchString(s) || found && gpuIsolatedSHA.MatchString(digest)
-		case "chat_template_sha256":
+		case "chat_template_sha256", "loaded_chat_template_sha256":
 			valid = gpuIsolatedSHA.MatchString(s)
 		case "tokenizer_revision":
 			valid = revision40(s)
@@ -52,7 +52,8 @@ func (c gpuInferenceCapabilities) show(p *Printer) {
 	for _, field := range []struct{ key, label string }{
 		{"engine_version", "Engine version"},
 		{"tokenizer_revision", "Tokenizer revision"},
-		{"chat_template_sha256", "Chat template SHA-256"},
+		{"chat_template_sha256", "Chat template file SHA-256"},
+		{"loaded_chat_template_sha256", "Loaded template text SHA-256"},
 		{"reasoning_default", "Default reasoning"},
 		{"reasoning_control", "Reasoning control"},
 		{"json_schema", "JSON schema"},
