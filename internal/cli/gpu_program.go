@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,10 +16,19 @@ on start. A fixed run requires --max-micros. A continuous run requires
 The first hold includes startup, one 15 minute window and release. Renewals
 continue every 15 minutes while credit lasts, with no total cap. Review your
 automatic top-up settings. Use nan gpu jobs isolated stop JOB_ID to end it.
-There is no automatic replacement or request replay. HTTP is private on
-port 8080. Check readiness with GET /health before sending writes.
-Exceeding 1 MiB of cumulative stdout, including logs, ends the program.
+By default there is no automatic replacement. Add --recover to both quote
+and start with --continuous to authorize up to 3 paid replacements after VM
+loss. Each requires a confirmed checkpoint and verified release. Startup
+is billable each time. Work since the last checkpoint can repeat.
+Read /nan-resume.bin at startup (initially empty). Flush a line to stdout
+with NAN_CHECKPOINT_V1, one space and standard base64 for 1 to 65536 bytes.
+Check checkpoint_at with isolated get. Follow replacement_id to the new job.
+Private HTTP uses port 8080. Check GET /health before writes. NaN does not
+replay requests. Never repeat a POST with an unknown outcome.
+Exceeding 1 MiB of cumulative ordinary stdout, including logs, ends the program.
 Programs have no outbound network access. Never upload secrets.`
+
+const programRecoveryNotice = "After VM loss and verified release, NaN may start up to 3 paid replacements per chain from the last confirmed checkpoint. Each stays in the same region with at least as much VRAM and the original hourly and first hold limits. Each startup is billable. Work can repeat. Never replay an uncertain POST."
 
 // Pointers distinguish an explicit zero duration and false consent from
 // fields absent in the original one-shot protocol.
@@ -26,11 +36,15 @@ type gpuIsolatedProgram struct {
 	Mode       string `json:"mode,omitempty"`
 	Minutes    *int   `json:"minutes,omitempty"`
 	Continuous *bool  `json:"continuous,omitempty"`
+	Recovery   string `json:"recovery,omitempty"`
 }
 
 func programMode(mode string) bool { return mode == "background" || mode == "http" }
 
 func (p gpuIsolatedProgram) valid() bool {
+	if p.Recovery != "" && (p.Recovery != "checkpoint" || !p.renews()) {
+		return false
+	}
 	if p.Mode == "" {
 		return p.Minutes == nil && p.Continuous == nil
 	}
@@ -48,7 +62,7 @@ func (p gpuIsolatedProgram) renews() bool {
 }
 
 func (job gpuIsolatedJob) validProgram() bool {
-	if !job.valid() {
+	if !job.valid() || !job.validRecovery() {
 		return false
 	}
 	if job.Mode == "" {
@@ -65,7 +79,28 @@ func (job gpuIsolatedJob) validProgram() bool {
 	return true
 }
 
+func (job gpuIsolatedJob) validRecovery() bool {
+	if job.Recovery == "" {
+		return job.CheckpointAt == "" && job.RecoveryAttempts == nil && job.PreviousID == "" && job.ReplacementID == ""
+	}
+	if job.CheckpointAt != "" {
+		if _, err := time.Parse(time.RFC3339, job.CheckpointAt); err != nil {
+			return false
+		}
+	}
+	if n := job.RecoveryAttempts; n != nil && (*n < 0 || *n > 3) {
+		return false
+	}
+	for _, id := range []string{job.PreviousID, job.ReplacementID} {
+		if id != "" && (!validGPUID(id) || strings.EqualFold(id, job.ID)) {
+			return false
+		}
+	}
+	return job.PreviousID == "" || !strings.EqualFold(job.PreviousID, job.ReplacementID)
+}
+
 type isolatedProgramFlags struct {
+	recover              bool
 	mode                 string
 	continuous           bool
 	minutes              int
@@ -75,6 +110,7 @@ type isolatedProgramFlags struct {
 func (f *isolatedProgramFlags) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.mode, "mode", "", "program mode (background or http), omit for a 70 second job")
 	cmd.Flags().BoolVar(&f.continuous, "continuous", false, "renew every 15 minutes while credit lasts with no total cap")
+	cmd.Flags().BoolVar(&f.recover, "recover", false, "authorize up to 3 paid VM replacements from checkpoints with --continuous")
 	if cmd.Name() == "quote" {
 		cmd.Flags().IntVar(&f.minutes, "minutes", 0, "fixed program duration from 5 to 43200 minutes")
 	} else {
@@ -85,6 +121,9 @@ func (f *isolatedProgramFlags) flags(cmd *cobra.Command) {
 }
 
 func (f isolatedProgramFlags) validateMode(c *cobra.Command) error {
+	if c.Flags().Changed("recover") && (!f.recover || !f.continuous) {
+		return gpuInvalid("use --recover only with --continuous on both quote and start. Omit --recover to disable replacement")
+	}
 	if c.Flags().Changed("mode") && !programMode(f.mode) {
 		return gpuInvalid("choose --mode background or --mode http")
 	}
@@ -102,6 +141,9 @@ func (f isolatedProgramFlags) quote(c *cobra.Command) (gpuIsolatedProgram, error
 	if f.mode != "" {
 		p = gpuIsolatedProgram{Mode: f.mode, Minutes: &f.minutes, Continuous: &f.continuous}
 	}
+	if f.recover {
+		p.Recovery = "checkpoint"
+	}
 	if !p.valid() || c.Flags().Changed("minutes") && (f.continuous || f.mode == "") {
 		return gpuIsolatedProgram{}, gpuInvalid("use --mode background or --mode http with either --minutes 5..43200 or --continuous")
 	}
@@ -112,6 +154,7 @@ type gpuIsolatedStartRequest struct {
 	QuoteID    string `json:"quote_id"`
 	Mode       string `json:"mode,omitempty"`
 	Continuous *bool  `json:"continuous,omitempty"`
+	Recovery   string `json:"recovery,omitempty"`
 	MaxMicros  int64  `json:"max_micros,omitempty"`
 	MaxHourly  int64  `json:"max_hourly_micros,omitempty"`
 	MaxFirst   int64  `json:"max_first_window_micros,omitempty"`
@@ -124,6 +167,9 @@ func (f isolatedProgramFlags) start(c *cobra.Command, id string) (gpuIsolatedSta
 	}
 	if f.mode != "" {
 		req.Continuous = &f.continuous
+	}
+	if f.recover {
+		req.Recovery = "checkpoint"
 	}
 	var err error
 	if !f.continuous {
@@ -146,7 +192,7 @@ func (f isolatedProgramFlags) start(c *cobra.Command, id string) (gpuIsolatedSta
 }
 
 func (req gpuIsolatedStartRequest) confirmed(job gpuIsolatedJob) bool {
-	if job.QuoteID != req.QuoteID || job.Mode != req.Mode || job.renews() != (req.Continuous != nil && *req.Continuous) {
+	if job.QuoteID != req.QuoteID || job.Mode != req.Mode || job.Recovery != req.Recovery || job.renews() != (req.Continuous != nil && *req.Continuous) {
 		return false
 	}
 	if job.renews() {
@@ -157,7 +203,7 @@ func (req gpuIsolatedStartRequest) confirmed(job gpuIsolatedJob) bool {
 }
 
 func (q gpuIsolatedQuote) matchesProgram(p gpuIsolatedProgram) bool {
-	if !q.valid() || q.Mode != p.Mode || q.TimeoutSeconds == nil {
+	if !q.valid() || q.Mode != p.Mode || q.Recovery != p.Recovery || q.TimeoutSeconds == nil {
 		return false
 	}
 	if p.Mode == "" {
@@ -172,6 +218,9 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 	if q.renews() {
 		label, duration = "First hold", "Continuous"
 		flags = fmt.Sprintf("--continuous --max-hourly-micros %d --max-first-window-micros %d", q.HourlyMicros, q.MaxMicros)
+	}
+	if q.Recovery != "" {
+		flags += " --recover"
 	}
 	p.KV([][2]string{
 		{"Quote", q.QuoteID},
@@ -195,8 +244,13 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 	if q.Mode == "http" {
 		p.Note("Listen on private port 8080. Use nan gpu jobs isolated request JOB_ID to reach the program. A ready VM may still be starting the service. Probe GET /health before writes.")
 	}
-	p.Note("Exceeding 1 MiB of cumulative stdout, including logs, ends the program.")
-	p.Note("Programs have no outbound network access, no automatic replacement and no replay. Never upload secrets.")
+	p.Note("Exceeding 1 MiB of cumulative ordinary stdout, including logs, ends the program.")
+	if q.Recovery != "" {
+		p.Note("%s", programRecoveryNotice)
+		p.Note("Programs have no outbound network access. Never upload secrets.")
+	} else {
+		p.Note("Programs have no outbound network access, no automatic replacement and no replay. Never upload secrets.")
+	}
 	p.Note("%s", gpuIsolatedDisclosure)
 }
 
@@ -208,6 +262,23 @@ func (job gpuIsolatedJob) programSummary() string {
 	line += "  " + gpuEUR(job.HourlyMicros) + "/hour"
 	if job.FundedUntil != "" {
 		line += "  funded until " + job.FundedUntil
+	}
+	if job.Recovery != "" {
+		line += "  checkpoint recovery"
+		if job.RecoveryAttempts != nil {
+			line += fmt.Sprintf("  replacement attempts %d/3", *job.RecoveryAttempts)
+		}
+		if job.CheckpointAt == "" {
+			line += "  no confirmed checkpoint"
+		} else {
+			line += "  checkpoint at " + job.CheckpointAt
+		}
+		if job.PreviousID != "" {
+			line += "  previous " + job.PreviousID
+		}
+		if job.ReplacementID != "" {
+			line += "  replacement " + job.ReplacementID
+		}
 	}
 	return line
 }
