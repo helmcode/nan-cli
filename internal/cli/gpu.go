@@ -359,6 +359,7 @@ func gpuChange(ctx context.Context, a *app, method, path, msg string) error {
 // Keep the full public wire shape for agents. The terminal uses just the
 // fields needed to compare offers and to check progress.
 type gpuViewData struct {
+	api.GPUJobDiagnostic
 	Revision     string                   `json:"revision"`
 	Capabilities gpuInferenceCapabilities `json:"inference_capabilities"`
 	gpuCheckpoint
@@ -481,6 +482,10 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 	}
 	var raw json.RawMessage
 	if err := a.client.GPU(ctx, method, path, body, &raw); err != nil {
+		var refusal *api.Error
+		if errors.As(err, &refusal) && refusal.FailureReason != "" {
+			refusal.Message = "Quote expired or changed. " + gpuJobAdvice(refusal.GPUJobDiagnostic)
+		}
 		if request, ok := body.(gpuQuote); ok {
 			return gpuAdapterHint(request, err)
 		}
@@ -500,7 +505,7 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	inference := path == "" || path == "/model-info" || strings.HasPrefix(path, "/quotes?")
-	if decoder.Decode(&public) != nil || !gpuPublicValue(public, 0, inference) {
+	if decoder.Decode(&public) != nil || !gpuPublicValue(public, 0, inference, gpuJobViewKey(method, path)) {
 		return errors.New("invalid GPU response")
 	}
 	// Render both the terminal and JSON from the same filtered response.
@@ -655,12 +660,16 @@ func gpuPublicText(field, value string) string {
 	return value
 }
 
-func gpuPublicValue(value any, depth int, inference bool) bool {
+func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 	if depth > 12 {
 		return false
 	}
 	switch v := value.(type) {
 	case map[string]any:
+		var detail api.GPUJobDiagnostic
+		if depth > 0 && jobKey != "" {
+			detail = gpuJobPlacement(v)
+		}
 		for key, item := range v {
 			if inference && key == "revision" {
 				if revision, ok := item.(string); !ok || !revision40(revision) {
@@ -711,11 +720,23 @@ func gpuPublicValue(value any, depth int, inference bool) bool {
 				v[key] = gpuObservations(item)
 				continue
 			}
+			childJob := ""
+			if depth == 0 && key == jobKey {
+				childJob = jobKey
+			}
 			if text, ok := item.(string); ok {
 				v[key] = gpuPublicText(key, text)
-			} else if !gpuPublicValue(item, depth+1, inference && depth == 0 && (key == "quotes" || key == "deployments")) {
+			} else if !gpuPublicValue(item, depth+1, inference && depth == 0 && (key == "quotes" || key == "deployments"), childJob) {
 				return false
 			}
+		}
+		// The generic filter removed all three original fields.
+		if detail.FailureReason != "" {
+			v["failure_reason"] = detail.FailureReason
+		}
+		if detail.NewHourlyMicros > 0 {
+			v["new_hourly_micros"] = detail.NewHourlyMicros
+			v["new_max_cost_micros"] = detail.NewMaxCostMicros
 		}
 		if !gpuPublicUploadBytes(v) {
 			delete(v, "upload_bytes")
@@ -724,7 +745,7 @@ func gpuPublicValue(value any, depth int, inference bool) bool {
 		for i, item := range v {
 			if text, ok := item.(string); ok {
 				v[i] = gpuPublicText("", text)
-			} else if !gpuPublicValue(item, depth+1, inference) {
+			} else if !gpuPublicValue(item, depth+1, inference, jobKey) {
 				return false
 			}
 		}
@@ -942,6 +963,9 @@ func (v gpuViewData) progress(p *Printer) {
 	}
 	p.Line(runs.SanitizeLine(strings.Join(strings.Fields(strings.Join(fields, " ")), " ")))
 	v.Capabilities.show(p)
+	if advice := gpuJobAdvice(v.GPUJobDiagnostic); advice != "" {
+		p.Note("%s", advice)
+	}
 	if v.Job == nil && v.Recovery == "continuous" {
 		v.continuousSummary(p, false)
 	}

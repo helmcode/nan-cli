@@ -65,6 +65,7 @@ func gpuJSONRequested(cmd *cobra.Command, args []string) bool {
 }
 
 type gpuDiagnostic struct {
+	api.GPUJobDiagnostic
 	Code          string               `json:"error"`
 	Message       string               `json:"message"`
 	Status        int                  `json:"status,omitempty"`
@@ -113,7 +114,7 @@ func gpuFailure(err error) gpuDiagnostic {
 		return gpuDiagnostic{Code: "session_expired", Message: "session expired, run nan auth login", Status: 401}
 	case remote != nil && remote.GPUCode != "":
 		return gpuDiagnostic{
-			Code: remote.GPUCode, Message: remote.Message, Status: status,
+			Code: remote.GPUCode, Message: remote.Message, Status: status, GPUJobDiagnostic: remote.GPUJobDiagnostic,
 			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
 		}
 	case errors.Is(err, context.Canceled):
