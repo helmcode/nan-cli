@@ -43,6 +43,12 @@ func ErrorKind(err error, code int) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled), code == exitInterrupted, code == exitCancelled:
 		return "cancelled"
+	case errors.Is(err, api.ErrAccountMismatch):
+		return "auth"
+	case errors.Is(err, api.ErrAccountUnverified):
+		return "unavailable"
+	case errors.Is(err, api.ErrAccountPin):
+		return "config"
 	}
 	// What the error is wins over the exit code, which kinds share.
 	var exit *ExitError

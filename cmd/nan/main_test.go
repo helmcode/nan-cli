@@ -240,7 +240,17 @@ func TestQuiet(t *testing.T) {
 		{[]string{"auth", "status", "--json"}, true},
 		{[]string{"--json", "auth", "status"}, true},
 		{[]string{"auth", "--json=true", "status"}, true},
+		{[]string{"--help"}, true},
+		{[]string{"-h"}, true},
+		{[]string{"help"}, true},
+		{[]string{"help", "auth"}, true},
+		{[]string{"auth", "login", "--help"}, true},
+		{[]string{"config", "-h"}, true},
 
+		{[]string{"me", "--help=false"}, false},
+		{[]string{"run", "explain --help"}, false}, // a prompt, not a flag
+		{[]string{"run", "--", "--help"}, false},
+		{[]string{"run", "help"}, false},
 		{[]string{"setup"}, false},
 		{[]string{"setup", "--all"}, false},
 		{[]string{"setup", "--key", "-", "--all"}, false},
@@ -274,6 +284,8 @@ func TestPreviewsAndTargetedSetupAreNotReported(t *testing.T) {
 		{"setup", "--tool", "codex"},
 		{"setup", "--tool", "codex", "--key", "sk-canary0123456789"},
 		{"auth", "status", "--json"},
+		{"--help"},
+		{"config", "--help"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			sent := signedInWithAFakePlatform(t)

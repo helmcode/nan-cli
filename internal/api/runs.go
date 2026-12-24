@@ -259,6 +259,7 @@ type RunsClient struct {
 	apiKey  string
 	http    *http.Client
 	stream  *http.Client
+	guard   *accountGuard // nil without WithAccountPin
 
 	// The stream's retry policy. Fields so the tests can run it in
 	// milliseconds instead of minutes.
@@ -319,7 +320,16 @@ func (c *RunsClient) authorize(req *http.Request) {
 	}
 }
 
+// newRequest is every request of this client: a session is checked against
+// the account pin before there is anything to send.
 func (c *RunsClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
+	if err := c.guard.check(ctx, c.http, c.baseURL, c.token); err != nil {
+		return nil, err
+	}
+	return c.buildRequest(ctx, method, path, body)
+}
+
+func (c *RunsClient) buildRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)

@@ -98,6 +98,7 @@ func gpuFailure(err error) gpuDiagnostic {
 	var local *gpuReportedError
 	var remote *api.Error
 	var flag *flagError
+	var blocked *api.AccountError
 	var status int
 	if errors.As(err, &remote) {
 		status = remote.Status
@@ -111,6 +112,12 @@ func gpuFailure(err error) gpuDiagnostic {
 		return gpuDiagnostic{Code: "not_logged_in", Message: "run nan auth login"}
 	case errors.Is(err, api.ErrSessionExpired):
 		return gpuDiagnostic{Code: "session_expired", Message: "session expired, run nan auth login", Status: 401}
+	case errors.Is(err, api.ErrAccountMismatch):
+		return gpuDiagnostic{Code: "account_mismatch", Message: "nothing was sent, this session is not the account pinned for this profile. Sign in with the pinned account or run nan config inspect account"}
+	case errors.Is(err, api.ErrAccountPin):
+		return gpuDiagnostic{Code: "account_pin_unreadable", Message: "nothing was sent, the account pinned for this profile could not be read. Check ~/.config/nan/config.json"}
+	case errors.As(err, &blocked):
+		return gpuDiagnostic{Code: "account_unverified", Message: "nothing was sent, the account of this session could not be checked against the one pinned for this profile. Your session is kept, try again later"}
 	case remote != nil && remote.GPUCode != "":
 		return gpuDiagnostic{
 			Code: remote.GPUCode, Message: remote.Message, Status: status,
@@ -133,7 +140,8 @@ func gpuFailure(err error) gpuDiagnostic {
 // A proxy timeout can hide a successful launch or a newly issued key.
 func gpuOutcomeUnknown(err error) bool {
 	var refusal *api.Error
-	if err == nil || errors.Is(err, api.ErrSessionExpired) {
+	var blocked *api.AccountError // never sent
+	if err == nil || errors.Is(err, api.ErrSessionExpired) || errors.As(err, &blocked) {
 		return false
 	}
 	return !errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500 || refusal.Status == http.StatusRequestTimeout

@@ -102,7 +102,7 @@ func completing(args []string) bool {
 var valueFlags = map[string]bool{"--key": true, "--tool": true, "--token-file": true}
 
 // quiet reports whether args are a command that must leave nothing behind:
-// a `nan setup` preview (--dry-run) or one aimed at a single tool (--tool),
+// any help, a `nan setup` preview (--dry-run) or one aimed at a single tool (--tool),
 // and `nan auth status --json`. Telemetry starts before the command is
 // parsed and writes install_id and its queue, so these are recognised from
 // the arguments alone, the way completing is. Targeted setup is left out
@@ -140,6 +140,8 @@ func quiet(args []string) bool {
 		return err == nil && b
 	}
 	switch {
+	case on("--help"), on("-h"), len(path) > 0 && path[0] == "help":
+		return true
 	case len(path) == 1 && path[0] == "setup":
 		_, tool := flags["--tool"]
 		return tool || on("--dry-run")

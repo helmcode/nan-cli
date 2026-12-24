@@ -49,9 +49,16 @@ func (m model) signals() []signal {
 
 	// A load that failed is said first and as what to do, with enter to
 	// try again; the areas it left empty say the same.
+	var blocked *api.AccountError
 	switch {
 	case errors.Is(s.err, api.ErrUnreachable):
 		add(sevAlarm, "Cannot reach nan.builders: check the connection", target{kind: cardReload})
+	case errors.Is(s.err, api.ErrAccountMismatch):
+		add(sevAlarm, "This session is not the pinned account: run nan auth login, or see nan config --help", target{kind: cardReload})
+	case errors.Is(s.err, api.ErrAccountPin):
+		add(sevAlarm, "The pinned account could not be read: check ~/.config/nan/config.json", target{kind: cardReload})
+	case errors.As(s.err, &blocked):
+		add(sevAlarm, "Could not check this session against the pinned account: try again later", target{kind: cardReload})
 	case s.err != nil:
 		add(sevWarn, "Part of this did not load: "+runs.SanitizeLine(s.err.Error()), target{kind: cardReload})
 	}

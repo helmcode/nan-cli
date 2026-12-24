@@ -102,20 +102,34 @@ func load(ctx context.Context, c *api.Client, apiKey string, askRelease bool) sn
 		wg.Add(1)
 		go func() { defer wg.Done(); f() }()
 	}
-	if c.Token() != "" {
-		run(func() { me, err := c.Me(ctx); keep(err); s.me = cleanMe(me) })
-		run(func() { u, err := c.Usage(ctx); keep(err); s.usage = cleanUsage(u) })
-		// The key's status only says where to find a key, so a failure to
-		// read it is not worth saying.
-		run(func() { k, _ := c.KeyStatus(ctx); s.keyStatus = k })
-		run(func() { cr, _ := c.Credits(ctx); s.credits = cleanCredits(cr) })
-		run(func() { d, _ := c.Discord(ctx); s.discord = cleanDiscord(d) })
-	}
-	run(func() {
+	listModels := func() {
 		models, refused, err := loadModels(ctx, c, apiKey)
 		keep(err)
 		s.models, s.keyRefused = models, refused
-	})
+	}
+	if c.Token() != "" {
+		run(func() {
+			// The account pin, checked once here: each call below would fail
+			// on it, and ask nan.builders again when it could not be checked.
+			if err := c.CheckAccount(ctx); err != nil {
+				keep(err)
+				return
+			}
+			run(func() { me, err := c.Me(ctx); keep(err); s.me = cleanMe(me) })
+			run(func() { u, err := c.Usage(ctx); keep(err); s.usage = cleanUsage(u) })
+			// The key's status only says where to find a key, so a failure to
+			// read it is not worth saying.
+			run(func() { k, _ := c.KeyStatus(ctx); s.keyStatus = k })
+			run(func() { cr, _ := c.Credits(ctx); s.credits = cleanCredits(cr) })
+			run(func() { d, _ := c.Discord(ctx); s.discord = cleanDiscord(d) })
+			if apiKey == "" {
+				run(listModels) // with the session, for want of a key
+			}
+		})
+	}
+	if apiKey != "" {
+		run(listModels)
+	}
 	run(func() { s.tools = tools.Detect() })
 	if askRelease {
 		s.askedRelease = true
