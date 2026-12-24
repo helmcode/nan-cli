@@ -318,6 +318,135 @@ using the same format as `prepare-python`.
   Verify the returned bundle digest and maximum cost before separately
   approving a paid launch.
 
+### GPU Machines
+
+Run a multi-file PyTorch project on one isolated GPU. The controller keeps
+the job running after you close your terminal. Your code has no network
+access or SSH. An external host can read the project, checkpoints and
+results. Use only material authorized for that host. Keep credentials and
+sensitive data out of your project.
+
+1. Sign in with `nan auth login` and check `nan gpu machines capabilities --json`.
+   Confirm `available` is true and `runtime` is `pytorch-v1`. This checks the
+   service configuration. GPU inventory is checked separately when quoting.
+2. On Linux or macOS, collect the files you want to send in a fresh private
+   directory. Put a nonempty `main.py` at its root. The program runs from
+   `/tmp/project` and must write a nonempty result to `/tmp/output.bin`
+   (up to 512 MiB). Standard output is private and is not the result.
+3. Pack offline and review **every file** in the returned manifest, including
+   its contents. The CLI rejects links, hidden files and some recognizable
+   credentials. These checks cannot identify all private data. Packing
+   includes all regular files, up to 4,096 entries and 512 MiB in total
+   including archive headers. Each relative path is at most 100 ASCII bytes.
+   Use letters, digits and underscores, with dots and hyphens allowed after
+   the first character of each component.
+
+```bash
+nan gpu machines pack ./project --out project.tar --json
+# Only after approval to share the complete project with the external host
+nan gpu machines upload project.tar --sha256 REVIEWED_SHA256 --accept-external --json
+nan gpu machines quote PROJECT_ID --minutes 120 --json
+```
+
+Keep the local plaintext archive private. Upload verifies the reviewed
+digest before transfer and requires enough local space for a private copy.
+For `upload_interrupted`, repeat the same command with `--resume PROJECT_ID`
+from the error hint. The CLI checks the uploaded byte count and continues
+at the next 8 MiB part. A completed project lasts 24 hours. Upload and quote
+do not rent a GPU.
+
+Verify `sha256`, GPU, region, hourly price, maximum, duration and quote
+expiry. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
+minutes, respecting the server's `max_minutes` (120 on older versions).
+The service window includes staging and 600 seconds for collection.
+An eight-hour window leaves at most 470 minutes of execution before
+subtracting staging. The maximum hold also covers up to 45 minutes for
+startup and 2 minutes for release. Time from confirmed allocation through
+failure or release can be billed even if your program never starts. NaN
+absorbs costs above the approved maximum.
+
+```bash
+# Only after the user approves this workload and maximum spend
+nan gpu machines start QUOTE_ID --max-micros APPROVED_MICROS --json
+nan gpu machines list --json
+nan gpu machines get MACHINE_ID --json
+nan gpu machines wait MACHINE_ID --timeout 9h --json
+nan gpu machines output MACHINE_ID --out result.bin --json
+```
+
+For unattended work, `wait` polls every 10 seconds. Set a positive local
+`--timeout` such as `30m` or `9h`. It returns one JSON record when billing
+reconciliation reaches a terminal rental status, including failed rentals.
+Require `phase=done` and an `output` manifest before downloading the result.
+Ctrl+C, a read failure or `wait_timeout` ends only the local wait. The
+machine can continue spending. Check `get` or run `wait` again with the
+same ID. Only an explicit `stop` requests immediate cancellation.
+
+If start returns `start_outcome_unknown`, check the list for `quote_id`.
+Only replay the original quote and maximum. A new quote can incur a second
+charge. Check `status` until `stopped` or `failed` and verify final
+`cost_micros` and `billing_ended_at` if billed. A completed output can be
+available before release. Download confirmed files before their
+`expires_at` time. The CLI checks byte counts and SHA-256 and saves
+untrusted data into new files without opening or executing the contents.
+
+#### Recover progress
+
+Have your program periodically write a complete checkpoint (up to 128 MiB)
+to a temporary file, close it, then use
+`os.replace("/tmp/save.tmp", "/tmp/checkpoint.bin")`. When resuming, read
+`/tmp/resume.bin` if present and restore application state. Use a safe
+data format. Never deserialize executable code from an untrusted file.
+Your program must save all state needed to resume, including any optimizer
+or random generator state. The process itself is not restored.
+
+The controller collects at most 128 checkpoints or 2 GiB of checkpoint
+data per rental, whichever limit comes first. Space saves accordingly.
+Only the latest verified checkpoint is retained, for 24 hours. An updated
+local file becomes durable only after the service confirms it. Results
+also expire after 24 hours.
+
+```bash
+nan gpu machines get MACHINE_ID --json
+nan gpu machines checkpoint MACHINE_ID --out checkpoint.bin --json
+# Optional immediate cancellation, followed by verification of release
+nan gpu machines stop MACHINE_ID --json
+nan gpu machines get MACHINE_ID --json
+# Only after a terminal status and with a confirmed unexpired checkpoint
+nan gpu machines quote PROJECT_ID --minutes 120 --resume MACHINE_ID --json
+```
+
+Cancellation or host loss discards changes after the last confirmed
+checkpoint. Use the same project digest. Both project and checkpoint
+must have more than `max(180, minutes + 60)` minutes of validity left at
+quote and launch. For an eight-hour rental, both need more than nine
+hours left. You can upload the identical project again if necessary.
+Confirm the new quote's
+`checkpoint_sha256` matches the checkpoint you intend to resume. Obtain
+fresh approval before starting the new rental. The previous charge is
+separate.
+
+#### Reproducible PyTorch project
+
+The [example project](examples/gpu-machine) counts grid points in a
+quarter circle on CUDA. It processes rows in blocks, saves the next row
+and count as JSON, and writes the final count and estimate of pi as JSON
+to `/tmp/output.bin`. It requires only the runtime's existing PyTorch.
+From this repository, run the recovery test with a local PyTorch install.
+It interrupts a small CPU run, restores the checkpoint in a fresh directory
+and compares the output to an uninterrupted computation.
+
+```bash
+python3 -B examples/test_gpu_machine.py
+nan gpu machines pack examples/gpu-machine --out geometry.tar --json
+```
+
+For a hosted run follow the upload and approval steps above. Choose a
+short initial window such as 15 minutes. With the default grid of 32,768
+cells per side the expected count is 843,314,812 and the estimate is
+3.141592487692833. A fast run can finish before the controller first
+collects a checkpoint.
+
 ### Managed GPU commands
 
 Start with the [nan-gpu skill](https://github.com/helmcode/community-skills/tree/main/skills/nan-gpu)

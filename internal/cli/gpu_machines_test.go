@@ -1,0 +1,494 @@
+package cli
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/helmcode/nan-cli/internal/api"
+)
+
+const (
+	machineAPI       = "/api/gpu/machines"
+	machineCapsJSON  = `{"version":1,"available":true,"runtime":"pytorch-v1","min_minutes":15,"max_minutes":120,"part_bytes":8388608,"project_bytes":536870912,"output_bytes":536870912,"checkpoint_bytes":134217728}`
+	machineQuoteJSON = `{"quote_id":"` + gpuID + `","runtime":"pytorch-v1","sha256":"` + gpuIsolatedBundleSHA + `","minutes":120,"collection_seconds":600,"gpu":"RTX 4090","region":"Europe","hourly_micros":450000,"max_micros":1252500,"expires_at":"2030-01-01T10:00:00Z"}`
+	machineJSON      = `{"id":"` + gpuID + `","project_id":"` + gpuID + `","quote_id":"` + gpuID + `","sha256":"` + gpuIsolatedBundleSHA + `","minutes":120,"gpu":"RTX 4090","region":"Europe","status":"ready","phase":"running","failure_code":"","cost_micros":100,"max_micros":1252500}`
+)
+
+func machineNoRequest(t *testing.T) http.HandlerFunc {
+	return func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	}
+}
+
+func machinePackFixture(t *testing.T, data []byte) (string, []byte) {
+	t.Helper()
+	dir, archive := t.TempDir(), filepath.Join(t.TempDir(), "project.tar")
+	for path, body := range map[string][]byte{"main.py": []byte("print('private-code')"), "sub/d.bin": data, "sub.bin": []byte("test")} {
+		name := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runGPU(t, "", machineNoRequest(t), "machines", "pack", dir, "--out", archive, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "pack", out, "main.py", "sub/d.bin", "sub.bin", isolatedBundleDigest(raw), "local_only")
+	if strings.Contains(out, "private-code") || strings.Contains(out, dir) {
+		t.Fatalf("leak: %s", out)
+	}
+	return archive, raw
+}
+
+func TestGPUMachinePack(t *testing.T) {
+	_, a := machinePackFixture(t, []byte("data"))
+	_, b := machinePackFixture(t, []byte("data"))
+	if !bytes.Equal(a, b) {
+		t.Error("expected deterministic archive")
+	}
+	r := tar.NewReader(bytes.NewReader(a))
+	for _, name := range []string{"main.py", "sub.bin", "sub/d.bin"} {
+		h, err := r.Next()
+		if err != nil || h.Name != name || h.Format != tar.FormatUSTAR || h.Typeflag != tar.TypeReg || h.Mode != 0o600 || h.ModTime.Unix() != 0 {
+			t.Fatalf("header %+v err %v", h, err)
+		}
+	}
+	if _, err := r.Next(); err != io.EOF {
+		t.Fatalf("end %v", err)
+	}
+}
+
+func TestGPUMachineUnsafePack(t *testing.T) {
+	for _, bad := range []string{"missing", "empty", "symlink", "hardlink", "invalid path", ".env", "priv.pem", "id_ed25519", "credentials.json", "oversize", "secret"} {
+		t.Run(bad, func(t *testing.T) {
+			dir, dst := t.TempDir(), filepath.Join(t.TempDir(), "project.tar")
+			main := filepath.Join(dir, "main.py")
+			if bad != "missing" {
+				if err := os.WriteFile(main, []byte("pass"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			switch bad {
+			case "missing":
+			case "empty":
+				err = os.Truncate(main, 0)
+			case "symlink":
+				err = os.Symlink(main, filepath.Join(dir, "other"))
+			case "hardlink":
+				err = os.Link(main, filepath.Join(dir, "other"))
+			case "oversize":
+				err = os.Truncate(main, 512<<20)
+			case "secret":
+				err = os.WriteFile(main, []byte("-----BEGIN PRIVATE KEY-----"), 0o600)
+			default:
+				err = os.WriteFile(filepath.Join(dir, bad), []byte("private-data"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := runGPU(t, "", machineNoRequest(t), "machines", "pack", dir, "--out", dst, "--json")
+			if err == nil || out != "" {
+				t.Fatalf("accepted unsafe pack %s", out)
+			}
+			if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+				t.Error("left an unsafe archive")
+			}
+		})
+	}
+}
+
+func TestGPUMachineUploadAndResume(t *testing.T) {
+	archive, raw := machinePackFixture(t, make([]byte, api.GPUChunkSize))
+	sha := isolatedBundleDigest(raw)
+	var calls atomic.Int32
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer session" || r.Header.Get("Cookie") != "" {
+			t.Error("wrong credentials")
+		}
+		cursor := 0
+		complete := false
+		switch n := calls.Add(1); n {
+		case 1, 5:
+			if r.URL.Path != machineAPI+"/capabilities" {
+				t.Error("missing preflight")
+			}
+			_, _ = io.WriteString(w, machineCapsJSON)
+			return
+		case 2:
+			body, _ := io.ReadAll(r.Body)
+			if r.Method != "POST" || r.URL.Path != machineAPI+"/projects" || !sameGPUJSON(string(body), fmt.Sprintf(`{"sha256":"%s","bytes":%d,"accept_external":true}`, sha, len(raw))) {
+				t.Error("wrong create request")
+			}
+		case 3, 4, 7:
+			i := 0
+			if n != 3 {
+				i = 1
+			}
+			body, _ := io.ReadAll(r.Body)
+			cursor = min((i+1)*api.GPUChunkSize, len(raw))
+			if r.Method != "PUT" || r.URL.Path != machineAPI+"/projects/"+gpuID+fmt.Sprintf("/parts/%d", i) || !bytes.Equal(body, raw[i*api.GPUChunkSize:cursor]) {
+				t.Error("part mismatch")
+			}
+			if n == 4 {
+				w.WriteHeader(503)
+				return
+			}
+		case 6:
+			if r.Method != "GET" || r.URL.Path != machineAPI+"/projects/"+gpuID {
+				t.Error("wrong resume request")
+			}
+			cursor = api.GPUChunkSize
+		case 8:
+			if r.Method != "POST" || r.URL.Path != machineAPI+"/projects/"+gpuID+"/finish" {
+				t.Error("wrong finish request")
+			}
+			cursor = len(raw)
+			complete = true
+		default:
+			t.Errorf("unexpected request %d", n)
+		}
+		_, _ = fmt.Fprintf(w, `{"id":"%s","sha256":"%s","bytes":%d,"uploaded_bytes":%d,"complete":%t}`, gpuID, sha, len(raw), cursor, complete)
+	}
+	args := []string{"machines", "upload", archive, "--sha256", sha, "--accept-external", "--json"}
+	out, err := runGPU(t, "session", serve, args...)
+	if err == nil || out != "" || !strings.Contains(gpuFailure(err).Message, "--resume "+gpuID) {
+		t.Fatalf("missing resume hint %q %v", out, err)
+	}
+	out, err = runGPU(t, "session", serve, append(args, "--resume", gpuID)...)
+	if err != nil || calls.Load() != 8 || !strings.Contains(out, gpuID) {
+		t.Fatalf("resume failed %q %v", out, err)
+	}
+}
+
+func TestGPUMachineRejectUnsafeUpload(t *testing.T) {
+	archive, raw := machinePackFixture(t, nil)
+	for _, tc := range []struct {
+		caps  string
+		flags []string
+	}{
+		{"", nil},
+		{"", []string{"--sha256", isolatedBundleDigest(raw)}},
+		{strings.Replace(machineCapsJSON, "true", "false", 1), []string{"--sha256", isolatedBundleDigest(raw), "--accept-external"}},
+		{machineCapsJSON, []string{"--sha256", gpuIsolatedBundleSHA, "--accept-external"}},
+	} {
+		serve := func(w http.ResponseWriter, r *http.Request) {
+			if tc.caps == "" || r.URL.Path != machineAPI+"/capabilities" {
+				t.Errorf("unexpected request %s", r.URL.Path)
+			}
+			_, _ = io.WriteString(w, tc.caps)
+		}
+		if _, err := runGPU(t, "session", serve, append([]string{"machines", "upload", archive}, tc.flags...)...); err == nil {
+			t.Error("accepted invalid upload")
+		}
+	}
+}
+
+func TestGPUMachineLifecycle(t *testing.T) {
+	for _, tc := range []struct{ args, method, path, request, response string }{
+		{"capabilities", "GET", "/capabilities", "", machineCapsJSON},
+		{"quote " + gpuID + " --minutes 120", "POST", "/quote", `{"project_id":"` + gpuID + `","minutes":120}`, machineQuoteJSON},
+		{"quote " + gpuID + " --minutes 120 --resume " + gpuID, "POST", "/quote", `{"project_id":"` + gpuID + `","minutes":120,"resume_id":"` + gpuID + `"}`, machineQuoteJSON[:len(machineQuoteJSON)-1] + `,"checkpoint_sha256":"` + gpuIsolatedBundleSHA + `"}`},
+		{"start " + gpuID + " --max-micros 1252500", "POST", "/start", `{"quote_id":"` + gpuID + `","max_micros":1252500}`, machineJSON},
+		{"get " + gpuID, "GET", "/" + gpuID, "", machineJSON},
+		{"stop " + gpuID, "POST", "/" + gpuID + "/stop", "{}", strings.Replace(machineJSON, "ready", "stopping", 1)},
+		{"list", "GET", "", "", `{"machines":[` + machineJSON + `]}`},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if r.Method != tc.method || r.URL.Path != machineAPI+tc.path || string(raw) != tc.request && !sameGPUJSON(string(raw), tc.request) {
+					t.Errorf("request %s %s %s", r.Method, r.URL.Path, raw)
+				}
+				_, _ = io.WriteString(w, `{"untrusted":"private",`+tc.response[1:])
+			}
+			for _, jsonMode := range []bool{false, true} {
+				args := strings.Fields("machines " + tc.args)
+				if jsonMode {
+					args = append(args, "--json")
+				}
+				out, err := runGPU(t, "session", serve, args...)
+				if err != nil || out == "" || strings.Contains(out, "private") || jsonMode && !sameGPUJSON(out, tc.response) {
+					t.Fatalf("output %s err %v", out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGPUMachineStartUnknown(t *testing.T) {
+	for _, response := range []string{"", "invalid", strings.Replace(machineJSON, "1252500", "1252501", 1), strings.Replace(machineJSON, "running", "bogus", 1)} {
+		var calls atomic.Int32
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			if response == "" {
+				w.WriteHeader(504)
+			}
+			_, _ = io.WriteString(w, response)
+		}, "machines", "start", gpuID, "--max-micros", "1252500", "--json")
+		if err == nil || gpuFailure(err).Code != "start_outcome_unknown" || calls.Load() != 1 || out != "" {
+			t.Errorf("%s %v", out, err)
+		}
+	}
+	for _, args := range []string{"start " + gpuID, "start " + gpuID + " --max-micros -1", "quote " + gpuID + " --minutes 481", "quote " + gpuID + " --minutes 15 --resume x", "get bad", "stop bad"} {
+		if _, err := runGPU(t, "session", machineNoRequest(t), strings.Fields("machines "+args)...); err == nil {
+			t.Error("accepted " + args)
+		}
+	}
+}
+
+func TestGPUMachineDownload(t *testing.T) {
+	data := []byte("private-output")
+	for _, kind := range []string{"output", "checkpoint"} {
+		for _, mode := range []string{"ok", "truncated", "wrong-digest", "missing", "wrong-type"} {
+			outPath := filepath.Join(t.TempDir(), "file")
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case machineAPI + "/" + gpuID:
+					if mode == "missing" {
+						_, _ = io.WriteString(w, machineJSON)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `%s,"%s":{"id":"%s","bytes":%d,"sha256":"%s","expires_at":"2030-01-01T10:00:00Z"}}`, machineJSON[:len(machineJSON)-1], kind, gpuID, len(data), isolatedBundleDigest(data))
+				case machineAPI + "/" + gpuID + "/files/" + gpuID + "/parts/0":
+					if mode != "wrong-type" {
+						w.Header().Set("Content-Type", "application/octet-stream")
+					}
+					switch mode {
+					case "truncated":
+						_, _ = w.Write(data[:2])
+					case "wrong-digest":
+						_, _ = w.Write(make([]byte, len(data)))
+					default:
+						_, _ = w.Write(data)
+					}
+				default:
+					t.Error("wrong file request")
+				}
+			}
+			out, err := runGPU(t, "session", serve, "machines", kind, gpuID, "--out", outPath, "--json")
+			raw, readErr := os.ReadFile(outPath)
+			if mode == "ok" {
+				if err != nil || !bytes.Equal(raw, data) || !json.Valid([]byte(out)) || strings.Contains(out, "private-output") {
+					t.Fatalf("%s %v", out, err)
+				}
+			} else if err == nil || !os.IsNotExist(readErr) {
+				t.Errorf("published bad download: %s %v", out, err)
+			}
+		}
+	}
+}
+
+func TestGPUMachineApprovalErrors(t *testing.T) {
+	for code, hint := range map[string]string{
+		"spend_limit_required":  "--max-micros",
+		"quote_type_mismatch":   "machines quote",
+		"capacity_busy":         "busy",
+		"isolation_unavailable": "machines capabilities",
+		"endpoint_limit":        "isolated",
+	} {
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(409)
+			_, _ = fmt.Fprintf(w, `{"error":"%s","detail":"private-value"}`, code)
+		}, "machines", "start", gpuID, "--max-micros", "1", "--json")
+		if err == nil || out != "" || gpuFailure(err).Code != code || !strings.Contains(gpuFailure(err).Message, hint) || strings.Contains(err.Error(), "private-value") {
+			t.Errorf("bad error for %s: %v", code, err)
+		}
+	}
+}
+
+func TestGPUMachineUploadRejectsArchiveTail(t *testing.T) {
+	archive, raw := machinePackFixture(t, nil)
+	for _, tampered := range [][]byte{raw[:len(raw)-512], append(bytes.Clone(raw), make([]byte, 512)...)} {
+		if err := os.WriteFile(archive, tampered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		serve := func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != machineAPI+"/capabilities" {
+				t.Error("transferred unverified data")
+			}
+			_, _ = io.WriteString(w, machineCapsJSON)
+		}
+		if _, err := runGPU(t, "session", serve, "machines", "upload", archive, "--sha256", isolatedBundleDigest(tampered), "--accept-external"); err == nil {
+			t.Fatal("accepted noncanonical tar")
+		}
+	}
+}
+
+func TestGPUMachineQuoteTerms(t *testing.T) {
+	for _, s := range []string{"15", "120"} {
+		quote := strings.Replace(machineQuoteJSON, `"minutes":120`, `"minutes":`+s, 1)
+		if s == "15" {
+			quote = strings.Replace(quote, "1252500", "465000", 1)
+		}
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, quote) }, "machines", "quote", gpuID, "--minutes", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAll(t, "quote", out, "600 seconds", "45 min", "2 min", "failure", "last confirmed checkpoint", "--max-micros")
+	}
+	for _, bad := range []string{strings.Replace(machineQuoteJSON, "600", "0", 1), strings.Replace(machineQuoteJSON, "1252500", "1252501", 1), strings.Replace(machineQuoteJSON, "RTX 4090", "Bearer token", 1)} {
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, bad) }, "machines", "quote", gpuID, "--minutes", "120", "--json")
+		if err == nil || out != "" {
+			t.Error("bad quote accepted")
+		}
+	}
+}
+
+func TestGPUMachineLongRental(t *testing.T) {
+	for _, minutes := range []string{"120", "480", "481"} {
+		response := strings.Replace(machineCapsJSON, `"max_minutes":120`, `"max_minutes":`+minutes, 1)
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) }, "machines", "capabilities", "--json")
+		if minutes == "481" {
+			if err == nil {
+				t.Error("accepted unsupported duration")
+			}
+			continue
+		}
+		if err != nil || !sameGPUJSON(out, response) {
+			t.Fatalf("bad capabilities %s %v", out, err)
+		}
+	}
+	quote := strings.NewReplacer(`"minutes":120`, `"minutes":480`, `"max_micros":1252500`, `"max_micros":3952500`).Replace(machineQuoteJSON)
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, quote) }, "machines", "quote", gpuID, "--minutes", "480")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "8h quote", out, "28200", "3952500")
+}
+
+func TestGPUMachineWait(t *testing.T) {
+	for _, state := range []string{"stopped", "failed"} {
+		response := strings.NewReplacer(`"minutes":120`, `"minutes":480`, `"status":"ready"`, `"status":"`+state+`"`, `"phase":"running"`, `"phase":"failed"`).Replace(machineJSON)
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != machineAPI+"/"+gpuID {
+				t.Error("expected a read-only request")
+			}
+			_, _ = io.WriteString(w, response)
+		}, "machines", "wait", gpuID, "--timeout", "9h", "--json")
+		if err != nil || !sameGPUJSON(out, response) {
+			t.Fatalf("wait %s %v", out, err)
+		}
+	}
+	for _, args := range []string{"", "--timeout 0", "--timeout -1s"} {
+		if _, err := runGPU(t, "session", machineNoRequest(t), append([]string{"machines", "wait", gpuID}, strings.Fields(args)...)...); err == nil {
+			t.Error("unbounded wait accepted")
+		}
+	}
+}
+
+func TestGPUMachineWaitReadOnly(t *testing.T) {
+	for _, mode := range []string{"timeout", "failure", "invalid"} {
+		var calls atomic.Int32
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != "GET" || r.URL.Path != machineAPI+"/"+gpuID {
+				t.Error("issued mutation")
+			}
+			switch mode {
+			case "failure":
+				w.WriteHeader(503)
+				_, _ = io.WriteString(w, `{"error":"private-error"}`)
+			case "invalid":
+				_, _ = io.WriteString(w, `{"id":"private-id"}`)
+			default:
+				_, _ = io.WriteString(w, machineJSON)
+			}
+		}, "machines", "wait", gpuID, "--timeout", "200ms", "--json")
+		if err == nil || out != "" || calls.Load() != 1 || !strings.Contains(gpuFailure(err).Message, "does not cancel") || strings.Contains(gpuFailure(err).Message, "private") {
+			t.Errorf("%s %q %v", mode, out, err)
+		}
+		if mode == "timeout" && gpuFailure(err).Code != "wait_timeout" {
+			t.Error("wrong wait timeout code")
+		}
+	}
+}
+
+func TestGPUMachineWaitPoll(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		count := 0
+		poll := func(_ context.Context) (machineRun, error) {
+			count++
+			if cancelled {
+				cancel()
+			}
+			if count == 1 {
+				return machineRun{Status: "stopping", Phase: "done"}, nil
+			}
+			return machineRun{Status: "stopped"}, nil
+		}
+		m, err := waitForMachine(ctx, gpuID, time.Millisecond, poll)
+		cancel()
+		if cancelled {
+			if err == nil || gpuFailure(err).Code != "wait_cancelled" || count != 1 {
+				t.Errorf("%v count %d", err, count)
+			}
+		} else if err != nil || m.Status != "stopped" || count != 2 {
+			t.Errorf("%v %v %d", m, err, count)
+		}
+	}
+}
+
+func TestGPUMachineStopUnknown(t *testing.T) {
+	for _, status := range []int{504, 200} {
+		for _, jsonMode := range []bool{false, true} {
+			args := []string{"machines", "stop", gpuID}
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			var calls atomic.Int32
+			_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, "{}")
+			}, args...)
+			if err == nil {
+				t.Fatal("unconfirmed stop accepted")
+			}
+			diagnostic := gpuFailure(err)
+			if calls.Load() != 1 || diagnostic.Code != "stop_outcome_unknown" || !strings.Contains(diagnostic.Message, "nan gpu machines get "+gpuID) || !strings.Contains(diagnostic.Message, "billing") {
+				t.Fatal(diagnostic)
+			}
+		}
+	}
+}
+func TestGPUMachineRejectedPart(t *testing.T) {
+	archive, raw := machinePackFixture(t, nil)
+	sha := isolatedBundleDigest(raw)
+	for _, status := range []int{400, 401, 403, 409} {
+		_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case machineAPI + "/capabilities":
+				_, _ = io.WriteString(w, machineCapsJSON)
+			case machineAPI + "/projects":
+				_, _ = fmt.Fprintf(w, `{"id":"%s","bytes":%d,"sha256":"%s","uploaded_bytes":0,"complete":false}`, gpuID, len(raw), sha)
+			case machineAPI + "/projects/" + gpuID + "/parts/0":
+				w.WriteHeader(status)
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+		}, "machines", "upload", archive, "--sha256", sha, "--accept-external", "--json")
+		if err == nil || gpuFailure(err).Code == "upload_interrupted" {
+			t.Fatal(status, err)
+		}
+	}
+}

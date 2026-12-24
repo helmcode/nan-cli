@@ -114,6 +114,18 @@ func GPUQuantizations(values []any) []string {
 	return labels
 }
 
+var machineHints = map[string]string{
+	"spend_limit_required":  "this cost exceeds --max-micros. Choose a shorter job or review a fresh quote before starting",
+	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
+	"capacity_busy":         "isolated GPU capacity is busy. Check existing machines before requesting a fresh quote",
+	"isolation_unavailable": "hosted machines unavailable. Check nan gpu machines capabilities",
+	"endpoint_limit":        "check nan gpu machines list and nan gpu jobs isolated list. Only one isolated rental may be active",
+	"job_input_changed":     "verify the project and checkpoint belong to the same project digest and have more than the longer of three hours or the requested duration plus one hour left",
+	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
+	"invalid_part":          "check the project ID and uploaded byte count",
+	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
+}
+
 func gpuError(resp *http.Response, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
@@ -128,6 +140,12 @@ func gpuError(resp *http.Response, path string) error {
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
+	if strings.HasPrefix(route, "/machines/") {
+		if hint, ok := machineHints[wire.Error]; ok {
+			err.Message = hint
+			return err
+		}
+	}
 	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
 		wire.Error == "no_capacity_for_hardware_floor" || wire.Error == "no_recovery_capacity")
 	outage := err.Status == http.StatusServiceUnavailable && wire.Error == "unavailable"
@@ -332,6 +350,23 @@ func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, wa
 	}
 	if n != want {
 		return errors.New("unexpected size")
+	}
+	return nil
+}
+
+// GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
+// silently replace the one selected at the start of this download.
+func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int64, dst io.Writer) error {
+	if size <= 0 || size > 512<<20 {
+		return ErrInvalidGPUResponse
+	}
+	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
+	for part := 0; size > 0; part++ {
+		want := min(size, GPUChunkSize)
+		if err := c.copyGPUPart(ctx, prefix+strconv.Itoa(part), dst, want); err != nil {
+			return err
+		}
+		size -= want
 	}
 	return nil
 }

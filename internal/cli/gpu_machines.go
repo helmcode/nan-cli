@@ -1,0 +1,404 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/api"
+	"github.com/helmcode/nan-cli/internal/runs"
+)
+
+const (
+	machinePath          = "/machines"
+	machineRuntime       = "pytorch-v1"
+	machineMaxBytes      = 512 << 20
+	machineMaxCheckpoint = 128 << 20
+	machineWarning       = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
+)
+
+type machineCapabilities struct {
+	Version         int    `json:"version"`
+	Available       *bool  `json:"available"`
+	Runtime         string `json:"runtime"`
+	MinMinutes      int    `json:"min_minutes"`
+	MaxMinutes      int    `json:"max_minutes"`
+	PartBytes       int    `json:"part_bytes"`
+	ProjectBytes    int    `json:"project_bytes"`
+	OutputBytes     int    `json:"output_bytes"`
+	CheckpointBytes int    `json:"checkpoint_bytes"`
+}
+
+type machineFile struct {
+	ID        string `json:"id"`
+	SHA256    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+type machineRun struct {
+	ID             string       `json:"id"`
+	QuoteID        string       `json:"quote_id"`
+	ProjectID      string       `json:"project_id"`
+	SHA256         string       `json:"sha256"`
+	Status         string       `json:"status"`
+	Phase          string       `json:"phase"`
+	FailureCode    string       `json:"failure_code"`
+	CostMicros     int64        `json:"cost_micros"`
+	MaxMicros      int64        `json:"max_micros"`
+	Minutes        int          `json:"minutes"`
+	GPU            string       `json:"gpu"`
+	Region         string       `json:"region"`
+	Deadline       string       `json:"deadline,omitempty"`
+	BillingEndedAt string       `json:"billing_ended_at,omitempty"`
+	Output         *machineFile `json:"output,omitempty"`
+	Checkpoint     *machineFile `json:"checkpoint,omitempty"`
+}
+
+type machineQuote struct {
+	QuoteID           string `json:"quote_id"`
+	Runtime           string `json:"runtime"`
+	SHA256            string `json:"sha256"`
+	Minutes           int    `json:"minutes"`
+	CollectionSeconds int    `json:"collection_seconds"`
+	GPU               string `json:"gpu"`
+	Region            string `json:"region"`
+	HourlyMicros      int64  `json:"hourly_micros"`
+	MaxMicros         int64  `json:"max_micros"`
+	ExpiresAt         string `json:"expires_at"`
+	CheckpointSHA256  string `json:"checkpoint_sha256,omitempty"`
+}
+
+func machineInvalid() error {
+	return gpuProblem("invalid_response", "could not verify the GPU Machines response", nil)
+}
+
+func machineTime(s string) bool {
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
+func (f *machineFile) valid(limit int64) bool {
+	return f == nil || validGPUID(f.ID) && gpuIsolatedSHA.MatchString(f.SHA256) && f.Bytes > 0 && f.Bytes <= limit && machineTime(f.ExpiresAt)
+}
+
+func machineLabel(s string) bool {
+	return len(s) > 0 && len(s) <= 96 && strings.TrimSpace(runs.SanitizeLine(gpuPublicText("", s))) == s
+}
+
+func (m machineRun) valid() bool {
+	return validGPUID(m.ID) && validGPUID(m.ProjectID) && validGPUID(m.QuoteID) && gpuIsolatedSHA.MatchString(m.SHA256) &&
+		slices.Contains([]string{"queued", "provisioning", "ready", "stopping", "stopped", "failed"}, m.Status) &&
+		slices.Contains([]string{"", "staging", "running", "saving", "done", "failed"}, m.Phase) &&
+		(m.FailureCode == "" || gpuFailureCode.MatchString(m.FailureCode) && !gpuCredential.MatchString(m.FailureCode)) &&
+		m.CostMicros >= 0 && m.MaxMicros > 0 && m.CostMicros <= m.MaxMicros && m.Minutes >= 15 && m.Minutes <= 480 &&
+		machineLabel(m.GPU) && machineLabel(m.Region) && (m.Deadline == "" || machineTime(m.Deadline)) &&
+		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(machineMaxBytes) && m.Checkpoint.valid(machineMaxCheckpoint)
+}
+
+func (m machineRun) render(p *Printer) {
+	p.Line(fmt.Sprintf("%s  %s %s  %s  cost %s  max %s  quote %s", m.ID, m.Status, m.Phase, m.GPU, gpuEUR(m.CostMicros), gpuEUR(m.MaxMicros), m.QuoteID))
+	if m.FailureCode != "" {
+		p.Warn("Failure: %s", m.FailureCode)
+	}
+	if m.Deadline != "" {
+		p.Line(fmt.Sprintf("Service deadline: %s", m.Deadline))
+	}
+	if m.BillingEndedAt != "" {
+		p.Line(fmt.Sprintf("Billing ended: %s", m.BillingEndedAt))
+	}
+	if m.Output != nil {
+		p.Line(fmt.Sprintf("Output: %d bytes, expires %s", m.Output.Bytes, m.Output.ExpiresAt))
+	}
+	if m.Checkpoint != nil {
+		p.Line(fmt.Sprintf("Checkpoint: %d bytes, expires %s", m.Checkpoint.Bytes, m.Checkpoint.ExpiresAt))
+	}
+}
+
+func (m machineRun) show(p *Printer) error {
+	if p.JSONMode() {
+		return p.JSON(m)
+	}
+	m.render(p)
+	p.Line(fmt.Sprintf("Project: %s  SHA-256 %s", m.ProjectID, m.SHA256))
+	if m.Status != "stopped" && m.Status != "failed" {
+		p.Note("Check nan gpu machines get %s until stopped or failed. Closing the CLI does not cancel the rental.", m.ID)
+	} else if m.Checkpoint != nil {
+		p.Note("Quote a new rental from this checkpoint with nan gpu machines quote %s --resume %s --minutes N", m.ProjectID, m.ID)
+	}
+	return nil
+}
+
+func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
+	var caps machineCapabilities
+	if err := a.client.GPU(ctx, http.MethodGet, machinePath+"/capabilities", nil, &caps); err != nil {
+		return caps, err
+	}
+	if caps.Version != 1 || caps.Available == nil || caps.Runtime != machineRuntime || caps.MinMinutes != 15 || (caps.MaxMinutes != 120 && caps.MaxMinutes != 480) || caps.PartBytes != api.GPUChunkSize || caps.ProjectBytes != machineMaxBytes || caps.OutputBytes != machineMaxBytes || caps.CheckpointBytes != machineMaxCheckpoint {
+		return caps, machineInvalid()
+	}
+	return caps, nil
+}
+
+func (g gpuCommands) machines() *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "machines", Short: "Run detached PyTorch projects with downloadable checkpoints",
+		Long: `Run main.py on one isolated GPU without network or SSH. Upload a reviewed
+project, request a quote and explicitly approve the cost. The job continues
+after the CLI disconnects. Checkpoints require support in your program.
+` + machineWarning,
+	}
+	caps := g.command("capabilities", "Check GPU Machines support without uploading or renting", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		v, err := gpuMachineCaps(c.Context(), a)
+		if err != nil {
+			return err
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(v)
+		}
+		a.p.Line(fmt.Sprintf("GPU Machines available: %t  %s  %d to %d min", *v.Available, v.Runtime, v.MinMinutes, v.MaxMinutes))
+		a.p.Line("Project and output up to 512 MiB each. Checkpoint up to 128 MiB.")
+		a.p.Note("Availability does not guarantee capacity. %s", machineWarning)
+		return nil
+	})
+	list := g.command("list", "List machines and their quote IDs to reconcile purchases", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
+		var result struct {
+			Machines []machineRun `json:"machines"`
+		}
+		if err := a.client.GPU(c.Context(), http.MethodGet, machinePath, nil, &result); err != nil {
+			return err
+		}
+		if result.Machines == nil || len(result.Machines) > 50 {
+			return machineInvalid()
+		}
+		for _, m := range result.Machines {
+			if !m.valid() {
+				return machineInvalid()
+			}
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(result)
+		}
+		if len(result.Machines) == 0 {
+			a.p.Line("No GPU machines.")
+		}
+		for _, m := range result.Machines {
+			m.render(a.p)
+		}
+		return nil
+	})
+	cmd.AddCommand(caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	return cmd
+}
+
+// Bind the displayed maximum to the approved service duration, the fixed
+// startup and release allowances and a single rounding to whole EUR micros.
+func (q machineQuote) validHold() bool {
+	if q.Minutes < 15 || q.Minutes > 480 || q.HourlyMicros <= 0 {
+		return false
+	}
+	minutes := int64(q.Minutes + 45 + 2)
+	return q.HourlyMicros <= (math.MaxInt64-59)/minutes && q.MaxMicros == (q.HourlyMicros*minutes+59)/60
+}
+
+func (g gpuCommands) machineQuoteCommand() *cobra.Command {
+	var req struct {
+		ProjectID string `json:"project_id"`
+		Minutes   int    `json:"minutes"`
+		ResumeID  string `json:"resume_id,omitempty"`
+	}
+	cmd := g.command("quote PROJECT_ID", "Price a new rental without reserving funds", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		if req.Minutes < 15 || req.Minutes > 480 {
+			return gpuInvalid("set --minutes between 15 and 480")
+		}
+		if c.Flags().Changed("resume") && !validGPUID(req.ResumeID) {
+			return gpuInvalid("--resume requires a previous machine ID")
+		}
+		req.ProjectID = args[0]
+		var q machineQuote
+		if err := a.client.GPU(c.Context(), http.MethodPost, machinePath+"/quote", req, &q); err != nil {
+			return err
+		}
+		if !validGPUID(q.QuoteID) || q.Runtime != machineRuntime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || q.CollectionSeconds != 600 || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
+			return machineInvalid()
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(q)
+		}
+		a.p.Line(fmt.Sprintf("Quote %s  %s  %s  %s  %d min", q.QuoteID, q.Runtime, q.GPU, q.Region, q.Minutes))
+		a.p.Line(fmt.Sprintf("Project SHA-256 %s", q.SHA256))
+		if q.CheckpointSHA256 != "" {
+			a.p.Line(fmt.Sprintf("Checkpoint SHA-256 %s", q.CheckpointSHA256))
+		}
+		a.p.Line(fmt.Sprintf("Hourly %s  maximum %s (%d EUR micros)  expires %s", gpuEUR(q.HourlyMicros), gpuEUR(q.MaxMicros), q.MaxMicros, q.ExpiresAt))
+		a.p.Line(fmt.Sprintf("At most %d seconds for execution before staging deductions. Service includes 600 seconds for collection.", q.Minutes*60-q.CollectionSeconds))
+		a.p.Note("Maximum hold includes 45 min startup and 2 min release. Time from allocation to failure may be billed. NaN absorbs costs above the maximum.")
+		a.p.Note("Recovery loses changes after the last confirmed checkpoint.")
+		a.p.Note("After approval: nan gpu machines start %s --max-micros %d", q.QuoteID, q.MaxMicros)
+		return nil
+	})
+	cmd.Flags().IntVar(&req.Minutes, "minutes", 0, "required service window including transfers and collection (15 to 480)")
+	cmd.Flags().StringVar(&req.ResumeID, "resume", "", "use a verified checkpoint from a stopped or failed machine with the same project digest")
+	return cmd
+}
+
+func (g gpuCommands) machineStart() *cobra.Command {
+	var capText string
+	cmd := g.command("start QUOTE_ID", "Start one detached, billable machine with explicit approval", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		limit, err := gpuIsolatedMicros(capText)
+		if err != nil {
+			return err
+		}
+		var m machineRun
+		err = a.client.GPU(c.Context(), http.MethodPost, machinePath+"/start", map[string]any{"quote_id": args[0], "max_micros": limit}, &m)
+		if err != nil && !gpuOutcomeUnknown(err) {
+			return err
+		}
+		if err != nil || !m.valid() || m.QuoteID != args[0] || m.MaxMicros > limit {
+			return gpuProblem("start_outcome_unknown", "check nan gpu machines list for quote "+args[0]+" before retrying. Only replay this same quote and maximum", nil)
+		}
+		return m.show(a.p)
+	})
+	cmd.Flags().StringVar(&capText, "max-micros", "", "required authorized maximum in EUR micros covering startup, service and release")
+	return cmd
+}
+
+func machineRead(ctx context.Context, a *app, id string, stop bool) (machineRun, error) {
+	var m machineRun
+	method, path := http.MethodGet, machinePath+"/"+id
+	var body any
+	if stop {
+		method, path, body = http.MethodPost, path+"/stop", struct{}{}
+	}
+	if err := a.client.GPU(ctx, method, path, body, &m); err != nil {
+		return m, err
+	}
+	if !m.valid() || m.ID != id {
+		return m, machineInvalid()
+	}
+	return m, nil
+}
+
+func (g gpuCommands) machineInspect(stop bool) *cobra.Command {
+	use, short := "get MACHINE_ID", "Check progress, costs and saved files"
+	if stop {
+		use, short = "stop MACHINE_ID", "Stop immediately, keeping only confirmed files. Verify release with get"
+	}
+	return g.command(use, short, gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		m, err := machineRead(c.Context(), a, args[0], stop)
+		if stop && gpuOutcomeUnknown(err) {
+			return gpuProblem("stop_outcome_unknown", "Stop is unconfirmed and billing may continue. Check nan gpu machines get "+args[0]+" before retrying.", nil)
+		}
+		if err != nil {
+			return err
+		}
+		return m.show(a.p)
+	})
+}
+
+// Waiting has no authority to buy, stop or renew a rental. Only the rental
+// status proves release. A completed program can still be collecting files.
+func waitForMachine(ctx context.Context, id string, interval time.Duration, poll func(context.Context) (machineRun, error)) (machineRun, error) {
+	hint := " Ending the wait does not cancel the rental. Check nan gpu machines get " + id + "."
+	for ctx.Err() == nil {
+		m, err := poll(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		if err != nil {
+			d := gpuFailure(err)
+			return machineRun{}, gpuProblem(d.Code, strings.TrimSuffix(d.Message, ".")+"."+hint, nil)
+		}
+		if m.Status == "stopped" || m.Status == "failed" {
+			return m, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
+		}
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return machineRun{}, gpuProblem("wait_timeout", "Local wait timed out."+hint, nil)
+	}
+	return machineRun{}, gpuProblem("wait_cancelled", "Local wait interrupted."+hint, nil)
+}
+
+func (g gpuCommands) machineWait() *cobra.Command {
+	var timeout time.Duration
+	cmd := g.command("wait MACHINE_ID", "Wait for confirmed release without changing the rental", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		if timeout <= 0 {
+			return gpuInvalid("set an explicit positive local --timeout, for example 30m or 9h")
+		}
+		ctx, cancel := context.WithTimeout(c.Context(), timeout)
+		defer cancel()
+		var last string
+		m, err := waitForMachine(ctx, args[0], 10*time.Second, func(ctx context.Context) (machineRun, error) {
+			m, err := machineRead(ctx, a, args[0], false)
+			if err == nil && !a.p.JSONMode() && m.Status != "stopped" && m.Status != "failed" && last != m.Status+"/"+m.Phase {
+				last = m.Status + "/" + m.Phase
+				a.p.Note("Rental %s, phase %s. Ctrl+C ends the local wait only.", m.Status, m.Phase)
+			}
+			return m, err
+		})
+		if err != nil {
+			return err
+		}
+		return m.show(a.p)
+	})
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "required local wait limit, such as 30m or 9h")
+	cmd.Long = `Check the rental every 10 seconds until stopped or failed. A successful wait
+returns one machine record, including failed rentals. Check phase, failure_code
+and output to determine workload success. Ctrl+C, a local timeout or a read
+error leaves the rental unchanged. Use stop separately to cancel the rental.`
+	return cmd
+}
+
+func (g gpuCommands) machineDownload(kind string) *cobra.Command {
+	var out string
+	cmd := g.command(kind+" MACHINE_ID", "Verify and save the latest "+kind+" in a new private file", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+		var file *machineFile
+		err := gpuSave(out, func(f *os.File) error {
+			m, err := machineRead(c.Context(), a, args[0], false)
+			if err != nil {
+				return err
+			}
+			file = m.Output
+			if kind == "checkpoint" {
+				file = m.Checkpoint
+			}
+			if file == nil {
+				return gpuProblem(kind+"_unavailable", "no confirmed "+kind+" available. Check nan gpu machines get", nil)
+			}
+			h := sha256.New()
+			if err := a.client.GPUMachineFile(c.Context(), m.ID, file.ID, file.Bytes, io.MultiWriter(f, h)); err != nil {
+				return err
+			}
+			if hex.EncodeToString(h.Sum(nil)) != file.SHA256 {
+				return gpuProblem("digest_mismatch", "download integrity check failed", nil)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if a.p.JSONMode() {
+			return a.p.JSON(file)
+		}
+		a.p.Success("Saved untrusted %s (%d bytes), SHA-256 %s", kind, file.Bytes, file.SHA256)
+		return nil
+	})
+	cmd.Flags().StringVar(&out, "out", "", "a new private file, never executed or displayed")
+	return cmd
+}
