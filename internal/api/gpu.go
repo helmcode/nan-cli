@@ -60,7 +60,7 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
 	}
-	return nil, gpuError(resp, path)
+	return nil, gpuError(resp, method, path)
 }
 
 type GPUAlternative struct {
@@ -114,10 +114,41 @@ func GPUQuantizations(values []any) []string {
 	return labels
 }
 
-func gpuError(resp *http.Response, path string) error {
+// GPUJobDiagnostic contains public placement details, never a launchable quote.
+type GPUJobDiagnostic struct {
+	FailureReason    string `json:"failure_reason,omitempty"`
+	NewHourlyMicros  int64  `json:"new_hourly_micros,omitempty"`
+	NewMaxCostMicros int64  `json:"new_max_cost_micros,omitempty"`
+}
+
+// GPUJobDetails applies the same allowlist to job views and launch refusals.
+// Keep the reason even when either retail estimate is missing or malformed.
+func GPUJobDetails(reason, hourly, maximum any) GPUJobDiagnostic {
+	code, _ := reason.(string)
+	d := GPUJobDiagnostic{}
+	switch code {
+	case "capacity_unavailable", "quote_terms_changed", "offer_changed", "startup_budget_exhausted", "allocation_rejected_or_unconfirmed":
+		d.FailureReason = code
+	case "price_increased":
+		d.FailureReason = code
+		rate, _ := hourly.(json.Number)
+		total, _ := maximum.(json.Number)
+		h, errH := rate.Int64()
+		m, errM := total.Int64()
+		if errH == nil && errM == nil && h > 0 && m > 0 {
+			d.NewHourlyMicros, d.NewMaxCostMicros = h, m
+		}
+	}
+	return d
+}
+
+func gpuError(resp *http.Response, method, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
 		Error         string
+		FailureReason any    `json:"failure_reason"`
+		NewHourly     any    `json:"new_hourly_micros"`
+		NewMaxCost    any    `json:"new_max_cost_micros"`
 		ModelIssue    string `json:"model_issue"`
 		SuggestedBase string `json:"suggested_base_model"`
 		SuggestedLoRA string `json:"suggested_lora"`
@@ -125,7 +156,9 @@ func gpuError(resp *http.Response, path string) error {
 		Quantizations []any
 	}
 	// Allow up to 128 labels of 32 characters each, including JSON overhead.
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 8<<10))
+	decoder.UseNumber()
+	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
 	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
@@ -213,6 +246,9 @@ func gpuError(resp *http.Response, path string) error {
 	case "quote_not_found":
 		err.Message = "quote not found, request a new quote"
 	case "quote_expired", "quote_terms_outdated":
+		if decodeErr == nil && method == http.MethodPost && route == "/jobs" && resp.StatusCode == http.StatusConflict && wire.Error == "quote_expired" {
+			err.GPUJobDiagnostic = GPUJobDetails(wire.FailureReason, wire.NewHourly, wire.NewMaxCost)
+		}
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
 		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote. Use --continuous only with a continuous quote"

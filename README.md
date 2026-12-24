@@ -854,6 +854,32 @@ nan gpu jobs show JOB_ID --json
 nan gpu jobs download JOB_ID --out result.tar
 ```
 
+#### Understand a managed job failure
+
+A launch refused with HTTP 409 keeps `error: "quote_expired"`. A job that
+failed after launch keeps its original `failure` or `failure_code`. When
+available, `failure_reason` adds context to JSON output from `jobs launch`,
+`jobs show` and `jobs ls`. Read it on the
+deployment or job object, or on the error object in stderr for a refusal.
+
+| Reason | Meaning |
+| --- | --- |
+| `price_increased` | The GPU price rose after the quote. |
+| `capacity_unavailable` | The requested capacity is no longer available. |
+| `quote_terms_changed` | The quote terms changed. |
+| `offer_changed` | The selected GPU offer changed. |
+| `startup_budget_exhausted` | The job used its startup allowance before becoming ready. |
+| `allocation_rejected_or_unconfirmed` | NaN could not confirm the allocation. Check for an active rental before proceeding. |
+
+For `price_increased`, the CLI may show a pair of positive retail estimates
+in EUR micros. `new_hourly_micros` is the hourly rate and
+`new_max_cost_micros` is the estimated maximum total. These figures are for
+comparison only. They cannot authorize a launch. The CLI never purchases
+another GPU in response to a diagnostic. Check for active allocations,
+request a fresh quote and obtain approval before another purchase.
+
+#### Publish a finished model or adapter
+
 To publish one finished model or adapter, use a trusted installation of
 Python 3 with `huggingface_hub` available in isolated mode (`python3 -I`).
 Configure a separate local `HF_TOKEN` with permission to create private
