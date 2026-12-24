@@ -213,7 +213,7 @@ func gpuError(resp *http.Response, path string) error {
 	case "quote_expired", "quote_terms_outdated":
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
-		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote"
+		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote. Use --continuous only with a continuous quote"
 	case "plan_conflict":
 		err.Message = "plan unavailable or already configured. Check nan gpu jobs plan show ROOT_ID and verify the original job is running"
 	case "plan_limit":
@@ -231,8 +231,10 @@ func gpuError(resp *http.Response, path string) error {
 		if resp.StatusCode == http.StatusConflict {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
+	case "continuous_consent_required":
+		err.Message = "review automatic renewals and replacements before authorizing --continuous with both spending limits and no total cap"
 	case "spend_limit_required":
-		err.Message = "quote exceeds --max-eur or allows renewal, request a capped quote within your approved budget"
+		err.Message = "check --max-eur for a fixed duration or both --max-hourly-eur and --max-first-window-eur for --continuous. Request a quote within your approved budget"
 	case "insufficient_balance":
 		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"
 	case "compatibility_consent_required":

@@ -1,0 +1,110 @@
+package cli
+
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/runs"
+)
+
+const continuousHelp = `Continuous inference renews every 15 minutes while credit lasts.
+The hourly ceiling applies to replacements too. The first hold covers one
+window plus startup and release. There is no total cap. Startup and automatic
+replacements are billable even if startup fails. Up to 3 replacements are
+allowed before a pause. The limit resets after 24 hours of stable operation.
+Recovery keeps the same endpoint. NaN does not replay interrupted requests.
+Run nan gpu stop ENDPOINT_ID to end renewals and check nan gpu status until
+release is confirmed.`
+
+type gpuLaunch struct {
+	ID             string `json:"quote_id"`
+	Billing        string `json:"billing_mode"`
+	Max            int64  `json:"max_micros,omitempty"`
+	Continuous     bool   `json:"continuous,omitempty"`
+	MaxHourly      int64  `json:"max_hourly_micros,omitempty"`
+	MaxFirstWindow int64  `json:"max_first_window_micros,omitempty"`
+	Restricted     bool   `json:"accept_restricted,omitempty"`
+	Unverified     bool   `json:"accept_unverified,omitempty"`
+}
+
+func (in *gpuLaunch) limits(c *cobra.Command, total, hourly, first string) error {
+	var err error
+	if !in.Continuous {
+		if c.Flags().Changed("max-hourly-eur") || c.Flags().Changed("max-first-window-eur") {
+			return gpuInvalid("--max-hourly-eur and --max-first-window-eur require --continuous")
+		}
+		in.Max, err = gpuMicros(total)
+		return err
+	}
+	if c.Flags().Changed("max-eur") {
+		return gpuInvalid("--continuous has no total cap. Omit --max-eur or use a time-limited quote")
+	}
+	if in.MaxHourly, err = gpuMicros(hourly); err != nil {
+		return gpuInvalid("set --max-hourly-eur to a positive EUR amount with up to six decimal places")
+	}
+	if in.MaxFirstWindow, err = gpuMicros(first); err != nil {
+		return gpuInvalid("set --max-first-window-eur to a positive EUR amount with up to six decimal places")
+	}
+	return nil
+}
+
+// Require explicit zero minutes and non-Spot capacity. A server that omits
+// either field has not confirmed the continuous rental contract.
+func (v gpuViewData) continuousTerms() bool {
+	return v.Job == nil && v.Unlimited && v.Recovery == "continuous" &&
+		v.Minutes != nil && *v.Minutes == 0 && v.ReservationMinutes == 15 &&
+		v.Spot != nil && !*v.Spot && v.Billing == "allocation" &&
+		v.Hourly > 0 && v.DemandCap == v.Hourly && v.FirstWindow > 0 &&
+		v.Engine != "" && v.Engine != "unknown" && revision40(v.Revision)
+}
+
+func (v gpuViewData) capped() bool {
+	return !v.Unlimited && (v.Recovery == "" || v.Recovery == "none")
+}
+
+func (v gpuViewData) confirmsLaunch(in gpuLaunch) bool {
+	if !in.Continuous {
+		return v.capped()
+	}
+	// The outstanding hold can change after launch. A replay of the same
+	// quote ID must confirm the original first window, not the current hold.
+	return v.continuousTerms() && validGPUID(v.EndpointID) &&
+		v.DemandCap <= in.MaxHourly && v.FirstWindow <= in.MaxFirstWindow
+}
+
+func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
+	p.Line(fmt.Sprintf("  Continuous   maximum %s/hour   first hold %s", gpuEUR(v.DemandCap), gpuEUR(v.FirstWindow)))
+	if !quote {
+		p.Line("  Allocation rate " + gpuEUR(v.Hourly) + "/hour")
+	}
+	switch {
+	case !quote && v.Status == "paused":
+		p.Line("  Renewals paused. Check credit and capacity before requesting another quote.")
+	case !quote && (v.Status == "stopped" || v.Status == "failed"):
+		p.Line("  Renewals ended for this allocation.")
+	case !quote && v.Status == "stopping":
+		p.Line("  Releasing this allocation. Check status until release is confirmed.")
+	default:
+		p.Line("  Renews every 15 minutes while credit lasts, with no total cap.")
+	}
+	p.Line("  NaN bills startup and replacements, including failed starts.")
+	p.Line("  Up to 3 automatic replacements before a pause. The limit resets after 24 hours of stable operation.")
+	p.Line("  Recovery keeps the same endpoint. NaN does not replay interrupted requests.")
+	if quote {
+		p.Line("  Launch with --continuous --max-hourly-eur X --max-first-window-eur Y.")
+		p.Line("  End renewals with nan gpu stop ENDPOINT_ID.")
+		return
+	}
+	state := fmt.Sprintf("  Replacement attempts %d/3", v.RecoveryAttempts)
+	if v.Recovering {
+		state += "   recovering"
+	}
+	if v.ReservationExpires != "" {
+		state += "   reservation through " + v.ReservationExpires
+	}
+	p.Line(runs.SanitizeLine(state))
+	if validGPUID(v.EndpointID) && v.Status != "stopped" && v.Status != "failed" && v.Status != "paused" {
+		p.Line("  End renewals with nan gpu stop " + v.EndpointID)
+	}
+}
