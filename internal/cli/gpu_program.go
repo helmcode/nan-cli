@@ -28,7 +28,7 @@ replay requests. Never repeat a POST with an unknown outcome.
 Exceeding 1 MiB of cumulative ordinary stdout, including logs, ends the program.
 Programs have no outbound network access. Never upload secrets.`
 
-const programRecoveryNotice = "After VM loss and verified release, NaN may start up to 3 paid replacements per chain from the last confirmed checkpoint. Each stays in the same region with at least as much VRAM and the original hourly and first hold limits. Each startup is billable. Work can repeat. Never replay an uncertain POST."
+const programRecoveryNotice = "After VM loss and verified release, NaN may start up to 3 paid replacements per chain from the last confirmed checkpoint. Each stays in the same region and has at least as much VRAM as the original GPU. The original hourly and first hold limits apply. Each startup is billable. Work can repeat. Never replay an uncertain POST."
 
 // Pointers distinguish an explicit zero duration and false consent from
 // fields absent in the original one-shot protocol.
@@ -252,6 +252,21 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 		p.Note("Programs have no outbound network access, no automatic replacement and no replay. Never upload secrets.")
 	}
 	p.Note("%s", gpuIsolatedDisclosure)
+}
+
+func (job gpuIsolatedJob) interruptedProgramNote(p *Printer) {
+	switch {
+	case job.Recovery == "":
+		p.Note("The VM was interrupted. This job has no automatic replacement.")
+	case job.Status == "stopped" || job.Status == "failed":
+		p.Note("Recovery ended without a replacement. NaN discarded any saved checkpoint.")
+	case job.RecoveryAttempts != nil && *job.RecoveryAttempts == 3:
+		p.Note("The chain has reached its replacement limit. Check nan gpu jobs isolated get %s for release.", job.ID)
+	case job.CheckpointAt == "":
+		p.Note("Recovery requires a confirmed checkpoint. Check nan gpu jobs isolated get %s for release.", job.ID)
+	case job.Status == "stopping":
+		p.Note("NaN may be searching for a replacement for up to 15 minutes from the interruption. Check nan gpu jobs isolated get %s or cancel with nan gpu jobs isolated stop %s.", job.ID, job.ID)
+	}
 }
 
 func (job gpuIsolatedJob) programSummary() string {

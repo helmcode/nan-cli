@@ -51,7 +51,7 @@ func TestGPUProgramRecoveryConsent(t *testing.T) {
 					}
 					wantAll(t, tc.action, out, "checkpoint", "no total cap", "3", "startup", "repeat")
 					if tc.action == "quote" {
-						wantAll(t, tc.action, out, "nan gpu "+start, "same region", "VRAM", "release")
+						wantAll(t, tc.action, out, "nan gpu "+start, "same region", "VRAM as the original GPU", "release")
 					} else {
 						wantAll(t, tc.action, out, "no confirmed checkpoint", "isolated stop "+gpuID)
 					}
@@ -82,7 +82,7 @@ func TestGPUProgramRecoveryInvalidFlags(t *testing.T) {
 func TestGPUProgramRecoveryChain(t *testing.T) {
 	job := programJob(recoverTerms + `,"checkpoint_at":"2026-12-24T10:56:14Z","recovery_attempts":1,"previous_id":"` + priorProgram + `","replacement_id":"` + nextProgram + `"`)
 	job = strings.Replace(job, `"status":"queued"`, `"status":"failed"`, 1)
-	job = strings.Replace(job, `"failure_code":""`, `"failure_code":"vm_unreachable"`, 1)
+	job = strings.Replace(job, `"failure_code":""`, `"failure_code":"interrupted"`, 1)
 	for _, tc := range []struct{ args, method, path, response string }{
 		{"get " + gpuID, "GET", "/" + gpuID, job},
 		{"stop " + gpuID, "POST", "/" + gpuID + "/stop", job},
@@ -101,7 +101,7 @@ func TestGPUProgramRecoveryChain(t *testing.T) {
 				t.Fatalf("JSON %s %v", out, err)
 			}
 			out, err = runGPU(t, "session", serve, args...)
-			if err != nil || strings.Contains(out, "private") || strings.Contains(out, "before retrying") {
+			if err != nil || strings.Contains(out, "private") || strings.Contains(out, "before retrying") || strings.Contains(out, "searching") || strings.Contains(out, "Recovery ended") {
 				t.Fatalf("human %s %v", out, err)
 			}
 			wantAll(t, tc.args, out, "2026-12-24T10:56:14Z", "1/3", priorProgram, "isolated get "+nextProgram)
@@ -181,4 +181,45 @@ func TestGPUProgramRecoveryOutputLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAll(t, "limit", out, "ordinary stdout", "checkpoint lines", "1 MiB per second")
+}
+
+func TestGPUProgramInterrupted(t *testing.T) {
+	const confirmed = recoverTerms + `,"checkpoint_at":"2026-12-24T10:56:14Z","recovery_attempts":1`
+	for _, tc := range []struct {
+		name, terms, status string
+		want, avoid         []string
+	}{
+		{"search", confirmed, "stopping", []string{"may be searching", "15 minutes from the interruption", "cancel", "isolated stop " + gpuID, "isolated get " + gpuID}, []string{"discarded", "Recovery ended"}},
+		{"settled", confirmed, "failed", []string{"Recovery ended", "discarded", "checkpoint"}, []string{"searching", "isolated stop"}},
+		{"stopped", confirmed, "stopped", []string{"Recovery ended", "discarded", "checkpoint"}, []string{"searching", "isolated stop"}},
+		{"no state", recoverTerms, "stopping", []string{"no confirmed checkpoint", "interrupted"}, []string{"searching", "discarded"}},
+		{"limit", recoverTerms + `,"recovery_attempts":3,"checkpoint_at":"2026-12-24T10:56:14Z"`, "stopping", []string{"replacement limit"}, []string{"searching"}},
+		{"no consent", httpProgram, "failed", []string{"interrupted", "automatic replacement"}, []string{"searching", "discarded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := strings.Replace(programJob(tc.terms), `"status":"queued"`, `"status":"`+tc.status+`"`, 1)
+			job = strings.Replace(job, `"failure_code":""`, `"failure_code":"interrupted"`, 1)
+			serve := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, job) }
+			out, err := runGPU(t, "session", serve, "jobs", "isolated", "get", gpuID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAll(t, tc.name, out, tc.want...)
+			for _, avoid := range tc.avoid {
+				if strings.Contains(out, avoid) {
+					t.Errorf("unexpected %q in %s", avoid, out)
+				}
+			}
+			if tc.status == "stopping" {
+				out, err = runGPU(t, "session", serve, "jobs", "isolated", "stop", gpuID)
+				if err != nil || strings.Contains(out, "may be searching") || !strings.Contains(out, "Stop requested") {
+					t.Fatalf("unexpected stop instructions %s %v", out, err)
+				}
+			}
+			out, err = runGPU(t, "session", serve, "jobs", "isolated", "get", gpuID, "--json")
+			if err != nil || !sameGPUJSON(out, job) {
+				t.Fatalf("JSON %s %v", out, err)
+			}
+		})
+	}
 }

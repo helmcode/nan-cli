@@ -385,8 +385,8 @@ nan gpu jobs isolated get JOB_ID --json
 
 NaN needs a confirmed checkpoint, verified release of the old VM,
 available credit and eligible capacity. Each replacement stays in the same
-broad region with at least as much VRAM. It has a new job ID and stays
-within the original hourly and first hold limits. **Every startup is
+broad region and has at least as much VRAM as the original GPU. It has a
+new job ID and stays within the original hourly and first hold limits. **Every startup is
 billable, including a failed one. There is no total spending cap.** A
 replacement can repeat work after the last confirmed checkpoint. Design
 for duplicate work and keep secrets out of the state.
@@ -419,6 +419,12 @@ with `output_limit`. Emit a checkpoint periodically, for example every
 30 seconds. NaN collects the latest state roughly every 15 seconds.
 Check `checkpoint_at` for confirmation. A line printed just before VM loss
 may never have reached NaN. Only the latest confirmed state is restored.
+
+If `status` is `stopping` and `failure_code` is `interrupted`, NaN may be
+looking for a replacement for up to 15 minutes from the interruption.
+Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
+reaches `stopped` or `failed` without a `replacement_id`, recovery has ended
+and NaN has discarded any saved checkpoint.
 
 Use `get` or `list` to check `recovery_attempts`. Follow `replacement_id` with
 `nan gpu jobs isolated get REPLACEMENT_ID` until there is no successor.

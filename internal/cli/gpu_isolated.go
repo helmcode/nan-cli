@@ -503,6 +503,10 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		p.Note("This rental has a replacement. Follow nan gpu jobs isolated get %s through the last job to check charges and release.", job.ReplacementID)
 		return
 	}
+	if job.FailureCode == "interrupted" {
+		job.interruptedProgramNote(p)
+		return
+	}
 	if job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping" {
 		p.Note("Renews every 15 minutes while credit lasts, with no total cap. End with nan gpu jobs isolated stop %s.", job.ID)
 		switch {
@@ -599,7 +603,10 @@ func (g gpuCommands) isolatedStop() *cobra.Command {
 			return a.p.JSON(job)
 		}
 		a.p.Line(isolatedJobLine(job))
-		isolatedJobNotes(a.p, job)
+		// An accepted stop cancels replacement search even while release is pending.
+		if job.Status != "stopping" || job.FailureCode != "interrupted" || job.ReplacementID != "" {
+			isolatedJobNotes(a.p, job)
+		}
 		if job.ReplacementID != "" {
 			a.p.Note("Requested a stop for the entire chain. Verify release of the last replacement.")
 		} else {
