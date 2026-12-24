@@ -563,11 +563,17 @@ If the server cannot confirm the selected revision, the CLI rejects the
 response before showing offers. Compare `revision` on the selected quote
 with the deployment in `nan gpu status --json`. The optional
 `inference_capabilities` object describes the API's configured profile.
-It may include an engine version or build digest, a tokenizer revision, a
-chat template SHA-256, reasoning settings and JSON schema support.
+It may include an engine version or build digest, a tokenizer revision,
+chat template hashes, reasoning settings and JSON schema support.
 `supported_unverified` means the profile supports the option but the
 combination still needs a live test. These fields do not attest the host.
 The optional `startup_phase` may be absent once the endpoint is ready.
+
+For Qwen4, `chat_template_sha256` identifies the published file (CRLF) and
+`loaded_chat_template_sha256` identifies the text vLLM expects after reading
+it (LF). These hashes differ. When a chat response or its first streaming
+chunk includes `nan_runtime`, compare each hash with the same field in
+`inference_capabilities`. Missing runtime evidence leaves verification open.
 
 A quote reserves no credit. Inspect the GPU, region and expiry. For a fixed
 duration, `max_cost_micros` is the maximum total. For continuous inference

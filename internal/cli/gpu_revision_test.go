@@ -148,8 +148,9 @@ func TestGPUInferenceStopIfIdle(t *testing.T) {
 
 func TestGPUInferenceCapabilities(t *testing.T) {
 	digest := strings.Repeat("a", 64)
+	loaded := strings.Repeat("b", 64)
 	const base = `"model":"owner/model","inference_engine":"vllm"`
-	profile := `"inference_capabilities":{"engine_version":"0.13.4","tokenizer_revision":"` + inferenceCommit + `","chat_template_sha256":"` + digest + `","reasoning_default":"high","reasoning_control":"template_verified","json_schema":"supported_unverified","runtime_source":"profile"}`
+	profile := `"inference_capabilities":{"engine_version":"0.13.4","tokenizer_revision":"` + inferenceCommit + `","chat_template_sha256":"` + digest + `","loaded_chat_template_sha256":"` + loaded + `","reasoning_default":"high","reasoning_control":"template_verified","json_schema":"supported_unverified","runtime_source":"profile"}`
 	for _, tc := range []struct {
 		cmd, reply string
 	}{
@@ -166,7 +167,9 @@ func TestGPUInferenceCapabilities(t *testing.T) {
 			if err != nil || strings.Contains(out, "private") {
 				t.Fatalf("profile %q: %v", out, err)
 			}
-			wantAll(t, "profile", out, "profile", "0.13.4", inferenceCommit, digest, "high", "template_verified", "supported_unverified")
+			wantAll(t, "profile", out, "Inference profile (configured by the API)", "0.13.4", inferenceCommit,
+				"Chat template file SHA-256  "+digest, "Loaded template text SHA-256  "+loaded,
+				"high", "template_verified", "supported_unverified")
 			out, err = runGPU(t, "session", serve, append(args, "--json")...)
 			if err != nil || !sameGPUJSON(out, tc.reply) {
 				t.Fatalf("bad profile %q: %v", out, err)
@@ -176,6 +179,13 @@ func TestGPUInferenceCapabilities(t *testing.T) {
 	const check = `{"model":"owner/model"`
 	const field = `,"inference_capabilities":`
 	for _, tc := range []struct{ sent, want string }{
+		{`{"chat_template_sha256":"` + digest + `"}`, "same"},
+		{`{"chat_template_sha256":"private","loaded_chat_template_sha256":"` + loaded + `","other":"private"}`, `{"loaded_chat_template_sha256":"` + loaded + `"}`},
+		{`{"chat_template_sha256":"` + digest + `","loaded_chat_template_sha256":"` + strings.ToUpper(loaded) + `"}`, `{"chat_template_sha256":"` + digest + `"}`},
+		{`{"loaded_chat_template_sha256":"` + loaded[:63] + `"}`, ""},
+		{`{"loaded_chat_template_sha256":"` + loaded + `0"}`, ""},
+		{`{"loaded_chat_template_sha256":"` + loaded[:63] + `g"}`, ""},
+		{`{"loaded_chat_template_sha256":["` + loaded + `"]}`, ""},
 		{`{"engine_version":"sha256:` + digest + `","reasoning_default":"unknown","json_schema":"unsupported","reasoning_control":"unsupported"}`, "same"},
 		{`{"engine_version":"1.0.private","reasoning_default":"private","tokenizer_revision":"main","chat_template_sha256":"private","json_schema":"private","runtime_source":"private","reasoning_control":{"model":"private"}}`, ""},
 		{`{"engine_version":42,"reasoning_default":["private"],"tokenizer_revision":"` + digest + `","runtime_source":"profile"}`, `{"runtime_source":"profile"}`},
