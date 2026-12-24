@@ -85,17 +85,28 @@ func TestGPUProgramQuote(t *testing.T) {
 func TestGPUProgramDocker(t *testing.T) {
 	dir, key := isolatedImageFixture(t)
 	packet := isolatedPacket(key)
-	response := strings.ReplaceAll(strings.ReplaceAll(programQuote(t, httpProgram, 0), isolatedBundleDigest(isolatedBundle(t)), isolatedBundleDigest(packet)), `"python"`, `"docker"`)
-	out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
-		wire, _ := io.ReadAll(r.Body)
-		want := fmt.Sprintf(`{"runtime":"docker","bundle_b64":"%s","sha256":"%s","mode":"http","minutes":0}`, base64.StdEncoding.EncodeToString(packet), isolatedBundleDigest(packet))
-		if !sameGPUJSON(string(wire), want) {
-			t.Errorf("wire %s", wire)
-		}
-		_, _ = io.WriteString(w, response)
-	}, "jobs", "isolated", "quote", "--image", dir, "--digest", key, "--mode", "http", "--continuous", "--json")
-	if err != nil || !sameGPUJSON(out, response) {
-		t.Fatalf("%s %v", out, err)
+	for _, tc := range []struct{ name, terms, policy string }{
+		{"default", httpProgram, ""},
+		{"checkpoint", recoverTerms, `,"recovery":"checkpoint"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"jobs", "isolated", "quote", "--image", dir, "--digest", key, "--mode", "http", "--continuous", "--json"}
+			if tc.policy != "" {
+				args = append(args, "--recover")
+			}
+			response := strings.ReplaceAll(strings.ReplaceAll(programQuote(t, tc.terms, 0), isolatedBundleDigest(isolatedBundle(t)), isolatedBundleDigest(packet)), `"python"`, `"docker"`)
+			out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+				wire, _ := io.ReadAll(r.Body)
+				want := fmt.Sprintf(`{"runtime":"docker","bundle_b64":"%s","sha256":"%s","mode":"http","minutes":0%s}`, base64.StdEncoding.EncodeToString(packet), isolatedBundleDigest(packet), tc.policy)
+				if !sameGPUJSON(string(wire), want) {
+					t.Errorf("wire %s", wire)
+				}
+				_, _ = io.WriteString(w, response)
+			}, args...)
+			if err != nil || !sameGPUJSON(out, response) {
+				t.Fatalf("%s %v", out, err)
+			}
+		})
 	}
 }
 

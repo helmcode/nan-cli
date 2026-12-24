@@ -328,7 +328,7 @@ secrets, private keys or sensitive data. The GPU runs on an external
 disposable VM. Programs have no outbound network access or SSH. Package
 dependencies in advance. NaN offers no guarantee of physical erasure.
 
-**Exceeding 1 MiB of cumulative stdout ends the program.** This includes
+**Exceeding 1 MiB of ordinary stdout ends the program.** This includes
 logs from the entire run. The supervisor reports `failure_code: "output_limit"`
 in `nan gpu jobs isolated get JOB_ID --json` and `nan gpu jobs isolated list --json`.
 Disable per-request logs and reserve stdout for the final result.
@@ -366,8 +366,73 @@ nan gpu jobs isolated get JOB_ID --json
 For running programs, `max_micros` reports the current hold and
 `first_window_micros` reports the initial reservation. Check `funded_until`
 when present. If start returns `start_outcome_unknown`, check
-`nan gpu jobs isolated list` before another purchase. An interrupted program
-has no automatic replacement. NaN does not replay requests.
+`nan gpu jobs isolated list` before another purchase. Automatic replacement
+is off by default. NaN does not replay requests.
+
+#### Recover a continuous program after VM loss
+
+Choose `--recover` on **both** quote and start to authorize up to three
+paid replacements across the entire chain. This applies to continuous
+background and private HTTP programs. Check that the quote reports
+`"recovery":"checkpoint"` and review the limits before approving a launch.
+
+```bash
+nan gpu jobs isolated quote --python job.json --mode background --continuous --recover --json
+nan gpu jobs isolated start QUOTE_ID --mode background --continuous --recover \
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD
+nan gpu jobs isolated get JOB_ID --json
+```
+
+NaN needs a confirmed checkpoint, verified release of the old VM,
+available credit and eligible capacity. Each replacement stays in the same
+broad region and has at least as much VRAM as the original GPU. It has a
+new job ID and stays within the original hourly and first hold limits. **Every startup is
+billable, including a failed one. There is no total spending cap.** A
+replacement can repeat work after the last confirmed checkpoint. Design
+for duplicate work and keep secrets out of the state.
+
+Have your program read the read-only file `/nan-resume.bin` at startup.
+It is empty on the first run. For each checkpoint write one line to
+stdout starting with `NAN_CHECKPOINT_V1 ` (including one space), followed by
+standard base64 for 1 to 65536 bytes and a newline. Flush the line. In
+Python, this example saves the next step every 30 seconds. Replace the
+sleep with a repeatable unit of work.
+
+```python
+import base64
+import time
+from pathlib import Path
+
+state = Path("/nan-resume.bin").read_bytes()
+first = int(state) if state else 0
+for step in range(first, 10):
+    time.sleep(30)
+    encoded = base64.b64encode(str(step + 1).encode()).decode("ascii")
+    print("NAN_CHECKPOINT_V1", encoded, flush=True)
+print("complete")
+```
+
+Checkpoint lines are separate from regular output. Invalid frames can
+end the job with `execution_failed`. The checkpoint stream allows a 1 MiB
+burst and replenishes at 1 MiB per second. Exceeding it ends the program
+with `output_limit`. Emit a checkpoint periodically, for example every
+30 seconds. NaN collects the latest state roughly every 15 seconds.
+Check `checkpoint_at` for confirmation. A line printed just before VM loss
+may never have reached NaN. Only the latest confirmed state is restored.
+
+If `status` is `stopping` and `failure_code` is `interrupted`, NaN may be
+looking for a replacement for up to 15 minutes from the interruption.
+Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
+reaches `stopped` or `failed` without a `replacement_id`, recovery has ended
+and NaN has discarded any saved checkpoint.
+
+Use `get` or `list` to check `recovery_attempts`. Follow `replacement_id` with
+`nan gpu jobs isolated get REPLACEMENT_ID` until there is no successor.
+Use `previous_id` to go back. Costs and terminal states apply to each
+rental separately. Stopping the original job also stops its active
+replacement. Verify release of the last rental in the chain. For HTTP,
+probe `GET /health` on the new job ID before using it. Never replay a POST
+whose outcome is unknown.
 
 #### Call a private HTTP program
 
@@ -394,8 +459,9 @@ redirects and never retries automatically. If you see `request_outcome_unknown`,
 check the effect before submitting again, especially for a POST.
 
 Use `nan gpu jobs isolated stop JOB_ID` to end the rental. Check
-`nan gpu jobs isolated get JOB_ID` until `stopped` or `failed` confirms
-release. Startup and release are billable, including failed starts.
+`nan gpu jobs isolated get JOB_ID` and follow any `replacement_id` until
+`stopped` or `failed` confirms release of the last job. Startup and release
+are billable, including failed starts.
 
 ### Managed GPU commands
 
