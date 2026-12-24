@@ -60,6 +60,7 @@ var (
 )
 
 type gpuIsolatedQuoteRequest struct {
+	Recovery  string `json:"recovery,omitempty"`
 	Mode      string `json:"mode,omitempty"`
 	Minutes   *int   `json:"minutes,omitempty"`
 	Runtime   string `json:"runtime"`
@@ -82,6 +83,10 @@ type gpuIsolatedQuote struct {
 
 type gpuIsolatedJob struct {
 	gpuIsolatedProgram
+	CheckpointAt      string `json:"checkpoint_at,omitempty"`
+	RecoveryAttempts  *int   `json:"recovery_attempts,omitempty"`
+	PreviousID        string `json:"previous_id,omitempty"`
+	ReplacementID     string `json:"replacement_id,omitempty"`
 	HourlyMicros      int64  `json:"hourly_micros,omitempty"`
 	FirstWindowMicros int64  `json:"first_window_micros,omitempty"`
 	FundedUntil       string `json:"funded_until,omitempty"`
@@ -132,7 +137,7 @@ validation and pricing without reserving a GPU. Starting requires an explicit
 human spending limit in EUR micros. For one-shot runs without --mode,
 the following terms apply. ` + gpuIsolatedPriceDisclosure + `
 The program runs for at most 70 seconds with no network or SSH.
-` + gpuIsolatedDisclosure + ` Failed attempts never start another paid run
+` + gpuIsolatedDisclosure + ` Failed one-shot attempts never start another paid run
 automatically.
 
 ` + isolatedProgramHelp,
@@ -197,7 +202,7 @@ func (g gpuCommands) isolatedQuote() *cobra.Command {
 		sum := sha256.Sum256(payload)
 		hash := hex.EncodeToString(sum[:])
 		request := gpuIsolatedQuoteRequest{
-			Mode: program.Mode, Minutes: program.Minutes,
+			Mode: program.Mode, Minutes: program.Minutes, Recovery: program.Recovery,
 			Runtime:   runtimeName,
 			BundleB64: base64.StdEncoding.EncodeToString(payload),
 			SHA256:    hash,
@@ -243,7 +248,7 @@ untrusted bytes and is never rendered. No automatic retry charges.
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated quote --python bundle.json --json
   nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
-  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --json
+  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --recover --json
   nan gpu jobs isolated quote --python bundle.json --mode background --minutes 120 --json`
 	return cmd
 }
@@ -450,14 +455,14 @@ func (g gpuCommands) isolatedStart() *cobra.Command {
 spending limit in EUR micros. It runs on one external disposable VM with one
 on-demand GPU in an isolated namespace. Without --mode the one-shot terms
 apply. ` + gpuIsolatedPriceDisclosure + `
-The one-shot job runs for at most 70 seconds with no network or SSH. Replaying
-the same quote is safe and does not start another paid job. Failed attempts
-never retry automatically.
+The one-shot job runs for at most 70 seconds with no network or SSH.
+Replaying the same quote is safe and does not start another paid job.
+Failed one-shot attempts never retry automatically.
 
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated start QUOTE_ID --max-micros APPROVED_MICROS --json
   nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
-  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD`
+  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD`
 	return cmd
 }
 
@@ -494,8 +499,28 @@ func isolatedJobLine(job gpuIsolatedJob) string {
 }
 
 func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
+	if job.ReplacementID != "" {
+		p.Note("This rental has a replacement. Follow nan gpu jobs isolated get %s through the last job to check charges and release.", job.ReplacementID)
+		return
+	}
+	if job.FailureCode == "interrupted" {
+		job.interruptedProgramNote(p)
+		return
+	}
 	if job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping" {
-		p.Note("Renews every 15 minutes while credit lasts, with no total cap. No automatic replacement or request replay. End with nan gpu jobs isolated stop %s.", job.ID)
+		p.Note("Renews every 15 minutes while credit lasts, with no total cap. End with nan gpu jobs isolated stop %s.", job.ID)
+		switch {
+		case job.RecoveryAttempts != nil && *job.RecoveryAttempts == 3:
+			p.Note("The chain has reached its replacement limit. Further VM loss ends the program.")
+		case job.Recovery != "":
+			p.Note("%s", programRecoveryNotice)
+		default:
+			p.Note("No automatic replacement or request replay.")
+		}
+	}
+	if job.Recovery != "" && job.FailureCode == "output_limit" {
+		p.Note("Keep ordinary stdout within 1 MiB total and checkpoint lines within a 1 MiB burst and 1 MiB per second.")
+		return
 	}
 	if hint := gpuIsolatedFailureHints[job.FailureCode]; hint != "" {
 		p.Note("%s", hint)
@@ -557,7 +582,9 @@ func (g gpuCommands) isolatedGet() *cobra.Command {
 	})
 	cmd.Long = `Show one isolated GPU job by ID. This read-only command does not render
 the job output. Use nan gpu jobs isolated output JOB_ID --out NEW_FILE to save
-the result bytes as a new private file. ` + gpuIsolatedReleaseDisclosure
+the result bytes as a new private file. For checkpoint recovery, follow
+replacement_id to each new rental and previous_id to its predecessor.
+Charges and release status apply to each rental separately. ` + gpuIsolatedReleaseDisclosure
 	cmd.Example = "  nan gpu jobs isolated get JOB_ID --json"
 	return cmd
 }
@@ -576,12 +603,22 @@ func (g gpuCommands) isolatedStop() *cobra.Command {
 			return a.p.JSON(job)
 		}
 		a.p.Line(isolatedJobLine(job))
-		isolatedJobNotes(a.p, job)
-		a.p.Note("Stop requested. Check nan gpu jobs isolated get %s. %s", job.ID, gpuIsolatedReleaseDisclosure)
+		// An accepted stop cancels replacement search even while release is pending.
+		if job.Status != "stopping" || job.FailureCode != "interrupted" || job.ReplacementID != "" {
+			isolatedJobNotes(a.p, job)
+		}
+		if job.ReplacementID != "" {
+			a.p.Note("Requested a stop for the entire chain. Verify release of the last replacement.")
+		} else {
+			a.p.Note("Stop requested. Check nan gpu jobs isolated get %s. %s", job.ID, gpuIsolatedReleaseDisclosure)
+		}
 		return nil
 	})
 	cmd.Long = `Request a final stop for one isolated GPU job. Billing may continue
-until release is verified. Check nan gpu jobs isolated get JOB_ID. ` + gpuIsolatedReleaseDisclosure + `
+until release is verified. For checkpoint recovery, stopping the original job
+also stops its active replacement. Check nan gpu jobs isolated get JOB_ID
+and follow replacement_id through the last job. Check each rental separately.
+` + gpuIsolatedReleaseDisclosure + `
 Replaying a stop does not start another job.`
 	cmd.Example = "  nan gpu jobs isolated stop JOB_ID --json"
 	return cmd
@@ -623,7 +660,8 @@ func (g gpuCommands) isolatedOutput() *cobra.Command {
 	cmd.Flags().StringVar(&out, "out", "", "required new file for the verified result bytes")
 	cmd.Long = `Download the verified result bytes of a finished isolated job that has
 output_ready:true into a new private file of mode 0600. The file holds the
-program's stdout bytes, including the trailing newline. The response is
+program's stdout bytes, including the trailing newline. In checkpoint mode,
+the supervisor removes checkpoint lines from the result. The response is
 checked for canonical base64, a matching lowercase SHA-256 digest and at most
 1 MiB decoded. The result is untrusted bytes and is never rendered, executed
 or extracted. Existing files are never overwritten.`

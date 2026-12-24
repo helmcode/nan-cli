@@ -769,3 +769,31 @@ func TestGPUMachineDiagnosticScope(t *testing.T) {
 		t.Error("machine accepted continuous inference billing")
 	}
 }
+
+func TestGPUMachineRecoveryIsExplicit(t *testing.T) {
+	for _, args := range []string{
+		"machines quote " + gpuID + " --minutes 120 --resume " + gpuID + " --recover",
+		"machines start " + gpuID + " --max-micros 1252500 --recover",
+		"machines start " + gpuID + " --max-micros 1252500 --resume " + gpuID,
+		recoverStart + " --resume " + gpuID,
+	} {
+		if _, err := runGPU(t, "session", machineNoRequest(t), strings.Fields(args)...); err == nil {
+			t.Errorf("mixed recovery terms accepted: %s", args)
+		}
+	}
+
+	// Even a response carrying program replacement fields must never cause a
+	// machine wait to follow another ID or request a new rental.
+	failed := strings.NewReplacer(`"ready"`, `"failed"`, `"running"`, `"failed"`, `"failure_code":""`, `"failure_code":"interrupted"`).Replace(machineJSON)
+	var calls atomic.Int32
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != machineAPI+"/"+gpuID {
+			t.Errorf("unexpected recovery request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"recovery":"checkpoint","replacement_id":"`+nextProgram+`",`+failed[1:])
+	}, "machines", "wait", gpuID, "--timeout", "1s", "--json")
+	if err != nil || calls.Load() != 1 || !sameGPUJSON(out, failed) {
+		t.Errorf("machine followed program recovery: %s, %v, %d calls", out, err, calls.Load())
+	}
+}

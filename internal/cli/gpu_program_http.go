@@ -120,8 +120,9 @@ The CLI makes one request with no redirects or automatic replay. It saves
 up to 1 MiB per response to a new private file without printing the body.
 Keep cumulative program stdout, including logs, within its own 1 MiB limit.
 Check the HTTP status, including 4xx or 5xx, before using the file.
-If the outcome is unknown, verify the effect before retrying. This command
-does not stop billing.`
+After VM loss, follow replacement_id with isolated get. Check GET /health
+on the new job ID before sending writes. Never replay a POST with an unknown
+outcome. Verify its effect first. This command does not stop billing.`
 	cmd.Example = `  nan gpu jobs isolated request JOB_ID --method GET --path /health --out health.untrusted
   nan gpu jobs isolated request JOB_ID --method POST --path /predict --input input.json --out result.untrusted`
 	return cmd
