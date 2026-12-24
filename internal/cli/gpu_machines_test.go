@@ -751,3 +751,21 @@ func TestGPUMachineWaitReconnect(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUMachineDiagnosticScope(t *testing.T) {
+	_, quote := gpuRefusal(t, "machines quote "+gpuID+" --minutes 15", 409,
+		`{"error":"minutes_too_short","min_minutes":26,`+diagnosticPair+`}`)
+	if !strings.Contains(quote, `"min_minutes":26`) || strings.Contains(quote, "failure_reason") || strings.Contains(quote, "new_hourly") {
+		t.Errorf("unexpected machine quote diagnostic %s", quote)
+	}
+
+	_, job := gpuRefusal(t, diagnosticLaunch, 409,
+		`{"error":"quote_expired","min_minutes":"private",`+diagnosticPair+`}`)
+	if strings.Contains(job, "min_minutes") || !strings.Contains(job, diagnosticPrice) || !strings.Contains(job, diagnosticAmounts) {
+		t.Errorf("unexpected managed job diagnostic %s", job)
+	}
+
+	if _, err := runGPU(t, "session", machineNoRequest(t), "machines", "start", gpuID, "--max-micros", "123", "--continuous"); err == nil {
+		t.Error("machine accepted continuous inference billing")
+	}
+}

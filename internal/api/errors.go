@@ -14,6 +14,7 @@ import (
 // person, so the message is passed on as it came; only an answer without one
 // is described by its status.
 type Error struct {
+	GPUJobDiagnostic
 	GPUCode       string
 	GPUMinMinutes int
 	GPUModelIssue string

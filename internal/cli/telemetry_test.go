@@ -51,6 +51,7 @@ func TestCommandNameIsThePathWithoutArguments(t *testing.T) {
 		{nil, "root"},
 		{[]string{"--version"}, "root"},
 		{[]string{"runs", "show", "https://canary.example/x", "--json"}, "runs show"},
+		{[]string{"gpu", "jobs", "isolated", "request", gpuID, "--method", "GET", "--path", "/private", "--out", "private"}, "gpu jobs isolated request"},
 		{[]string{"automations", "triggers", "add", "sk-canary"}, "automations triggers add"},
 	} {
 		cmd, _, err := root.Find(tc.args)

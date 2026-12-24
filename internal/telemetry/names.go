@@ -20,7 +20,7 @@ var Commands = []string{
 	"gpu jobs ls", "gpu jobs show", "gpu jobs stop", "gpu jobs download", "gpu jobs publish",
 	"gpu jobs isolated", "gpu jobs isolated quote", "gpu jobs isolated start",
 	"gpu jobs isolated list", "gpu jobs isolated get", "gpu jobs isolated stop",
-	"gpu jobs isolated output",
+	"gpu jobs isolated output", "gpu jobs isolated request",
 	"gpu machines", "gpu machines capabilities", "gpu machines pack", "gpu machines upload",
 	"gpu machines quote", "gpu machines start", "gpu machines list", "gpu machines get",
 	"gpu machines wait", "gpu machines stop", "gpu machines output", "gpu machines checkpoint",

@@ -65,6 +65,7 @@ func gpuJSONRequested(cmd *cobra.Command, args []string) bool {
 }
 
 type gpuDiagnostic struct {
+	api.GPUJobDiagnostic
 	MinMinutes    int                  `json:"min_minutes,omitempty"`
 	ProjectID     string               `json:"project_id,omitempty"`
 	Code          string               `json:"error"`
@@ -118,7 +119,8 @@ func gpuFailure(err error) gpuDiagnostic {
 	case remote != nil && remote.GPUCode != "":
 		return gpuDiagnostic{
 			Code: remote.GPUCode, Message: remote.Message, Status: status, MinMinutes: remote.GPUMinMinutes,
-			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
+			GPUJobDiagnostic: remote.GPUJobDiagnostic,
+			Alternatives:     remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
 		}
 	case errors.Is(err, context.Canceled):
 		return gpuDiagnostic{Code: "cancelled", Message: "request cancelled, verify GPU status"}

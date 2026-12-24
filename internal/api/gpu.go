@@ -70,7 +70,7 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
 	}
-	return nil, gpuError(resp, path)
+	return nil, gpuError(resp, method, path)
 }
 
 type GPUAlternative struct {
@@ -136,11 +136,42 @@ var machineHints = map[string]string{
 	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
 }
 
-func gpuError(resp *http.Response, path string) error {
+// GPUJobDiagnostic contains public placement details, never a launchable quote.
+type GPUJobDiagnostic struct {
+	FailureReason    string `json:"failure_reason,omitempty"`
+	NewHourlyMicros  int64  `json:"new_hourly_micros,omitempty"`
+	NewMaxCostMicros int64  `json:"new_max_cost_micros,omitempty"`
+}
+
+// GPUJobDetails applies the same allowlist to job views and launch refusals.
+// Keep the reason even when either retail estimate is missing or malformed.
+func GPUJobDetails(reason, hourly, maximum any) GPUJobDiagnostic {
+	code, _ := reason.(string)
+	d := GPUJobDiagnostic{}
+	switch code {
+	case "capacity_unavailable", "quote_terms_changed", "offer_changed", "startup_budget_exhausted", "allocation_rejected_or_unconfirmed":
+		d.FailureReason = code
+	case "price_increased":
+		d.FailureReason = code
+		rate, _ := hourly.(json.Number)
+		total, _ := maximum.(json.Number)
+		h, errH := rate.Int64()
+		m, errM := total.Int64()
+		if errH == nil && errM == nil && h > 0 && m > 0 {
+			d.NewHourlyMicros, d.NewMaxCostMicros = h, m
+		}
+	}
+	return d
+}
+
+func gpuError(resp *http.Response, method, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
 		Error         string
-		MinMinutes    int    `json:"min_minutes"`
+		FailureReason any    `json:"failure_reason"`
+		NewHourly     any    `json:"new_hourly_micros"`
+		NewMaxCost    any    `json:"new_max_cost_micros"`
+		MinMinutes    any    `json:"min_minutes"`
 		ModelIssue    string `json:"model_issue"`
 		SuggestedBase string `json:"suggested_base_model"`
 		SuggestedLoRA string `json:"suggested_lora"`
@@ -148,13 +179,18 @@ func gpuError(resp *http.Response, path string) error {
 		Quantizations []any
 	}
 	// Allow up to 128 labels of 32 characters each, including JSON overhead.
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 8<<10))
+	decoder.UseNumber()
+	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
-	if route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" && wire.MinMinutes >= 15 && wire.MinMinutes <= 480 {
-		err.GPUMinMinutes = wire.MinMinutes
-		err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", wire.MinMinutes)
-		return err
+	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
+		number, _ := wire.MinMinutes.(json.Number)
+		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {
+			err.GPUMinMinutes = int(minimum)
+			err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", minimum)
+			return err
+		}
 	}
 	if strings.HasPrefix(route, "/machines/") {
 		if hint, ok := machineHints[wire.Error]; ok {
@@ -238,6 +274,8 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
 	case "runtime_unavailable":
 		err.Message = "the selected isolated runtime is unavailable, check nan gpu jobs capabilities"
+	case "program_not_ready":
+		err.Message = "the HTTP program is not ready. Check nan gpu jobs isolated get JOB_ID"
 	case "output_not_ready", "output_unavailable":
 		err.Message = "output is not available, check nan gpu jobs isolated get"
 	case "invalid_max_micros", "max_micros_required":
@@ -245,9 +283,12 @@ func gpuError(resp *http.Response, path string) error {
 	case "quote_not_found":
 		err.Message = "quote not found, request a new quote"
 	case "quote_expired", "quote_terms_outdated":
+		if decodeErr == nil && method == http.MethodPost && route == "/jobs" && resp.StatusCode == http.StatusConflict && wire.Error == "quote_expired" {
+			err.GPUJobDiagnostic = GPUJobDetails(wire.FailureReason, wire.NewHourly, wire.NewMaxCost)
+		}
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
-		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote"
+		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote. Use --continuous only with a continuous quote"
 	case "plan_conflict":
 		err.Message = "plan unavailable or already configured. Check nan gpu jobs plan show ROOT_ID and verify the original job is running"
 	case "plan_limit":
@@ -265,8 +306,10 @@ func gpuError(resp *http.Response, path string) error {
 		if resp.StatusCode == http.StatusConflict {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
+	case "continuous_consent_required":
+		err.Message = "review automatic renewals and replacements before authorizing --continuous with both spending limits and no total cap"
 	case "spend_limit_required":
-		err.Message = "quote exceeds --max-eur or allows renewal, request a capped quote within your approved budget"
+		err.Message = "check --max-eur for a fixed duration or both --max-hourly-eur and --max-first-window-eur for --continuous. Request a quote within your approved budget"
 	case "insufficient_balance":
 		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"
 	case "compatibility_consent_required":
