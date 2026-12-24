@@ -328,6 +328,11 @@ secrets, private keys or sensitive data. The GPU runs on an external
 disposable VM. Programs have no outbound network access or SSH. Package
 dependencies in advance. NaN offers no guarantee of physical erasure.
 
+**Exceeding 1 MiB of cumulative stdout ends the program.** This includes
+logs from the entire run. Disable per-request logs and reserve stdout for
+the final result. A ready VM may still be starting the application. Provide
+a safe `GET /health` route and check it before sending writes.
+
 Choose `--mode background` for a worker or `--mode http` for a service that
 listens on private port 8080. Keep the Docker profile unchanged, including
 the `/app/job` entrypoint and no declared ports. A quote requires exactly

@@ -16,7 +16,9 @@ The first hold includes startup, one 15 minute window and release. Renewals
 continue every 15 minutes while credit lasts, with no total cap. Review your
 automatic top-up settings. Use nan gpu jobs isolated stop JOB_ID to end it.
 There is no automatic replacement or request replay. HTTP is private on
-port 8080. Programs have no outbound network access. Never upload secrets.`
+port 8080. Check readiness with GET /health before sending writes.
+Exceeding 1 MiB of cumulative stdout, including logs, ends the program.
+Programs have no outbound network access. Never upload secrets.`
 
 // Pointers distinguish an explicit zero duration and false consent from
 // fields absent in the original one-shot protocol.
@@ -191,8 +193,9 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 		p.Note("The first hold covers one window plus startup and release. Renews every 15 minutes while credit lasts, with no total cap. Check automatic top-ups. End with nan gpu jobs isolated stop JOB_ID.")
 	}
 	if q.Mode == "http" {
-		p.Note("Listen on private port 8080. Use nan gpu jobs isolated request JOB_ID to reach the program.")
+		p.Note("Listen on private port 8080. Use nan gpu jobs isolated request JOB_ID to reach the program. A ready VM may still be starting the service. Probe GET /health before writes.")
 	}
+	p.Note("Exceeding 1 MiB of cumulative stdout, including logs, ends the program.")
 	p.Note("Programs have no outbound network access, no automatic replacement and no replay. Never upload secrets.")
 	p.Note("%s", gpuIsolatedDisclosure)
 }

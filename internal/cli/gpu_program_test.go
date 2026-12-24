@@ -64,12 +64,12 @@ func TestGPUProgramQuote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantAll(t, tc.name, out, "nan gpu "+tc.start, "startup", "release", "no automatic replacement")
+			wantAll(t, tc.name, out, "nan gpu "+tc.start, "startup", "release", "no automatic replacement", "1 MiB", "stdout", "ends the program")
 			if strings.Contains(out, "70 seconds") {
 				t.Fatal(out)
 			}
 			if tc.seconds == 0 {
-				wantAll(t, tc.name, out, "15 minutes", "no total cap", "first", "8080", "credit", "no replay", "isolated stop")
+				wantAll(t, tc.name, out, "15 minutes", "no total cap", "first", "8080", "credit", "no replay", "isolated stop", "GET /health")
 				if strings.Contains(out, "--max-micros") || strings.Contains(out, "Maximum (EUR micros)") {
 					t.Fatal(out)
 				}
