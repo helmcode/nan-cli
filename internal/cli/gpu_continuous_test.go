@@ -27,7 +27,7 @@ func TestGPUContinuous(t *testing.T) {
 			"quote", "quote test/model --continuous --engine vllm --revision " + inferenceCommit, "POST /api/gpu/quotes?regions=2",
 			`{"model":"test/model","revision":"` + inferenceCommit + `","inference_engine":"vllm","minutes":0,"recovery":"continuous","billing_mode":"allocation","currency":"eur"}`,
 			`{"currency":"eur","quotes":[` + continuousOffer + `]}`,
-			[]string{"--max-hourly-eur", "--max-first-window-eur"},
+			[]string{"--max-hourly-eur 1.234567 --max-first-window-eur 0.700001", "auto-recharge"},
 		},
 		{"launch", continuousLaunch, "POST /api/gpu/deployments", continuousBody, `{"deployment":` + continuousDeployment + `}`, []string{"nan gpu stop " + stableEndpoint}},
 		{"consents", continuousLaunch + " --accept-unverified --accept-restricted", "POST /api/gpu/deployments", `{"accept_restricted":true,"accept_unverified":true,` + continuousBody[1:], `{"deployment":` + continuousDeployment + `}`, []string{"dedicated/" + stableEndpoint}},
@@ -178,4 +178,15 @@ func TestGPUContinuousLaunchConfirmation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGPUContinuousReplayedLaunch(t *testing.T) {
+	previous := strings.Replace(continuousDeployment, `"status":"ready"`, `"status":"stopped"`, 1)
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"deployment":`+previous+`}`)
+	}, strings.Fields(continuousLaunch)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "terminal receipt", out, "replacement may still be billing", "nan gpu status", "nan gpu stop "+stableEndpoint)
 }

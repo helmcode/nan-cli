@@ -9,7 +9,7 @@ import (
 )
 
 const continuousHelp = `Continuous inference renews every 15 minutes while credit lasts.
-The hourly ceiling applies to replacements too. The first hold covers one
+Account auto-recharge settings apply. The hourly ceiling covers replacements. The first hold covers one
 window plus startup and release. There is no total cap. Startup and automatic
 replacements are billable even if startup fails. Up to 3 replacements are
 allowed before a pause. The limit resets after 24 hours of stable operation.
@@ -82,7 +82,7 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 	case !quote && v.Status == "paused":
 		p.Line("  Renewals paused. Check credit and capacity before requesting another quote.")
 	case !quote && (v.Status == "stopped" || v.Status == "failed"):
-		p.Line("  Renewals ended for this allocation.")
+		p.Line("  Renewals ended for this allocation. A replacement may still be billing. Check nan gpu status before launching again.")
 	case !quote && v.Status == "stopping":
 		p.Line("  Releasing this allocation. Check status until release is confirmed.")
 	default:
@@ -92,7 +92,8 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 	p.Line("  Up to 3 automatic replacements before a pause. The limit resets after 24 hours of stable operation.")
 	p.Line("  Recovery keeps the same endpoint. NaN does not replay interrupted requests.")
 	if quote {
-		p.Line("  Launch with --continuous --max-hourly-eur X --max-first-window-eur Y.")
+		p.Line("  Account auto-recharge settings apply.")
+		p.Line(fmt.Sprintf("  Launch with --continuous --max-hourly-eur %d.%06d --max-first-window-eur %d.%06d", v.DemandCap/1000000, v.DemandCap%1000000, v.FirstWindow/1000000, v.FirstWindow%1000000))
 		p.Line("  End renewals with nan gpu stop ENDPOINT_ID.")
 		return
 	}
@@ -104,7 +105,7 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 		state += "   reservation through " + v.ReservationExpires
 	}
 	p.Line(runs.SanitizeLine(state))
-	if validGPUID(v.EndpointID) && v.Status != "stopped" && v.Status != "failed" && v.Status != "paused" {
+	if validGPUID(v.EndpointID) && v.Status != "paused" {
 		p.Line("  End renewals with nan gpu stop " + v.EndpointID)
 	}
 }
