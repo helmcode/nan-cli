@@ -111,10 +111,17 @@ func (g gpuCommands) isolatedRequest() *cobra.Command {
 The path allows ASCII letters, digits, underscores, hyphens and single
 slashes. POST accepts an optional application/json body up to 256 KiB.
 Never upload secrets.
+
+Each API replica allows 36 requests per minute per member, with a burst of 6.
+HTTP calls share this limit with quote and start. Each replica also allows
+up to 2 concurrent HTTP requests per member.
+
 The CLI makes one request with no redirects or automatic replay. It saves
-up to 1 MiB to a new private file without printing the body. Check the HTTP
-status, including 4xx or 5xx, before using that file. If the outcome is
-unknown, verify the effect before retrying. This command does not stop billing.`
+up to 1 MiB per response to a new private file without printing the body.
+Keep cumulative program stdout, including logs, within its own 1 MiB limit.
+Check the HTTP status, including 4xx or 5xx, before using the file.
+If the outcome is unknown, verify the effect before retrying. This command
+does not stop billing.`
 	cmd.Example = `  nan gpu jobs isolated request JOB_ID --method GET --path /health --out health.untrusted
   nan gpu jobs isolated request JOB_ID --method POST --path /predict --input input.json --out result.untrusted`
 	return cmd

@@ -329,9 +329,11 @@ disposable VM. Programs have no outbound network access or SSH. Package
 dependencies in advance. NaN offers no guarantee of physical erasure.
 
 **Exceeding 1 MiB of cumulative stdout ends the program.** This includes
-logs from the entire run. Disable per-request logs and reserve stdout for
-the final result. A ready VM may still be starting the application. Provide
-a safe `GET /health` route and check it before sending writes.
+logs from the entire run. The supervisor reports `failure_code: "output_limit"`
+in `nan gpu jobs isolated get JOB_ID --json` and `nan gpu jobs isolated list --json`.
+Disable per-request logs and reserve stdout for the final result.
+A ready VM may still be starting the application. Provide a safe
+`GET /health` route and check it before sending writes.
 
 Choose `--mode background` for a worker or `--mode http` for a service that
 listens on private port 8080. Keep the Docker profile unchanged, including
@@ -380,11 +382,16 @@ nan gpu jobs isolated request JOB_ID --method POST --path /predict \
   --input request.json --out reply.untrusted --json
 ```
 
-The CLI saves up to 1 MiB of untrusted bytes in a new private file and
-prints only metadata. Check `status` before using the file. The program
-may return a 4xx or 5xx response. The CLI rejects redirects and never
-retries automatically. If you see `request_outcome_unknown`, check the
-effect before submitting again, especially for a POST.
+Each API replica allows 36 requests per minute per member, with a burst of 6.
+HTTP calls share that limit with `quote` and `start`. Each replica also
+allows up to 2 concurrent HTTP requests per member. Include health checks
+when planning your request rate.
+
+The CLI saves up to 1 MiB per HTTP response in a new private file and
+prints only metadata. Treat the response as untrusted. Check `status` before
+using the file. The program may return a 4xx or 5xx response. The CLI rejects
+redirects and never retries automatically. If you see `request_outcome_unknown`,
+check the effect before submitting again, especially for a POST.
 
 Use `nan gpu jobs isolated stop JOB_ID` to end the rental. Check
 `nan gpu jobs isolated get JOB_ID` until `stopped` or `failed` confirms

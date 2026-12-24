@@ -51,6 +51,7 @@ var (
 		"isolation_unavailable": "hosted custom execution is unavailable because the VM failed validation; check nan gpu jobs capabilities",
 		"startup_timeout":       "the disposable VM did not become ready within the 45 minute startup limit; check nan gpu jobs isolated list before retrying",
 		"execution_failed":      "the program failed during execution; check nan gpu jobs isolated get before requesting a new quote",
+		"output_limit":          "The supervisor stopped the program after cumulative stdout exceeded 1 MiB. Disable per-request logs and reserve stdout for the final result.",
 		"vm_unreachable":        "the disposable VM became unreachable; check nan gpu jobs isolated get before retrying",
 		"capacity_busy":         "no isolated GPU capacity is available right now; try again later or request a new quote",
 		"balance":               "insufficient GPU balance; check nan gpu status",

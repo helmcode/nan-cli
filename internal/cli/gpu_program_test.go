@@ -195,9 +195,38 @@ func TestGPUProgramHelp(t *testing.T) {
 			}
 			wantAll(t, action, cmd.Long, "8080", "secrets", "replay")
 			if action == "request" {
-				wantAll(t, action, cmd.Long, "application/json", "256 KiB", "1 MiB", "no redirects")
+				wantAll(t, action, cmd.Long, "application/json", "256 KiB", "1 MiB", "no redirects",
+					"per member", "API replica", "36 requests per minute", "burst of 6", "quote", "start", "2 concurrent HTTP requests")
 			} else {
 				wantAll(t, action, cmd.Long, "--mode background", "--mode http", "43200", "--continuous", "--max-hourly-micros", "--max-first-window-micros", "15 minutes", "no total cap", "no automatic replacement", "isolated stop JOB_ID")
+			}
+		})
+	}
+}
+
+func TestGPUProgramOutputLimit(t *testing.T) {
+	job := strings.Replace(programJob(httpProgram), `"status":"queued"`, `"status":"failed"`, 1)
+	job = strings.Replace(job, `"failure_code":""`, `"failure_code":"output_limit"`, 1)
+	for _, tc := range []struct{ name, args, reply string }{
+		{"get", "get " + gpuID, job},
+		{"list", "list", `{"jobs":[` + job + `]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected request %s", r.Method)
+				}
+				_, _ = io.WriteString(w, strings.Replace(tc.reply, `"failure_code"`, `"logs":"private","failure_code"`, 1))
+			}
+			args := strings.Fields("jobs isolated " + tc.args)
+			out, err := runGPU(t, "session", serve, args...)
+			if err != nil || strings.Contains(out, "private") || strings.Contains(out, "Renews every") {
+				t.Fatalf("output %q, err %v", out, err)
+			}
+			wantAll(t, tc.name, out, "output_limit", "1 MiB", "cumulative stdout", "logs")
+			out, err = runGPU(t, "session", serve, append(args, "--json")...)
+			if err != nil || !sameGPUJSON(out, tc.reply) {
+				t.Fatalf("JSON %q, err %v", out, err)
 			}
 		})
 	}
