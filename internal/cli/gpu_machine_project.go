@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -97,7 +99,7 @@ func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error 
 		}
 		scan = append(scan, block...)
 		if machineHasSecret(scan) {
-			return gpuProblem("possible_secret", "possible credentials found. Remove secrets and review all files before packing or uploading", nil)
+			return gpuProblem("possible_secret", "possible credentials in "+name+". Remove secrets and review all files before packing or uploading", nil)
 		}
 		scan = append(scan[:0], scan[max(0, len(scan)-overlap):]...)
 		if _, err := tw.Write(block); err != nil {
@@ -281,6 +283,16 @@ func (p machineProject) valid(id, digest string, size int64) bool {
 		(p.Uploaded == size || !p.Complete && p.Uploaded%api.GPUChunkSize == 0)
 }
 
+func machineUploadAuth(err error, projectID string) error {
+	if !errors.Is(err, api.ErrSessionExpired) || !validGPUID(projectID) {
+		return err
+	}
+	d := gpuFailure(err)
+	d.ProjectID = projectID
+	d.Message = "session expired. Run nan auth login for the same account, then retry the original upload with --resume " + projectID
+	return &gpuReportedError{diagnostic: d, cause: fmt.Errorf("%w. Resume the original upload for the same account with --resume %s", err, projectID)}
+}
+
 func uploadMachine(ctx context.Context, a *app, f *os.File, size int64, digest, resume string) (machineProject, error) {
 	var p machineProject
 	path := machinePath + "/projects"
@@ -343,7 +355,7 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 		}
 		caps, err := gpuMachineCaps(c.Context(), a)
 		if err != nil {
-			return err
+			return machineUploadAuth(err, resume)
 		}
 		if !*caps.Available {
 			return gpuProblem("machines_unavailable", "GPU Machines unavailable, nothing uploaded", nil)
@@ -359,7 +371,10 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 		}
 		project, err := uploadMachine(c.Context(), a, f, size, digest, resume)
 		if err != nil {
-			return err
+			if resume != "" {
+				return machineUploadAuth(err, resume)
+			}
+			return machineUploadAuth(err, project.ID)
 		}
 		if a.p.JSONMode() {
 			return a.p.JSON(project)

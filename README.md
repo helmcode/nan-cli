@@ -332,7 +332,10 @@ sensitive data out of your project.
 2. On Linux or macOS, collect the files you want to send in a fresh private
    directory. Put a nonempty `main.py` at its root. The program runs from
    `/tmp/project` and must write a nonempty result to `/tmp/output.bin`
-   (up to 512 MiB). Standard output is private and is not the result.
+   (up to 512 MiB). Only the result file is returned. The writable
+   `/tmp` mount is `noexec`. Python can read and import your source, but
+   running uploaded binaries or loading native libraries there can fail.
+   Use native dependencies already in the runtime image.
 3. Pack offline and review **every file** in the returned manifest, including
    its contents. The CLI rejects links, hidden files and some recognizable
    credentials. These checks cannot identify all private data. Packing
@@ -351,16 +354,29 @@ nan gpu machines quote PROJECT_ID --minutes 120 --json
 Keep the local plaintext archive private. Upload verifies the reviewed
 digest before transfer and requires enough local space for a private copy.
 For `upload_interrupted`, repeat the same command with `--resume PROJECT_ID`
-from the error hint. The CLI checks the uploaded byte count and continues
-at the next 8 MiB part. A completed project lasts 24 hours. Upload and quote
+from the error hint. If the session expires mid-upload, sign back in to
+the same account with `nan auth login`, then use `--resume` with the
+`project_id` from the error. The CLI checks the uploaded byte count and
+continues at the next 8 MiB part. A completed project lasts 24 hours. Upload and quote
 do not rent a GPU.
 
 Verify `sha256`, GPU, region, hourly price, maximum, duration and quote
 expiry. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
 minutes, respecting the server's `max_minutes` (120 on older versions).
-The service window includes staging and 600 seconds for collection.
-An eight-hour window leaves at most 470 minutes of execution before
-subtracting staging. The maximum hold also covers up to 45 minutes for
+The service window includes staging and a `collection_seconds` allowance
+of 780 seconds (600 on older servers). An eight-hour window with a
+13-minute allowance leaves at most 467 minutes before staging. For new
+quotes, the service budgets 8 seconds for each 8 MiB input part, counting
+partial project and checkpoint parts separately, plus 30 seconds for
+launch and at least 60 seconds of execution. A full 512 MiB project needs
+at least 24 minutes. Including a full 128 MiB checkpoint raises this to
+26 minutes. A slow transfer can still exhaust staging time.
+
+On HTTP 409 `minutes_too_short`, use the returned `min_minutes` as the
+minimum for a **new quote** and obtain fresh approval for the changed
+price. The CLI never extends the time automatically.
+
+The maximum hold also covers up to 45 minutes for
 startup and 2 minutes for release. Time from confirmed allocation through
 failure or release can be billed even if your program never starts. NaN
 absorbs costs above the approved maximum.
@@ -378,9 +394,27 @@ For unattended work, `wait` polls every 10 seconds. Set a positive local
 `--timeout` such as `30m` or `9h`. It returns one JSON record when billing
 reconciliation reaches a terminal rental status, including failed rentals.
 Require `phase=done` and an `output` manifest before downloading the result.
-Ctrl+C, a read failure or `wait_timeout` ends only the local wait. The
-machine can continue spending. Check `get` or run `wait` again with the
+After a 429 or 5xx response, `wait` retries the read after 10, 20 and
+40 seconds, bounded by the local timeout. Ctrl+C, a persistent read
+failure or `wait_timeout` ends only the local wait. The machine can
+continue spending. Check `get` or run `wait` again with the
 same ID. Only an explicit `stop` requests immediate cancellation.
+During execution the server tolerates a lost machine heartbeat for up to
+10 minutes, within the authorized deadline. This is separate from the
+CLI connection. If progress appears stale, check the last verified save
+and rental status before deciding whether to stop.
+
+Review `failure_code` before retrying or resuming.
+
+| Failure | Check before a new purchase |
+| --- | --- |
+| `time_limit` | Inspect the last confirmed checkpoint and choose a longer duration or split the work. |
+| `memory_limit` | Reduce peak memory usage, for example by lowering batch size. |
+| `nonzero_exit` | Reproduce the error locally with a small input and check imports. |
+| `output_missing` | Write and close a nonempty `/tmp/output.bin`. |
+| `output_too_large` | Keep the result at or below 512 MiB. |
+| `staging_timeout` | Shrink the inputs or allow more time to transfer them. |
+| `execution_failed` | Check compatibility with the isolated runtime, imports and temporary disk usage. |
 
 If start returns `start_outcome_unknown`, check the list for `quote_id`.
 Only replay the original quote and maximum. A new quote can incur a second
@@ -401,10 +435,14 @@ Your program must save all state needed to resume, including any optimizer
 or random generator state. The process itself is not restored.
 
 The controller collects at most 128 checkpoints or 2 GiB of checkpoint
-data per rental, whichever limit comes first. Space saves accordingly.
-Only the latest verified checkpoint is retained, for 24 hours. An updated
-local file becomes durable only after the service confirms it. Results
-also expire after 24 hours.
+data per rental, whichever limit comes first. The controller spaces
+intermediate saves and reserves room for a final save. If
+`checkpoint_limited` is true, the latest local write may exceed the size
+limit, be delayed, or fall outside the remaining intermediate budget.
+Consult `checkpoint.saved_at` and `checkpoint.sha256`. Only the latest
+confirmed checkpoint can be restored. Final collection is not guaranteed
+after host loss or cancellation. Checkpoints and results expire 24 hours
+after publication.
 
 ```bash
 nan gpu machines get MACHINE_ID --json

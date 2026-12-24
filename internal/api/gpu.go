@@ -14,7 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+var machineProjectPart = regexp.MustCompile(`^/machines/projects/[^/]+/parts/[0-9]+$`)
 
 // Dedicated GPUs use the CLI session as a bearer. The browser can revoke
 // access per session. Never fall back to a cookie or inference key.
@@ -49,7 +52,14 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if payload != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
+	client := c.http
+	if method == http.MethodPut && machineProjectPart.MatchString(path) {
+		// Leave room for the server's 40s part read limit and its reply.
+		uploader := *client
+		uploader.Timeout = 55 * time.Second
+		client = &uploader
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, unreachable(err)
 	}
@@ -130,6 +140,7 @@ func gpuError(resp *http.Response, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
 		Error         string
+		MinMinutes    int    `json:"min_minutes"`
 		ModelIssue    string `json:"model_issue"`
 		SuggestedBase string `json:"suggested_base_model"`
 		SuggestedLoRA string `json:"suggested_lora"`
@@ -140,6 +151,11 @@ func gpuError(resp *http.Response, path string) error {
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
+	if route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" && wire.MinMinutes >= 15 && wire.MinMinutes <= 480 {
+		err.GPUMinMinutes = wire.MinMinutes
+		err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", wire.MinMinutes)
+		return err
+	}
 	if strings.HasPrefix(route, "/machines/") {
 		if hint, ok := machineHints[wire.Error]; ok {
 			err.Message = hint

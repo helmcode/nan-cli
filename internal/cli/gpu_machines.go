@@ -41,6 +41,7 @@ type machineCapabilities struct {
 }
 
 type machineFile struct {
+	SavedAt   string `json:"saved_at,omitempty"`
 	ID        string `json:"id"`
 	SHA256    string `json:"sha256"`
 	Bytes     int64  `json:"bytes"`
@@ -48,22 +49,23 @@ type machineFile struct {
 }
 
 type machineRun struct {
-	ID             string       `json:"id"`
-	QuoteID        string       `json:"quote_id"`
-	ProjectID      string       `json:"project_id"`
-	SHA256         string       `json:"sha256"`
-	Status         string       `json:"status"`
-	Phase          string       `json:"phase"`
-	FailureCode    string       `json:"failure_code"`
-	CostMicros     int64        `json:"cost_micros"`
-	MaxMicros      int64        `json:"max_micros"`
-	Minutes        int          `json:"minutes"`
-	GPU            string       `json:"gpu"`
-	Region         string       `json:"region"`
-	Deadline       string       `json:"deadline,omitempty"`
-	BillingEndedAt string       `json:"billing_ended_at,omitempty"`
-	Output         *machineFile `json:"output,omitempty"`
-	Checkpoint     *machineFile `json:"checkpoint,omitempty"`
+	CheckpointLimited *bool        `json:"checkpoint_limited,omitempty"`
+	ID                string       `json:"id"`
+	QuoteID           string       `json:"quote_id"`
+	ProjectID         string       `json:"project_id"`
+	SHA256            string       `json:"sha256"`
+	Status            string       `json:"status"`
+	Phase             string       `json:"phase"`
+	FailureCode       string       `json:"failure_code"`
+	CostMicros        int64        `json:"cost_micros"`
+	MaxMicros         int64        `json:"max_micros"`
+	Minutes           int          `json:"minutes"`
+	GPU               string       `json:"gpu"`
+	Region            string       `json:"region"`
+	Deadline          string       `json:"deadline,omitempty"`
+	BillingEndedAt    string       `json:"billing_ended_at,omitempty"`
+	Output            *machineFile `json:"output,omitempty"`
+	Checkpoint        *machineFile `json:"checkpoint,omitempty"`
 }
 
 type machineQuote struct {
@@ -90,7 +92,7 @@ func machineTime(s string) bool {
 }
 
 func (f *machineFile) valid(limit int64) bool {
-	return f == nil || validGPUID(f.ID) && gpuIsolatedSHA.MatchString(f.SHA256) && f.Bytes > 0 && f.Bytes <= limit && machineTime(f.ExpiresAt)
+	return f == nil || validGPUID(f.ID) && gpuIsolatedSHA.MatchString(f.SHA256) && f.Bytes > 0 && f.Bytes <= limit && machineTime(f.ExpiresAt) && (f.SavedAt == "" || machineTime(f.SavedAt))
 }
 
 func machineLabel(s string) bool {
@@ -107,10 +109,27 @@ func (m machineRun) valid() bool {
 		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(machineMaxBytes) && m.Checkpoint.valid(machineMaxCheckpoint)
 }
 
+var machineFailureHints = map[string]string{
+	"time_limit":       "Check the last confirmed save and choose a longer duration or split the work.",
+	"memory_limit":     "Reduce peak memory use, for example by lowering the batch size.",
+	"nonzero_exit":     "Check main.py and its imports with a small local example.",
+	"output_missing":   "Write a nonempty /tmp/output.bin and close it before exiting.",
+	"output_too_large": "Reduce /tmp/output.bin to 512 MiB or less.",
+	"staging_timeout":  "Reduce input size or allow more time for staging.",
+	"execution_failed": "Check runtime compatibility, imports and temporary disk usage before requesting another rental.",
+}
+
+func (m machineRun) limited() bool { return m.CheckpointLimited != nil && *m.CheckpointLimited }
+
+const checkpointLimitWarning = "Checkpoint collection limited. Intermediate saves may be spaced out or exhausted. Only confirmed progress can be restored."
+
 func (m machineRun) render(p *Printer) {
 	p.Line(fmt.Sprintf("%s  %s %s  %s  cost %s  max %s  quote %s", m.ID, m.Status, m.Phase, m.GPU, gpuEUR(m.CostMicros), gpuEUR(m.MaxMicros), m.QuoteID))
 	if m.FailureCode != "" {
 		p.Warn("Failure: %s", m.FailureCode)
+		if hint := machineFailureHints[m.FailureCode]; hint != "" {
+			p.Note("%s", hint)
+		}
 	}
 	if m.Deadline != "" {
 		p.Line(fmt.Sprintf("Service deadline: %s", m.Deadline))
@@ -123,6 +142,12 @@ func (m machineRun) render(p *Printer) {
 	}
 	if m.Checkpoint != nil {
 		p.Line(fmt.Sprintf("Checkpoint: %d bytes, expires %s", m.Checkpoint.Bytes, m.Checkpoint.ExpiresAt))
+		if m.Checkpoint.SavedAt != "" {
+			p.Line("Saved at " + m.Checkpoint.SavedAt)
+		}
+	}
+	if m.limited() {
+		p.Warn("%s", checkpointLimitWarning)
 	}
 }
 
@@ -135,7 +160,7 @@ func (m machineRun) show(p *Printer) error {
 	if m.Status != "stopped" && m.Status != "failed" {
 		p.Note("Check nan gpu machines get %s until stopped or failed. Closing the CLI does not cancel the rental.", m.ID)
 	} else if m.Checkpoint != nil {
-		p.Note("Quote a new rental from this checkpoint with nan gpu machines quote %s --resume %s --minutes N", m.ProjectID, m.ID)
+		p.Note("Check the failure and verified progress before approving a new rental. A checkpoint restores application data only.")
 	}
 	return nil
 }
@@ -228,9 +253,13 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		req.ProjectID = args[0]
 		var q machineQuote
 		if err := a.client.GPU(c.Context(), http.MethodPost, machinePath+"/quote", req, &q); err != nil {
+			var refusal *api.Error
+			if errors.As(err, &refusal) && refusal.GPUCode == "minutes_too_short" && refusal.GPUMinMinutes <= req.Minutes {
+				return machineInvalid()
+			}
 			return err
 		}
-		if !validGPUID(q.QuoteID) || q.Runtime != machineRuntime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || q.CollectionSeconds != 600 || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		if !validGPUID(q.QuoteID) || q.Runtime != machineRuntime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || (q.CollectionSeconds != 600 && q.CollectionSeconds != 780) || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
@@ -243,7 +272,10 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			a.p.Line(fmt.Sprintf("Checkpoint SHA-256 %s", q.CheckpointSHA256))
 		}
 		a.p.Line(fmt.Sprintf("Hourly %s  maximum %s (%d EUR micros)  expires %s", gpuEUR(q.HourlyMicros), gpuEUR(q.MaxMicros), q.MaxMicros, q.ExpiresAt))
-		a.p.Line(fmt.Sprintf("At most %d seconds for execution before staging deductions. Service includes 600 seconds for collection.", q.Minutes*60-q.CollectionSeconds))
+		a.p.Line(fmt.Sprintf("At most %d seconds for execution before staging deductions. Service includes %d seconds for collection.", q.Minutes*60-q.CollectionSeconds, q.CollectionSeconds))
+		if q.CollectionSeconds == 780 {
+			a.p.Note("Planning reserves 8 seconds per input part plus 30 seconds of margin and at least 60 seconds for execution.")
+		}
 		a.p.Note("Maximum hold includes 45 min startup and 2 min release. Time from allocation to failure may be billed. NaN absorbs costs above the maximum.")
 		a.p.Note("Recovery loses changes after the last confirmed checkpoint.")
 		a.p.Note("After approval: nan gpu machines start %s --max-micros %d", q.QuoteID, q.MaxMicros)
@@ -308,25 +340,38 @@ func (g gpuCommands) machineInspect(stop bool) *cobra.Command {
 	})
 }
 
+func machineTransient(err error) bool {
+	var remote *api.Error
+	return errors.As(err, &remote) && (remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600)
+}
+
 // Waiting has no authority to buy, stop or renew a rental. Only the rental
 // status proves release. A completed program can still be collecting files.
 func waitForMachine(ctx context.Context, id string, interval time.Duration, poll func(context.Context) (machineRun, error)) (machineRun, error) {
 	hint := " Ending the wait does not cancel the rental. Check nan gpu machines get " + id + "."
+	retries := 0
 	for ctx.Err() == nil {
 		m, err := poll(ctx)
 		if ctx.Err() != nil {
 			break
 		}
-		if err != nil {
-			d := gpuFailure(err)
-			return machineRun{}, gpuProblem(d.Code, strings.TrimSuffix(d.Message, ".")+"."+hint, nil)
-		}
-		if m.Status == "stopped" || m.Status == "failed" {
+		delay := interval
+		switch {
+		case err != nil:
+			if !machineTransient(err) || retries >= 3 {
+				d := gpuFailure(err)
+				return machineRun{}, gpuProblem(d.Code, strings.TrimSuffix(d.Message, ".")+"."+hint, nil)
+			}
+			delay = min(interval<<retries, 40*time.Second)
+			retries++
+		case m.Status == "stopped" || m.Status == "failed":
 			return m, nil
+		default:
+			retries = 0
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(interval):
+		case <-time.After(delay):
 		}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -343,10 +388,33 @@ func (g gpuCommands) machineWait() *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(c.Context(), timeout)
 		defer cancel()
-		var last string
+		var last, lastSave string
+		var warned, limited bool
 		m, err := waitForMachine(ctx, args[0], 10*time.Second, func(ctx context.Context) (machineRun, error) {
 			m, err := machineRead(ctx, a, args[0], false)
-			if err == nil && !a.p.JSONMode() && m.Status != "stopped" && m.Status != "failed" && last != m.Status+"/"+m.Phase {
+			if a.p.JSONMode() {
+				return m, err
+			}
+			if err != nil {
+				if !warned && machineTransient(err) {
+					a.p.Warn("Temporary status failure. Retrying up to three reads within your timeout. The rental may still be billed.")
+					warned = true
+				}
+				return m, err
+			}
+			warned = false
+			if m.Status == "stopped" || m.Status == "failed" {
+				return m, nil
+			}
+			if m.limited() && !limited {
+				a.p.Warn("%s", checkpointLimitWarning)
+			}
+			limited = m.limited()
+			if m.Checkpoint != nil && m.Checkpoint.SavedAt != "" && m.Checkpoint.SavedAt != lastSave {
+				lastSave = m.Checkpoint.SavedAt
+				a.p.Note("Confirmed checkpoint saved at %s.", lastSave)
+			}
+			if last != m.Status+"/"+m.Phase {
 				last = m.Status + "/" + m.Phase
 				a.p.Note("Rental %s, phase %s. Ctrl+C ends the local wait only.", m.Status, m.Phase)
 			}
@@ -361,7 +429,8 @@ func (g gpuCommands) machineWait() *cobra.Command {
 	cmd.Long = `Check the rental every 10 seconds until stopped or failed. A successful wait
 returns one machine record, including failed rentals. Check phase, failure_code
 and output to determine workload success. Ctrl+C, a local timeout or a read
-error leaves the rental unchanged. Use stop separately to cancel the rental.`
+error leaves the rental unchanged. HTTP 429 or 5xx triggers at most three
+consecutive retries within your timeout. Use stop separately to cancel the rental.`
 	return cmd
 }
 

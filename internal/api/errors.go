@@ -15,6 +15,7 @@ import (
 // is described by its status.
 type Error struct {
 	GPUCode       string
+	GPUMinMinutes int
 	GPUModelIssue string
 	// Untrusted candidates. Match against the original request before suggesting a retry.
 	GPUBaseCandidate    string
