@@ -180,6 +180,12 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
 		err.Message = "run nan auth login to sign in through your browser"
+	case "invalid_revision":
+		err.Message = "invalid model revision. Use the full 40-character lowercase hexadecimal commit SHA"
+	case "revision_mismatch":
+		err.Message = "the model revision does not match the requested commit. Check the SHA before quoting again"
+	case "requests_pending":
+		err.Message = "requests are pending. The endpoint remains active and billing continues. Wait for clients to finish, then run nan gpu stop ID --if-idle again"
 	case "price_changed":
 		err.Message = "the GPU offer changed, request a new quote and review the price"
 	case "lora_unavailable":

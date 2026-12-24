@@ -405,6 +405,25 @@ nan gpu check owner/model
 nan gpu quote owner/model --minutes 15 --region Europe --json
 ```
 
+For reproducible inference, pass the same `--revision` to both commands.
+Use a full Hugging Face commit SHA with 40 lowercase hexadecimal characters.
+
+```bash
+nan gpu check owner/model --revision "$REVISION" --engine vllm --json
+nan gpu quote owner/model --revision "$REVISION" --engine vllm --minutes 15 --json
+```
+
+The pin applies to the base model. The adapter has its own `lora.revision`.
+If the server cannot confirm the selected revision, the CLI rejects the
+response before showing offers. Compare `revision` on the selected quote
+with the deployment in `nan gpu status --json`. The optional
+`inference_capabilities` object describes the API's configured profile.
+It may include an engine version or build digest, a tokenizer revision, a
+chat template SHA-256, reasoning settings and JSON schema support.
+`supported_unverified` means the profile supports the option but the
+combination still needs a live test. These fields do not attest the host.
+The optional `startup_phase` may be absent once the endpoint is ready.
+
 A quote reserves no credit. Inspect the GPU, region, expiry and total
 `max_cost_micros` before choosing an offer. One EUR is 1,000,000 micros.
 Both `check` and `quote` resolve the engine automatically. Repeat the same
@@ -465,6 +484,12 @@ nan gpu launch QUOTE_ID --max-eur 1.25
 nan gpu status --json
 nan gpu stop DEPLOYMENT_ID
 ```
+
+To avoid interrupting active inference, stop sending new requests from all
+clients and use `nan gpu stop DEPLOYMENT_ID --if-idle`. If requests remain,
+the server returns `requests_pending` (HTTP 409). Billing continues. Wait for
+those requests to finish and issue the conditional stop again. The CLI
+makes one request and never falls back to an unconditional stop.
 
 Check status until the endpoint is ready or the stop is confirmed. Send your
 dedicated inference key only to `https://api.nan.builders/dedicated/v1` with
