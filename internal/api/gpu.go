@@ -204,6 +204,8 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
 	case "runtime_unavailable":
 		err.Message = "the selected isolated runtime is unavailable, check nan gpu jobs capabilities"
+	case "program_not_ready":
+		err.Message = "the HTTP program is not ready. Check nan gpu jobs isolated get JOB_ID"
 	case "output_not_ready", "output_unavailable":
 		err.Message = "output is not available, check nan gpu jobs isolated get"
 	case "invalid_max_micros", "max_micros_required":

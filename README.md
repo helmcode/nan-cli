@@ -268,8 +268,8 @@ nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
 ```
 
 A quote does not reserve a GPU. Starting requires separate approval of
-the maximum charge. Use only non-sensitive inputs. The program runs for
-up to 70 seconds without network access or SSH.
+the spending limits. Use only non-sensitive inputs. Without `--mode`, the
+program runs for up to 70 seconds without network access or SSH.
 
 ### Prepare a Hugging Face script for an isolated job
 
@@ -308,15 +308,94 @@ using the same format as `prepare-python`.
 - Supply one UTF-8 `.py` file up to 256 KiB and optional local input up to
   1 MiB. The encoded bundle must fit within 2 MiB.
 - Other repository files, weights and dependencies are excluded. The isolated
-  Python runtime provides PyTorch and CUDA, has no network or SSH, and
-  limits execution to 70 seconds and output to 1 MiB. Scripts that need
+  Python runtime provides PyTorch and CUDA, blocks outbound access and SSH,
+  and limits output to 1 MiB. Without `--mode`, execution is limited to
+  70 seconds. Scripts that need
   runtime downloads or additional packages must be adapted first.
   This workflow does not enable `trust_remote_code` in managed inference.
 - Run `nan gpu jobs capabilities` after signing in. **Requesting an isolated
   quote uploads the entire bundle.** Only after reviewing and authorizing
   that transfer, run `nan gpu jobs isolated quote --python job.json --json`.
-  Verify the returned bundle digest and maximum cost before separately
+  Verify the returned bundle digest and spending limits before separately
   approving a paid launch.
+
+### Long-running isolated programs
+
+A Python bundle or a packed Docker application can run in the background
+or serve a private HTTP API. Use the same reviewed inputs and size limits
+as a one-shot job. **A quote uploads the bundle to NaN.** Never upload
+secrets, private keys or sensitive data. The GPU runs on an external
+disposable VM. Programs have no outbound network access or SSH. Package
+dependencies in advance. NaN offers no guarantee of physical erasure.
+
+**Exceeding 1 MiB of cumulative stdout ends the program.** This includes
+logs from the entire run. The supervisor reports `failure_code: "output_limit"`
+in `nan gpu jobs isolated get JOB_ID --json` and `nan gpu jobs isolated list --json`.
+Disable per-request logs and reserve stdout for the final result.
+A ready VM may still be starting the application. Provide a safe
+`GET /health` route and check it before sending writes.
+
+Choose `--mode background` for a worker or `--mode http` for a service that
+listens on private port 8080. Keep the Docker profile unchanged, including
+the `/app/job` entrypoint and no declared ports. A quote requires exactly
+one duration choice. Repeat the mode on start. Verify the SHA-256, runtime,
+mode, duration, region and price before approving any launch.
+
+**Fixed duration.** Choose 5 to 43200 minutes. The maximum in EUR micros
+covers startup, the chosen duration and release. One EUR is 1000000 micros.
+
+```bash
+nan gpu jobs isolated quote --python job.json --mode background --minutes 120 --json
+nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
+```
+
+**Continuous operation has no total cap.** A continuous quote has
+`minutes: 0`, `continuous: true` and `timeout_seconds: 0`. Approve the hourly
+rate from `hourly_micros` and the initial reservation from `max_micros`
+independently. The first hold includes startup, a 15 minute window and
+release. Reservations renew every 15 minutes while credit lasts. Check
+automatic top-up settings before starting. Omit `--max-micros`.
+
+```bash
+nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --mode http --continuous --json
+nan gpu jobs isolated start QUOTE_ID --mode http --continuous \
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD
+nan gpu jobs isolated get JOB_ID --json
+```
+
+For running programs, `max_micros` reports the current hold and
+`first_window_micros` reports the initial reservation. Check `funded_until`
+when present. If start returns `start_outcome_unknown`, check
+`nan gpu jobs isolated list` before another purchase. An interrupted program
+has no automatic replacement. NaN does not replay requests.
+
+#### Call a private HTTP program
+
+Wait for `ready`. Use a path starting with a single slash, up to 512 ASCII
+characters. Only letters, digits, underscores, hyphens and single slashes
+are allowed. A POST can include a UTF-8 JSON file up to 256 KiB. Never send
+secrets. No public URL, forwarded headers or redirects are needed.
+
+```bash
+nan gpu jobs isolated request JOB_ID --method GET --path /health --out health.untrusted
+nan gpu jobs isolated request JOB_ID --method POST --path /predict \
+  --input request.json --out reply.untrusted --json
+```
+
+Each API replica allows 36 requests per minute per member, with a burst of 6.
+HTTP calls share that limit with `quote` and `start`. Each replica also
+allows up to 2 concurrent HTTP requests per member. Include health checks
+when planning your request rate.
+
+The CLI saves up to 1 MiB per HTTP response in a new private file and
+prints only metadata. Treat the response as untrusted. Check `status` before
+using the file. The program may return a 4xx or 5xx response. The CLI rejects
+redirects and never retries automatically. If you see `request_outcome_unknown`,
+check the effect before submitting again, especially for a POST.
+
+Use `nan gpu jobs isolated stop JOB_ID` to end the rental. Check
+`nan gpu jobs isolated get JOB_ID` until `stopped` or `failed` confirms
+release. Startup and release are billable, including failed starts.
 
 ### Managed GPU commands
 
