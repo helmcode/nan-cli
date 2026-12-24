@@ -4,10 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +20,7 @@ import (
 	"time"
 
 	"github.com/helmcode/nan-cli/internal/api"
+	"github.com/helmcode/nan-cli/internal/session"
 )
 
 const (
@@ -558,9 +563,12 @@ func TestGPUMachineCheckpointWarnings(t *testing.T) {
 }
 
 func TestGPUMachineFailureHints(t *testing.T) {
-	for code, hint := range map[string]string{"time_limit": "duration", "memory_limit": "memory", "nonzero_exit": "main.py", "output_missing": "/tmp/output.bin", "output_too_large": "512 MiB", "staging_timeout": "staging", "execution_failed": "runtime"} {
+	for code, hint := range map[string]string{"time_limit": "duration", "memory_limit": "memory", "nonzero_exit": "main.py", "output_missing": "/tmp/output.bin", "output_too_large": "512 MiB", "staging_timeout": "staging", "execution_failed": "runtime", "collection_failed": "the result could not be saved"} {
 		record := strings.NewReplacer(`"ready"`, `"failed"`, `"running"`, `"failed"`, `"failure_code":""`, `"failure_code":"`+code+`"`).Replace(machineJSON)
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, record) }, "machines", "get", gpuID)
+		if code == "collection_failed" {
+			wantAll(t, code, out, "program finished", "last confirmed checkpoint", "Do not resume automatically")
+		}
 		if err != nil || !strings.Contains(out, hint) || strings.Contains(out, "--resume") {
 			t.Errorf("bad guidance for %s: %s %v", code, out, err)
 		}
@@ -653,6 +661,93 @@ func TestGPUMachineExpiredUploadCanResume(t *testing.T) {
 		d := gpuFailure(err)
 		if d.Status != 401 || d.Code != "session_expired" || d.ProjectID != gpuID || !strings.Contains(d.Message, "--resume "+gpuID) {
 			t.Errorf("missing project ID at %s: %+v", phase, d)
+		}
+	}
+}
+
+func TestGPUMachineWaitNetworkErrors(t *testing.T) {
+	wrap := func(err error) error {
+		return fmt.Errorf("%w: %w", api.ErrUnreachable, &url.Error{Op: "Get", URL: "private-url", Err: err})
+	}
+	for _, tc := range []struct {
+		err   error
+		retry bool
+	}{
+		{api.ErrUnreachable, true},
+		{wrap(&net.OpError{Op: "read", Err: io.EOF}), true},
+		{wrap(&net.DNSError{IsTemporary: true}), true},
+		{io.ErrUnexpectedEOF, true},
+		{&url.Error{Op: "Get", Err: context.DeadlineExceeded}, true},
+		{wrap(&net.DNSError{IsNotFound: true}), false},
+		{wrap(x509.UnknownAuthorityError{}), false},
+		{wrap(context.Canceled), false},
+		{api.ErrSessionExpired, false},
+		{api.ErrInvalidGPUResponse, false},
+		{machineInvalid(), false},
+	} {
+		calls := 0
+		_, err := waitForMachine(t.Context(), gpuID, time.Millisecond, func(context.Context) (machineRun, error) {
+			calls++
+			return machineRun{}, tc.err
+		})
+		want := 1
+		if tc.retry {
+			want = 4
+		}
+		if err == nil || calls != want || strings.Contains(err.Error(), "private-url") {
+			t.Errorf("%T: expected %d calls, got %d, error %v", tc.err, want, calls, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	_, err := waitForMachine(ctx, gpuID, time.Millisecond, func(context.Context) (machineRun, error) {
+		calls++
+		cancel()
+		return machineRun{}, api.ErrUnreachable
+	})
+	if err == nil || gpuFailure(err).Code != "wait_cancelled" || calls != 1 {
+		t.Errorf("cancellation during transport failure: %v, %d calls", err, calls)
+	}
+}
+
+func TestGPUMachineWaitReconnect(t *testing.T) {
+	for _, jsonMode := range []bool{false, true} {
+		var calls atomic.Int32
+		limited := strings.TrimSuffix(machineJSON, "}") + `,"checkpoint_limited":true}`
+		done := strings.NewReplacer(`"ready"`, `"stopped"`, `"running"`, `"done"`).Replace(limited)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != machineAPI+"/"+gpuID {
+				t.Error("wait must only read status")
+			}
+			switch calls.Add(1) {
+			case 1, 4:
+				_, _ = io.WriteString(w, limited)
+			case 2:
+				w.Header().Set("Content-Length", "100")
+				_, _ = io.WriteString(w, `{"id":`)
+			case 3:
+				_, _ = io.WriteString(w, strings.Replace(limited, "true", "false", 1))
+			default:
+				_, _ = io.WriteString(w, done)
+			}
+		}))
+		var out bytes.Buffer
+		a := &app{session: &session.Session{Token: "session"}, client: api.New("session", api.WithBaseURL(server.URL)), p: &Printer{out: &out, errOut: &out, width: 100, asJSON: jsonMode}}
+		cmd := gpuCommands(func() *app { return a }).machineWait(time.Millisecond)
+		cmd.SetArgs([]string{gpuID, "--timeout", "3s"})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		err := cmd.ExecuteContext(t.Context())
+		server.Close()
+		if err != nil || calls.Load() != 5 {
+			t.Fatalf("reconnect failed after %d calls: %v", calls.Load(), err)
+		}
+		if jsonMode {
+			if !sameGPUJSON(out.String(), done) {
+				t.Errorf("changed final JSON: %s", out.String())
+			}
+		} else if strings.Count(out.String(), "Checkpoint collection limited") != 1 || !strings.Contains(out.String(), "Retrying up to three reads") {
+			t.Errorf("unexpected notices: %s", out.String())
 		}
 	}
 }

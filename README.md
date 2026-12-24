@@ -394,8 +394,9 @@ For unattended work, `wait` polls every 10 seconds. Set a positive local
 `--timeout` such as `30m` or `9h`. It returns one JSON record when billing
 reconciliation reaches a terminal rental status, including failed rentals.
 Require `phase=done` and an `output` manifest before downloading the result.
-After a 429 or 5xx response, `wait` retries the read after 10, 20 and
-40 seconds, bounded by the local timeout. Ctrl+C, a persistent read
+After a temporary network failure or HTTP 429 or 5xx response, `wait`
+retries the read after 10, 20 and 40 seconds, bounded by the local timeout.
+It reports checkpoint limits once per local wait. Ctrl+C, a persistent read
 failure or `wait_timeout` ends only the local wait. The machine can
 continue spending. Check `get` or run `wait` again with the
 same ID. Only an explicit `stop` requests immediate cancellation.
@@ -414,6 +415,7 @@ Review `failure_code` before retrying or resuming.
 | `output_missing` | Write and close a nonempty `/tmp/output.bin`. |
 | `output_too_large` | Keep the result at or below 512 MiB. |
 | `staging_timeout` | Shrink the inputs or allow more time to transfer them. |
+| `collection_failed` | The program finished, but the result could not be saved. Check the last confirmed checkpoint. Do not resume automatically. |
 | `execution_failed` | Check compatibility with the isolated runtime, imports and temporary disk usage. |
 
 If start returns `start_outcome_unknown`, check the list for `quote_id`.

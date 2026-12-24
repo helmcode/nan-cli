@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -110,13 +111,14 @@ func (m machineRun) valid() bool {
 }
 
 var machineFailureHints = map[string]string{
-	"time_limit":       "Check the last confirmed save and choose a longer duration or split the work.",
-	"memory_limit":     "Reduce peak memory use, for example by lowering the batch size.",
-	"nonzero_exit":     "Check main.py and its imports with a small local example.",
-	"output_missing":   "Write a nonempty /tmp/output.bin and close it before exiting.",
-	"output_too_large": "Reduce /tmp/output.bin to 512 MiB or less.",
-	"staging_timeout":  "Reduce input size or allow more time for staging.",
-	"execution_failed": "Check runtime compatibility, imports and temporary disk usage before requesting another rental.",
+	"time_limit":        "Check the last confirmed save and choose a longer duration or split the work.",
+	"memory_limit":      "Reduce peak memory use, for example by lowering the batch size.",
+	"nonzero_exit":      "Check main.py and its imports with a small local example.",
+	"output_missing":    "Write a nonempty /tmp/output.bin and close it before exiting.",
+	"output_too_large":  "Reduce /tmp/output.bin to 512 MiB or less.",
+	"staging_timeout":   "Reduce input size or allow more time for staging.",
+	"collection_failed": "The program finished, but the result could not be saved. Check the last confirmed checkpoint. Do not resume automatically.",
+	"execution_failed":  "Check runtime compatibility, imports and temporary disk usage before requesting another rental.",
 }
 
 func (m machineRun) limited() bool { return m.CheckpointLimited != nil && *m.CheckpointLimited }
@@ -223,7 +225,7 @@ after the CLI disconnects. Checkpoints require support in your program.
 		}
 		return nil
 	})
-	cmd.AddCommand(caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	cmd.AddCommand(caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
 	return cmd
 }
 
@@ -342,7 +344,27 @@ func (g gpuCommands) machineInspect(stop bool) *cobra.Command {
 
 func machineTransient(err error) bool {
 	var remote *api.Error
-	return errors.As(err, &remote) && (remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600)
+	if errors.As(err, &remote) {
+		return remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return dns.IsTimeout || dns.IsTemporary
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// The API wraps all HTTP transport errors as unreachable, including
+	// certificate and protocol failures. Retry only timeouts and socket I/O.
+	var transport net.Error
+	var socket *net.OpError
+	if errors.As(err, &transport) {
+		return transport.Timeout() || errors.As(err, &socket)
+	}
+	return errors.Is(err, api.ErrUnreachable)
 }
 
 // Waiting has no authority to buy, stop or renew a rental. Only the rental
@@ -380,7 +402,7 @@ func waitForMachine(ctx context.Context, id string, interval time.Duration, poll
 	return machineRun{}, gpuProblem("wait_cancelled", "Local wait interrupted."+hint, nil)
 }
 
-func (g gpuCommands) machineWait() *cobra.Command {
+func (g gpuCommands) machineWait(interval time.Duration) *cobra.Command {
 	var timeout time.Duration
 	cmd := g.command("wait MACHINE_ID", "Wait for confirmed release without changing the rental", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if timeout <= 0 {
@@ -389,10 +411,10 @@ func (g gpuCommands) machineWait() *cobra.Command {
 		ctx, cancel := context.WithTimeout(c.Context(), timeout)
 		defer cancel()
 		var last, lastSave string
-		var warned, limited bool
-		m, err := waitForMachine(ctx, args[0], 10*time.Second, func(ctx context.Context) (machineRun, error) {
+		var warned, checkpointWarned bool
+		m, err := waitForMachine(ctx, args[0], interval, func(ctx context.Context) (machineRun, error) {
 			m, err := machineRead(ctx, a, args[0], false)
-			if a.p.JSONMode() {
+			if a.p.JSONMode() || ctx.Err() != nil {
 				return m, err
 			}
 			if err != nil {
@@ -406,10 +428,10 @@ func (g gpuCommands) machineWait() *cobra.Command {
 			if m.Status == "stopped" || m.Status == "failed" {
 				return m, nil
 			}
-			if m.limited() && !limited {
+			if m.limited() && !checkpointWarned {
 				a.p.Warn("%s", checkpointLimitWarning)
+				checkpointWarned = true
 			}
-			limited = m.limited()
 			if m.Checkpoint != nil && m.Checkpoint.SavedAt != "" && m.Checkpoint.SavedAt != lastSave {
 				lastSave = m.Checkpoint.SavedAt
 				a.p.Note("Confirmed checkpoint saved at %s.", lastSave)
@@ -423,14 +445,19 @@ func (g gpuCommands) machineWait() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if checkpointWarned {
+			// Suppress the duplicate in the human summary. JSON skips progress.
+			m.CheckpointLimited = nil
+		}
 		return m.show(a.p)
 	})
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "required local wait limit, such as 30m or 9h")
 	cmd.Long = `Check the rental every 10 seconds until stopped or failed. A successful wait
 returns one machine record, including failed rentals. Check phase, failure_code
 and output to determine workload success. Ctrl+C, a local timeout or a read
-error leaves the rental unchanged. HTTP 429 or 5xx triggers at most three
-consecutive retries within your timeout. Use stop separately to cancel the rental.`
+error leaves the rental unchanged. Temporary connection failures and HTTP
+429 or 5xx responses trigger up to three consecutive retries within your timeout.
+Use stop separately to cancel the rental.`
 	return cmd
 }
 
