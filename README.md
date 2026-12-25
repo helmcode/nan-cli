@@ -203,7 +203,7 @@ any file. Never pass the key itself as an argument.
 ## Dedicated GPUs
 
 To run a multi-file PyTorch project after you disconnect, see
-[GPU Machines](#gpu-machines) (limited pilot). You can
+[GPU Machines](#gpu-machines). You can
 [test checkpoint recovery locally](#reproducible-pytorch-project) or
 [delegate the preparation to your agent](#delegate-to-an-agent) without
 renting a GPU.
@@ -327,22 +327,22 @@ using the same format as `prepare-python`.
 
 ### GPU Machines
 
-**GPU Machines is in a limited pilot.** The [community guide](https://nan.builders/docs/dedicated-gpu-machines),
-agent skill and offline tools are public. Use NaN CLI 0.2.33 or later
-(`nan --version`). Only enabled accounts can upload projects, request
-quotes and start rentals.
+Use NaN CLI 0.2.33 or later (`nan --version`). The
+[community guide](https://nan.builders/docs/dedicated-gpu-machines)
+walks through a complete run, from a local recovery test to the final download.
 
 Use Machines to train a small model, score batches of data or run a
 simulation in blocks. Your PyTorch project keeps running after you close
-the terminal. The pilot selects one on-demand RTX 3090 or RTX 4090 from
+the terminal. NaN selects one on-demand RTX 3090 or RTX 4090 from
 available inventory. The program has no network access or SSH. An external
 host can read the project, checkpoints and results. Keep credentials and
 sensitive data out of the project.
 
 #### Delegate to an agent
 
-[Install the nan-gpu skill](https://github.com/helmcode/community-skills#nan-gpu)
-where your agent can run the CLI. Start with an offline request like this.
+You can delegate to any agent that can run the CLI in a terminal.
+[Set up the nan-gpu skill](https://github.com/helmcode/community-skills#nan-gpu)
+in your project and start with an offline request.
 
 > Use nan-gpu to prepare ./experiment for GPU Machines. Split the work into
 > batches and save progress after each batch. Write a small CPU test that

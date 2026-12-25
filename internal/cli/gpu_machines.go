@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -342,33 +341,6 @@ func (g gpuCommands) machineInspect(stop bool) *cobra.Command {
 	})
 }
 
-func machineTransient(err error) bool {
-	var remote *api.Error
-	if errors.As(err, &remote) {
-		return remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600
-	}
-	if errors.Is(err, context.Canceled) {
-		return false
-	}
-	var dns *net.DNSError
-	if errors.As(err, &dns) {
-		// macOS can report a lost connection as a missing DNS record.
-		// Only the bounded read-only wait loop calls this helper.
-		return dns.IsTimeout || dns.IsTemporary || dns.IsNotFound
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	// The API wraps all HTTP transport errors as unreachable, including
-	// certificate and protocol failures. Retry only timeouts and socket I/O.
-	var transport net.Error
-	var socket *net.OpError
-	if errors.As(err, &transport) {
-		return transport.Timeout() || errors.As(err, &socket)
-	}
-	return errors.Is(err, api.ErrUnreachable)
-}
-
 // Waiting has no authority to buy, stop or renew a rental. Only the rental
 // status proves release. A completed program can still be collecting files.
 func waitForMachine(ctx context.Context, id string, interval time.Duration, poll func(context.Context) (machineRun, error)) (machineRun, error) {
@@ -382,7 +354,7 @@ func waitForMachine(ctx context.Context, id string, interval time.Duration, poll
 		delay := interval
 		switch {
 		case err != nil:
-			if !machineTransient(err) || retries >= 3 {
+			if !api.MachineReadTransient(err) || retries >= 3 {
 				d := gpuFailure(err)
 				return machineRun{}, gpuProblem(d.Code, strings.TrimSuffix(d.Message, ".")+"."+hint, nil)
 			}
@@ -420,7 +392,7 @@ func (g gpuCommands) machineWait(interval time.Duration) *cobra.Command {
 				return m, err
 			}
 			if err != nil {
-				if !warned && machineTransient(err) {
+				if !warned && api.MachineReadTransient(err) {
 					a.p.Warn("Temporary status failure. Retrying up to three reads within your timeout. The rental may still be billed.")
 					warned = true
 				}

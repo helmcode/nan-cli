@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -183,6 +184,9 @@ func gpuError(resp *http.Response, method, path string) error {
 	decoder.UseNumber()
 	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		err.retryAfter = resp.Header.Get("Retry-After")
+	}
 	route, _, _ := strings.Cut(path, "?")
 	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
 		number, _ := wire.MinMinutes.(json.Number)
@@ -401,17 +405,26 @@ func (c *Client) GPUArtifact(ctx context.Context, id string, size int64, dst io.
 	return nil
 }
 
-func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, want int64) error {
+func (c *Client) openGPUPart(ctx context.Context, path string) (io.ReadCloser, error) {
 	resp, err := c.gpuRequest(ctx, http.MethodGet, path, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/octet-stream" || resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, errors.New("expected a binary response")
+	}
+	return resp.Body, nil
+}
+
+func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, want int64) error {
+	body, err := c.openGPUPart(ctx, path)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || media != "application/octet-stream" || resp.StatusCode != http.StatusOK {
-		return errors.New("expected a binary response")
-	}
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, want+1))
+	defer func() { _ = body.Close() }()
+	n, err := io.Copy(dst, io.LimitReader(body, want+1))
 	if err != nil {
 		return err
 	}
@@ -421,19 +434,138 @@ func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, wa
 	return nil
 }
 
+// MachineReadTransient identifies retryable failures of read-only operations.
+// A failed write may have taken effect and must never use this policy.
+func MachineReadTransient(err error) bool {
+	var remote *Error
+	if errors.As(err, &remote) {
+		return remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		// macOS can report a lost connection as a missing DNS record.
+		return dns.IsTimeout || dns.IsTemporary || dns.IsNotFound
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// The API wraps all HTTP transport errors as unreachable, including
+	// certificate and protocol failures. Retry only timeouts and socket I/O.
+	var transport net.Error
+	var socket *net.OpError
+	if errors.As(err, &transport) {
+		return transport.Timeout() || errors.As(err, &socket)
+	}
+	return errors.Is(err, ErrUnreachable)
+}
+
 // GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
 // silently replace the one selected at the start of this download.
 func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int64, dst io.Writer) error {
 	if size <= 0 || size > 512<<20 {
 		return ErrInvalidGPUResponse
 	}
+	// Scope the longer timeout to each file part. Preserve the shared
+	// transport, redirect policy, caller deadline and ordinary JSON timeouts.
+	downloader := *c
+	client := *c.http
+	client.Timeout = 2 * time.Minute
+	downloader.http = &client
+
+	// Hold one complete chunk plus an overrun sentinel. A partial response
+	// must not reach the destination or its digest before a successful retry.
+	buf := make([]byte, min(size, GPUChunkSize)+1)
 	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
 	for part := 0; size > 0; part++ {
 		want := min(size, GPUChunkSize)
-		if err := c.copyGPUPart(ctx, prefix+strconv.Itoa(part), dst, want); err != nil {
+		if err := downloader.machinePart(ctx, prefix+strconv.Itoa(part), buf[:want+1]); err != nil {
 			return err
+		}
+		n, err := dst.Write(buf[:want])
+		if err != nil {
+			return err
+		}
+		if int64(n) != want {
+			return io.ErrShortWrite
 		}
 		size -= want
 	}
 	return nil
+}
+
+func (c *Client) machinePart(ctx context.Context, path string, buf []byte) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := c.readMachinePart(ctx, path, buf)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || attempt >= 2 || !MachineReadTransient(err) {
+			return err
+		}
+		delay := time.Second << attempt
+		var remote *Error
+		if errors.As(err, &remote) && remote.retryAfter != "" {
+			delay = max(delay, machineRetryAfter(remote.retryAfter, c.now()))
+			// Don't let an untrusted header keep a transfer waiting indefinitely
+			// or resend a request sooner than the server permits.
+			if delay > c.http.Timeout {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.after(delay):
+		}
+	}
+}
+
+func machineRetryAfter(header string, now time.Time) time.Duration {
+	// Saturate at uint32 seconds to avoid overflowing a time.Duration.
+	if seconds, err := strconv.ParseUint(header, 10, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return at.Sub(now)
+	}
+	return 0
+}
+
+func (c *Client) readMachinePart(ctx context.Context, path string, buf []byte) error {
+	body, err := c.openGPUPart(ctx, path)
+	if err != nil {
+		var remote *Error
+		if errors.As(err, &remote) && (remote.Status == http.StatusNotFound || remote.Status == http.StatusGone) {
+			remote.Message = "machine file unavailable. It may have expired or a newer checkpoint replaced it. Check nan gpu machines get MACHINE_ID before downloading again"
+		}
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	// Require clean EOF after the expected bytes. ReadFull into the entire
+	// buffer would conflate a missing trailer with a clean end of payload.
+	for len(buf) > 0 {
+		n, readErr := body.Read(buf)
+		buf = buf[n:]
+		if len(buf) == 0 {
+			return ErrInvalidGPUResponse
+		}
+		if readErr == io.EOF {
+			if len(buf) == 1 {
+				return nil
+			}
+			return io.ErrUnexpectedEOF
+		}
+		if readErr != nil {
+			// A reset after valid response headers interrupts the part even
+			// when the transport's stream error has no public Go type.
+			return fmt.Errorf("%w: %w", io.ErrUnexpectedEOF, readErr)
+		}
+	}
+	return ErrInvalidGPUResponse
 }
