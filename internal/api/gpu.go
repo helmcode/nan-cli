@@ -278,8 +278,10 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
 	case "runtime_unavailable":
 		err.Message = "the selected isolated runtime is unavailable, check nan gpu jobs capabilities"
+	case "program_logs_unavailable":
+		err.Message = "program logs are unavailable. Check nan gpu jobs isolated get JOB_ID"
 	case "program_not_ready":
-		err.Message = "the HTTP program is not ready. Check nan gpu jobs isolated get JOB_ID"
+		err.Message = "the program is not ready. Check nan gpu jobs isolated get JOB_ID"
 	case "output_not_ready", "output_unavailable":
 		err.Message = "output is not available, check nan gpu jobs isolated get"
 	case "invalid_max_micros", "max_micros_required":
@@ -310,9 +312,15 @@ func gpuError(resp *http.Response, method, path string) error {
 		if resp.StatusCode == http.StatusConflict {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
+	case "persistent_consent_required":
+		err.Message = "the recovery policy must match the quote. Review paid replacements with no total cap before authorizing --persistent-recovery"
 	case "continuous_consent_required":
 		err.Message = "review automatic renewals and replacements before authorizing --continuous with both spending limits and no total cap"
 	case "spend_limit_required":
+		if route == "/jobs/isolated/start" {
+			err.Message = "match the quoted mode and recovery policy (--recover and --persistent-recovery only if approved). Check --max-micros for fixed runs or --max-hourly-micros and --max-first-window-micros for --continuous"
+			break
+		}
 		err.Message = "check --max-eur for a fixed duration or both --max-hourly-eur and --max-first-window-eur for --continuous. Request a quote within your approved budget"
 	case "insufficient_balance":
 		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"

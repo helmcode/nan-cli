@@ -118,10 +118,12 @@ up to 2 concurrent HTTP requests per member.
 
 The CLI makes one request with no redirects or automatic replay. It saves
 up to 1 MiB per response to a new private file without printing the body.
-Keep cumulative program stdout, including logs, within its own 1 MiB limit.
+Use nan gpu jobs isolated logs JOB_ID --out NEW_FILE for recent stdout.
 Check the HTTP status, including 4xx or 5xx, before using the file.
-After VM loss, follow replacement_id with isolated get. Check GET /health
-on the new job ID before sending writes. Never replay a POST with an unknown
+The root job ID (program_id in isolated get) stays stable and routes to
+the current HTTP program after replacement. Other job IDs target only that specific rental. Follow
+replacement_id with isolated get to inspect individual rentals.
+Check GET /health before sending writes. Never replay a POST with an unknown
 outcome. Verify its effect first. This command does not stop billing.`
 	cmd.Example = `  nan gpu jobs isolated request JOB_ID --method GET --path /health --out health.untrusted
   nan gpu jobs isolated request JOB_ID --method POST --path /predict --input input.json --out result.untrusted`

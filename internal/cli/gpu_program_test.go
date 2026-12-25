@@ -64,7 +64,7 @@ func TestGPUProgramQuote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantAll(t, tc.name, out, "nan gpu "+tc.start, "startup", "release", "no automatic replacement", "1 MiB", "stdout", "ends the program")
+			wantAll(t, tc.name, out, "nan gpu "+tc.start, "startup", "release", "no automatic replacement", "last 1 MiB", "stdout", "isolated logs")
 			if strings.Contains(out, "70 seconds") {
 				t.Fatal(out)
 			}
@@ -204,7 +204,10 @@ func TestGPUProgramHelp(t *testing.T) {
 			if err != nil || cmd == nil || cmd.Name() != action {
 				t.Fatalf("missing operation %v", err)
 			}
-			wantAll(t, action, cmd.Long, "8080", "secrets", "replay")
+			wantAll(t, action, cmd.Long, "8080", "secrets", "replay", "isolated logs")
+			if strings.Contains(cmd.Long, "cumulative") {
+				t.Fatal("obsolete stdout limit")
+			}
 			if action == "request" {
 				wantAll(t, action, cmd.Long, "application/json", "256 KiB", "1 MiB", "no redirects",
 					"per member", "API replica", "36 requests per minute", "burst of 6", "quote", "start", "2 concurrent HTTP requests")
@@ -234,7 +237,7 @@ func TestGPUProgramOutputLimit(t *testing.T) {
 			if err != nil || strings.Contains(out, "private") || strings.Contains(out, "Renews every") {
 				t.Fatalf("output %q, err %v", out, err)
 			}
-			wantAll(t, tc.name, out, "output_limit", "1 MiB", "cumulative stdout", "logs")
+			wantAll(t, tc.name, out, "output_limit", "1 MiB", "stdout", "logs")
 			out, err = runGPU(t, "session", serve, append(args, "--json")...)
 			if err != nil || !sameGPUJSON(out, tc.reply) {
 				t.Fatalf("JSON %q, err %v", out, err)

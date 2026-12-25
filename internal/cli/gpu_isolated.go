@@ -51,7 +51,7 @@ var (
 		"isolation_unavailable": "hosted custom execution is unavailable because the VM failed validation; check nan gpu jobs capabilities",
 		"startup_timeout":       "the disposable VM did not become ready within the 45 minute startup limit; check nan gpu jobs isolated list before retrying",
 		"execution_failed":      "the program failed during execution; check nan gpu jobs isolated get before requesting a new quote",
-		"output_limit":          "The supervisor stopped the program after cumulative stdout exceeded 1 MiB. Disable per-request logs and reserve stdout for the final result.",
+		"output_limit":          "The supervisor reported an output limit. Older programs stop after 1 MiB of cumulative stdout, including logs.",
 		"vm_unreachable":        "the disposable VM became unreachable; check nan gpu jobs isolated get before retrying",
 		"capacity_busy":         "no isolated GPU capacity is available right now; try again later or request a new quote",
 		"balance":               "insufficient GPU balance; check nan gpu status",
@@ -60,12 +60,13 @@ var (
 )
 
 type gpuIsolatedQuoteRequest struct {
-	Recovery  string `json:"recovery,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	Minutes   *int   `json:"minutes,omitempty"`
-	Runtime   string `json:"runtime"`
-	BundleB64 string `json:"bundle_b64"`
-	SHA256    string `json:"sha256"`
+	PersistentRecovery bool   `json:"persistent_recovery,omitempty"`
+	Recovery           string `json:"recovery,omitempty"`
+	Mode               string `json:"mode,omitempty"`
+	Minutes            *int   `json:"minutes,omitempty"`
+	Runtime            string `json:"runtime"`
+	BundleB64          string `json:"bundle_b64"`
+	SHA256             string `json:"sha256"`
 }
 
 type gpuIsolatedQuote struct {
@@ -83,22 +84,24 @@ type gpuIsolatedQuote struct {
 
 type gpuIsolatedJob struct {
 	gpuIsolatedProgram
-	CheckpointAt      string `json:"checkpoint_at,omitempty"`
-	RecoveryAttempts  *int   `json:"recovery_attempts,omitempty"`
-	PreviousID        string `json:"previous_id,omitempty"`
-	ReplacementID     string `json:"replacement_id,omitempty"`
-	HourlyMicros      int64  `json:"hourly_micros,omitempty"`
-	FirstWindowMicros int64  `json:"first_window_micros,omitempty"`
-	FundedUntil       string `json:"funded_until,omitempty"`
-	ID                string `json:"id"`
-	QuoteID           string `json:"quote_id"`
-	Runtime           string `json:"runtime"`
-	SHA256            string `json:"sha256"`
-	Status            string `json:"status"`
-	FailureCode       string `json:"failure_code"`
-	CostMicros        int64  `json:"cost_micros"`
-	MaxMicros         int64  `json:"max_micros"`
-	OutputReady       bool   `json:"output_ready"`
+	ProgramID         *string `json:"program_id,omitempty"`
+	RecoveryRetryAt   string  `json:"recovery_retry_at,omitempty"`
+	CheckpointAt      string  `json:"checkpoint_at,omitempty"`
+	RecoveryAttempts  *int    `json:"recovery_attempts,omitempty"`
+	PreviousID        string  `json:"previous_id,omitempty"`
+	ReplacementID     string  `json:"replacement_id,omitempty"`
+	HourlyMicros      int64   `json:"hourly_micros,omitempty"`
+	FirstWindowMicros int64   `json:"first_window_micros,omitempty"`
+	FundedUntil       string  `json:"funded_until,omitempty"`
+	ID                string  `json:"id"`
+	QuoteID           string  `json:"quote_id"`
+	Runtime           string  `json:"runtime"`
+	SHA256            string  `json:"sha256"`
+	Status            string  `json:"status"`
+	FailureCode       string  `json:"failure_code"`
+	CostMicros        int64   `json:"cost_micros"`
+	MaxMicros         int64   `json:"max_micros"`
+	OutputReady       bool    `json:"output_ready"`
 }
 
 type gpuIsolatedJobList struct {
@@ -106,8 +109,8 @@ type gpuIsolatedJobList struct {
 }
 
 type gpuIsolatedOutputResponse struct {
-	OutputB64 string `json:"output_b64"`
-	SHA256    string `json:"sha256"`
+	OutputB64 *string `json:"output_b64"`
+	SHA256    string  `json:"sha256"`
 }
 
 func gpuIsolatedError(err error) error {
@@ -149,6 +152,7 @@ automatically.
 		g.isolatedGet(),
 		g.isolatedStop(),
 		g.isolatedOutput(),
+		g.isolatedLogs(),
 		g.isolatedRequest(),
 	)
 	return isolated
@@ -203,9 +207,10 @@ func (g gpuCommands) isolatedQuote() *cobra.Command {
 		hash := hex.EncodeToString(sum[:])
 		request := gpuIsolatedQuoteRequest{
 			Mode: program.Mode, Minutes: program.Minutes, Recovery: program.Recovery,
-			Runtime:   runtimeName,
-			BundleB64: base64.StdEncoding.EncodeToString(payload),
-			SHA256:    hash,
+			PersistentRecovery: program.PersistentRecovery,
+			Runtime:            runtimeName,
+			BundleB64:          base64.StdEncoding.EncodeToString(payload),
+			SHA256:             hash,
 		}
 		var quote gpuIsolatedQuote
 		if err := a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedQuotePath, request, &quote); err != nil {
@@ -248,7 +253,7 @@ untrusted bytes and is never rendered. No automatic retry charges.
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated quote --python bundle.json --json
   nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
-  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --recover --json
+  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --recover --persistent-recovery --json
   nan gpu jobs isolated quote --python bundle.json --mode background --minutes 120 --json`
 	return cmd
 }
@@ -462,7 +467,7 @@ Failed one-shot attempts never retry automatically.
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated start QUOTE_ID --max-micros APPROVED_MICROS --json
   nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
-  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD`
+  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --persistent-recovery --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD`
 	return cmd
 }
 
@@ -503,6 +508,21 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		p.Note("This rental has a replacement. Follow nan gpu jobs isolated get %s through the last job to check charges and release.", job.ReplacementID)
 		return
 	}
+	if job.PersistentRecovery && job.Status == "stopping" {
+		switch job.FailureCode {
+		case "interrupted", "execution_failed", "startup_timeout":
+			if job.CheckpointAt == "" {
+				if job.FailureCode != "startup_timeout" {
+					p.Note("NaN will not restart the program without a confirmed checkpoint. Check nan gpu jobs isolated get %s for release.", job.ID)
+					return
+				}
+				p.Note("%s", persistentFirstStart)
+			}
+			p.Note("%s", persistentWindow)
+			p.Note("Check nan gpu jobs isolated get %s for a replacement or cancel with nan gpu jobs isolated stop %s.", job.ID, job.ID)
+			return
+		}
+	}
 	if job.FailureCode == "interrupted" {
 		job.interruptedProgramNote(p)
 		return
@@ -510,6 +530,8 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 	if job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping" {
 		p.Note("Renews every 15 minutes while credit lasts, with no total cap. End with nan gpu jobs isolated stop %s.", job.ID)
 		switch {
+		case job.PersistentRecovery:
+			p.Note("%s", persistentProgramNotice)
 		case job.RecoveryAttempts != nil && *job.RecoveryAttempts == 3:
 			p.Note("The chain has reached its replacement limit. Further VM loss ends the program.")
 		case job.Recovery != "":
@@ -519,7 +541,7 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		}
 	}
 	if job.Recovery != "" && job.FailureCode == "output_limit" {
-		p.Note("Keep ordinary stdout within 1 MiB total and checkpoint lines within a 1 MiB burst and 1 MiB per second.")
+		p.Note("Space out checkpoint lines. Their budget refills at 1 MiB per second, separate from ordinary stdout.")
 		return
 	}
 	if hint := gpuIsolatedFailureHints[job.FailureCode]; hint != "" {
@@ -584,6 +606,9 @@ func (g gpuCommands) isolatedGet() *cobra.Command {
 the job output. Use nan gpu jobs isolated output JOB_ID --out NEW_FILE to save
 the result bytes as a new private file. For checkpoint recovery, follow
 replacement_id to each new rental and previous_id to its predecessor.
+When present, program_id is the stable root job ID for HTTP and logs.
+For persistent recovery, recovery_retry_at shows when NaN may retry.
+Use nan gpu jobs isolated logs JOB_ID --out NEW_FILE to save recent stdout.
 Charges and release status apply to each rental separately. ` + gpuIsolatedReleaseDisclosure
 	cmd.Example = "  nan gpu jobs isolated get JOB_ID --json"
 	return cmd
@@ -604,7 +629,7 @@ func (g gpuCommands) isolatedStop() *cobra.Command {
 		}
 		a.p.Line(isolatedJobLine(job))
 		// An accepted stop cancels replacement search even while release is pending.
-		if job.Status != "stopping" || job.FailureCode != "interrupted" || job.ReplacementID != "" {
+		if job.Status != "stopping" || (!job.PersistentRecovery && job.FailureCode != "interrupted") || job.ReplacementID != "" {
 			isolatedJobNotes(a.p, job)
 		}
 		if job.ReplacementID != "" {
@@ -634,18 +659,10 @@ func (g gpuCommands) isolatedOutput() *cobra.Command {
 			if err := a.client.GPU(c.Context(), http.MethodGet, gpuIsolatedListPath+"/"+args[0]+"/output", nil, &response); err != nil {
 				return gpuIsolatedError(err)
 			}
-			data, hash, err := decodeIsolatedOutput(response)
-			if err != nil {
-				return err
-			}
-			if err := f.Chmod(0o600); err != nil {
-				return gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
-			}
-			if _, err := f.Write(data); err != nil {
-				return gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
-			}
-			size, digest = len(data), hash
-			return nil
+			digest = response.SHA256
+			var err error
+			size, err = saveIsolatedBytes(f, response.OutputB64, digest, gpuIsolatedOutputLimit)
+			return err
 		})
 		if err != nil {
 			return err
@@ -660,7 +677,8 @@ func (g gpuCommands) isolatedOutput() *cobra.Command {
 	cmd.Flags().StringVar(&out, "out", "", "required new file for the verified result bytes")
 	cmd.Long = `Download the verified result bytes of a finished isolated job that has
 output_ready:true into a new private file of mode 0600. The file holds the
-program's stdout bytes, including the trailing newline. In checkpoint mode,
+program's stdout bytes, including the trailing newline. Long-running programs
+retain only the last 1 MiB of ordinary stdout. In checkpoint mode,
 the supervisor removes checkpoint lines from the result. The response is
 checked for canonical base64, a matching lowercase SHA-256 digest and at most
 1 MiB decoded. The result is untrusted bytes and is never rendered, executed
@@ -669,21 +687,24 @@ or extracted. Existing files are never overwritten.`
 	return cmd
 }
 
-func decodeIsolatedOutput(response gpuIsolatedOutputResponse) ([]byte, string, error) {
-	fail := func() ([]byte, string, error) {
-		return nil, "", gpuProblem("invalid_response", "could not verify the isolated output response", nil)
+func saveIsolatedBytes(f *os.File, encoded *string, digest string, limit int) (int, error) {
+	invalid := gpuProblem("invalid_response", "could not verify the isolated output response", nil)
+	if encoded == nil || !gpuIsolatedSHA.MatchString(digest) || len(*encoded) > base64.StdEncoding.EncodedLen(limit) {
+		return 0, invalid
 	}
-	if !gpuIsolatedSHA.MatchString(response.SHA256) || len(response.OutputB64) > base64.StdEncoding.EncodedLen(gpuIsolatedOutputLimit) {
-		return fail()
-	}
-	data, err := base64.StdEncoding.DecodeString(response.OutputB64)
-	if err != nil || len(data) > gpuIsolatedOutputLimit || base64.StdEncoding.EncodeToString(data) != response.OutputB64 {
-		return fail()
+	data, err := base64.StdEncoding.DecodeString(*encoded)
+	if err != nil || len(data) > limit || base64.StdEncoding.EncodeToString(data) != *encoded {
+		return 0, invalid
 	}
 	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
-	if hash != response.SHA256 {
-		return fail()
+	if hex.EncodeToString(sum[:]) != digest {
+		return 0, invalid
 	}
-	return data, hash, nil
+	if err := f.Chmod(0o600); err != nil {
+		return 0, gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
+	}
+	if _, err := f.Write(data); err != nil {
+		return 0, gpuProblem("output_not_saved", "could not save the output to the requested new file", nil)
+	}
+	return len(data), nil
 }

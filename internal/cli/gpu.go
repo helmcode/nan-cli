@@ -43,7 +43,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 		return gpuQuery(c.Context(), a, "", nil)
 	})
 	status.Long = status.Short + ".\n\n" + continuousHelp
-	cmd.AddCommand(status, g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
+	cmd.AddCommand(status, g.incidents(), g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
 	return cmd
 }
 
@@ -76,7 +76,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "download", "create", "publish", "enable", "cancel", "start", "output", "checkpoint", "upload", "wait", "stop", "request":
+		case "launch", "download", "create", "publish", "enable", "cancel", "start", "output", "logs", "checkpoint", "upload", "wait", "stop", "request":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)
@@ -117,6 +117,7 @@ type gpuQuote struct {
 	TextOnly             bool        `json:"text_only,omitempty"`
 	Minutes              *int        `json:"minutes,omitempty"`
 	Recovery             string      `json:"recovery,omitempty"`
+	PersistentRecovery   bool        `json:"persistent_recovery,omitempty"`
 	Currency             string      `json:"currency,omitempty"`
 	Billing              string      `json:"billing_mode,omitempty"`
 	Region               string      `json:"region,omitempty"`
@@ -239,6 +240,9 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		if !quote {
 			return engineGuidance(gpuQuery(c.Context(), a, "/model-info", q))
 		}
+		if err := validateInferenceRecovery(c, continuous, q.PersistentRecovery); err != nil {
+			return err
+		}
 		if continuous {
 			if c.Flags().Changed("minutes") || c.Flags().Changed("spot") {
 				return gpuInvalid("--continuous cannot be combined with --minutes or --spot")
@@ -259,8 +263,10 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	cmd.Flags().BoolVar(&q.TextOnly, "text-only", false, "disable image inputs")
 	if quote {
 		q.flags(cmd)
+		cmd.Example = "  nan gpu quote owner/model --continuous --persistent-recovery --json"
 		cmd.Long += "\n\nChoose --minutes or --continuous. Spot requires --minutes.\n" + continuousHelp
 		cmd.Flags().Lookup("minutes").Usage = "time limit in minutes (5 to 120), required unless --continuous"
+		cmd.Flags().BoolVar(&q.PersistentRecovery, "persistent-recovery", false, persistentInferenceFlag)
 		cmd.Flags().BoolVar(&continuous, "continuous", false, "quote renewable on-demand inference with automatic replacement and no total cap")
 		cmd.Flags().IntVar(&q.Context, "context-length", 0, "context length in tokens")
 		cmd.Flags().IntVar(&q.Sequences, "max-sequences", 0, "maximum concurrent sequences")
@@ -307,8 +313,10 @@ func (g gpuCommands) launch(job bool) *cobra.Command {
 	})
 	cmd.Flags().StringVar(&eur, "max-eur", "", "required maximum total cost in EUR including startup and release")
 	if !job {
+		cmd.Example = "  nan gpu launch QUOTE_ID --continuous --persistent-recovery --max-hourly-eur HOURLY --max-first-window-eur FIRST_HOLD"
 		cmd.Long = cmd.Short + ".\nUse --max-eur for a fixed duration. For continuous inference, supply\n--continuous, --max-hourly-eur and --max-first-window-eur together.\n\n" + continuousHelp
 		cmd.Flags().Lookup("max-eur").Usage = "maximum total EUR including startup and release, required for fixed duration"
+		cmd.Flags().BoolVar(&in.PersistentRecovery, "persistent-recovery", false, persistentInferenceFlag)
 		cmd.Flags().BoolVar(&in.Continuous, "continuous", false, "authorize automatic renewals and replacements with no total cap")
 		cmd.Flags().StringVar(&hourly, "max-hourly-eur", "", "maximum EUR/hour for continuous inference and replacements")
 		cmd.Flags().StringVar(&first, "max-first-window-eur", "", "maximum EUR for the initial hold only, including startup and release")
@@ -398,6 +406,8 @@ type gpuViewData struct {
 	FirstWindow                    int64  `json:"first_window_cost_micros"`
 	DemandCap                      int64  `json:"demand_cap_micros"`
 	RecoveryAttempts               int    `json:"recovery_attempts"`
+	PersistentRecovery             bool   `json:"persistent_recovery"`
+	RecoveryRetryAt                string `json:"recovery_retry_at"`
 	Recovering                     bool
 	Consent                        bool     `json:"requires_consent"`
 	Reasons                        []string `json:"compatibility_reasons"`
@@ -554,7 +564,7 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 				}
 			}
 			if request, ok := body.(gpuQuote); ok && request.Recovery == "continuous" {
-				if !validGPUID(q.ID) || !q.continuousTerms() || q.FirstWindow != q.MaxCost || q.Revision != r.Quotes[0].Revision {
+				if !validGPUID(q.ID) || !q.continuousTerms() || q.PersistentRecovery != request.PersistentRecovery || q.FirstWindow != q.MaxCost || q.Revision != r.Quotes[0].Revision {
 					return gpuProblem("continuous_quote_mismatch", "the server did not confirm consistent continuous inference terms. Request a fresh quote", nil)
 				}
 			} else if !validGPUID(q.ID) || q.MaxCost <= 0 || !q.capped() {
@@ -626,7 +636,7 @@ func gpuPublicField(field string) bool {
 		"generation_config", "scheduling_policy", "cost_micros", "max_cost_micros", "first_window_cost_micros", "hourly_micros",
 		"spot", "recovery", "spot_cap_micros", "demand_cap_micros", "unlimited", "minutes", "reservation_minutes", "billing_mode",
 		"startup_seconds", "release_seconds", "created_at", "ready_at", "expires_at", "reservation_expires_at",
-		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "startup_phase", "startup_events",
+		"billing_started_at", "billing_ended_at", "recovering", "recovery_attempts", "persistent_recovery", "recovery_retry_at", "startup_phase", "startup_events",
 		"code", "at", "failure", "failure_code", "resume_id", "kind", "data_id", "resume_from", "steps", "sequence_length",
 		"checkpoint_step", "checkpoint_at", "checkpoint_expires_at", "checkpoint_lag_steps", "checkpoint_status", "next_checkpoint_seconds",
 		"restored_step", "restored_at", "restored_examples", "optimizer_restored", "restored_fingerprint", "replayed_steps", "cumulative_cost_micros", "steps_per_second", "eta_seconds",
@@ -690,6 +700,12 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 				continue
 			}
 			switch key {
+			case "recovery_retry_at":
+				value, _ := item.(string)
+				if !validRecoveryTime(value) {
+					delete(v, key)
+				}
+				continue
 			case "quantizations":
 				list, _ := item.([]any)
 				v[key] = api.GPUQuantizations(list)
