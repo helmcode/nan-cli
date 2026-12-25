@@ -1109,8 +1109,14 @@ format before importing.
 Use JSONL conversations like `{"messages":[{"role":"user","content":"2 + 2?"},{"role":"assistant","content":"4"}]}`. Alternate turns, ending with an
 assistant answer. Use an optional initial system message except on Gemma.
 Choose the matching static layout (`chatml`, `llama3` or `gemma`) and a full
-40-character lowercase Hugging Face commit SHA. A trusted Python 3.10+ with
-`tokenizers` available to `python3 -I` is required. Preparation fetches
+40-character lowercase Hugging Face commit SHA. Use a trusted virtual
+environment with `tokenizers==0.22.2` on Python 3.10+ or `tokenizers==1.0.1`
+on Python 3.11+. If you see `tokenizer_unavailable`, check the interpreter
+used by the CLI with `python3 -I -c 'import tokenizers; print(tokenizers.__version__)'`
+and verify the model's tokenizer file at the chosen revision. Version 1.0.1
+does not expose token offsets. The CLI rejects ambiguous answer boundaries
+during the mask check. You can check the same input with 0.22.2 for native
+offsets. Preparation fetches
 `tokenizer.json` from the Hub without executing repository code. Use
 `--use-hf-token` only for authorized access with an existing local read token.
 

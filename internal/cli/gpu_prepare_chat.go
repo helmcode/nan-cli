@@ -58,7 +58,7 @@ func prepareConversations(ctx context.Context, tok, train, validation []byte, fo
 		if string(header) == "rows" {
 			return s, nil, gpuInvalid("use 1 to 10000 training and up to 16 validation rows")
 		}
-		return s, nil, gpuProblem("tokenizer_unavailable", "check tokenizer.json and install tokenizers for python3 -I in a trusted virtual environment", nil)
+		return s, nil, gpuProblem("tokenizer_unavailable", "check tokenizer.json and verify that python3 -I can import tokenizers in a trusted virtual environment. Tested with 0.22.2 on Python 3.10+ and 1.0.1 on Python 3.11+", nil)
 	}
 	if json.Unmarshal(header, &s) != nil || s.Train < 1 || s.Labels < 1 || s.Max > limit || validateGPUData(rows) != nil {
 		return s, nil, gpuInvalid("invalid prepared dataset. Check the row sizes, masks and splits")
@@ -82,7 +82,8 @@ Choose the exact static layout for your base model. The CLI downloads only
 tokenizer.json or, if absent, tokenizer-compat/tokenizer.json at the supplied
 commit and runs no Hub templates or code. JSON reports path, revision, size
 and SHA-256. Check these against the intended model before training.
-Requires tokenizers in a trusted Python 3.10+ environment visible to python3 -I.
+Requires tokenizers visible to python3 -I in a trusted virtual environment.
+Use tokenizers 0.22.2 with Python 3.10+ or 1.0.1 with Python 3.11+.
 No upload or GPU rental. Preview aggregate lengths and mask counts, then
 use --out to save private training text and spans. Use the same base
 revision and sequence length for finetune. Validation takes up to 16 rows.`,
