@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -12,29 +13,38 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const planBudgetLimit int64 = 1<<53 - 1
+const (
+	planBudgetLimit      int64 = 1<<53 - 1
+	planStandardSegments       = 10
+	planMaxSegments            = 1008
+	planMaxDuration            = 31 * 24 * time.Hour
+)
 
 type planRequest struct {
 	Budget      int64     `json:"budget_micros"`
 	Until       time.Time `json:"until"`
 	MaxSegments int       `json:"max_segments"`
 	Confirm     bool      `json:"confirm"`
+	LongRunning bool      `json:"long_running,omitempty"`
+	RetainInput bool      `json:"retain_input,omitempty"`
 }
 
 type planView struct {
-	Root        string    `json:"root_id"`
-	Current     string    `json:"current_id"`
-	State       string    `json:"state"`
-	Reason      string    `json:"reason,omitempty"`
-	Budget      int64     `json:"budget_micros"`
-	Spent       *int64    `json:"spent_micros"`
-	Until       time.Time `json:"until"`
-	Segments    int       `json:"segments"`
-	MaxSegments int       `json:"max_segments"`
-	GPU         string    `json:"gpu"`
-	Region      string    `json:"region"`
-	Spot        *bool     `json:"spot"`
-	Minutes     int       `json:"minutes"`
+	Root        string          `json:"root_id"`
+	Current     string          `json:"current_id"`
+	State       string          `json:"state"`
+	Reason      string          `json:"reason,omitempty"`
+	Budget      int64           `json:"budget_micros"`
+	Spent       *int64          `json:"spent_micros"`
+	Until       time.Time       `json:"until"`
+	Segments    int             `json:"segments"`
+	MaxSegments int             `json:"max_segments"`
+	GPU         string          `json:"gpu"`
+	Region      string          `json:"region"`
+	Spot        *bool           `json:"spot"`
+	Minutes     int             `json:"minutes"`
+	LongRunning json.RawMessage `json:"long_running,omitempty"`
+	RetainInput json.RawMessage `json:"retain_input,omitempty"`
 }
 
 var (
@@ -54,7 +64,7 @@ Check plan status before retrying an uncertain request.`,
 	show := g.command("show ROOT_ID", "Check the current job, charges and plan limits", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		return gpuPlanRequest(a, c, args[0], http.MethodGet, nil)
 	})
-	var confirmEnable, confirmCancel bool
+	var confirmEnable, confirmCancel, longRunning, retainInput bool
 	var amount, until, segments string
 	enable := g.command("enable ROOT_ID", "Authorize automatic paid continuations under a total budget", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if !confirmEnable {
@@ -68,15 +78,29 @@ Check plan status before retrying an uncertain request.`,
 			return gpuInvalid("--max-eur exceeds the plan budget limit")
 		}
 		limit, err := strconv.Atoi(segments)
-		if err != nil || limit < 2 || limit > 10 {
-			return gpuInvalid("set --max-segments between 2 and 10 including the root job")
+		if err != nil || limit < 2 || limit > planMaxSegments {
+			return gpuInvalid("set --max-segments between 2 and 1008 including the root job")
+		}
+		if limit > planStandardSegments {
+			if !longRunning || !retainInput {
+				return gpuInvalid("11 to 1008 rentals require --long-running and --retain-input. Review paid purchases and data retention with nan gpu jobs plan enable --help")
+			}
+		} else if c.Flags().Changed("long-running") || c.Flags().Changed("retain-input") {
+			return gpuInvalid("omit --long-running and --retain-input for 2 to 10 rentals")
 		}
 		deadline, err := time.Parse(time.RFC3339, until)
-		if err != nil || !planDeadline.MatchString(until) || !deadline.After(time.Now()) || deadline.UTC().Year() > 9999 {
+		now := time.Now()
+		if err != nil || !planDeadline.MatchString(until) || !deadline.After(now) || deadline.UTC().Year() > 9999 {
 			return gpuInvalid("set --until to a future RFC3339 timestamp with a time zone")
 		}
+		if longRunning && deadline.After(now.Add(planMaxDuration)) {
+			return gpuInvalid("set --until no more than 31 days ahead for a long-running plan")
+		}
 		// Round down to the database timestamp precision, never extend consent.
-		in := &planRequest{Budget: budget, Until: deadline.UTC().Truncate(time.Microsecond), MaxSegments: limit, Confirm: true}
+		in := &planRequest{
+			Budget: budget, Until: deadline.UTC().Truncate(time.Microsecond), MaxSegments: limit,
+			Confirm: true, LongRunning: longRunning, RetainInput: retainInput,
+		}
 		return gpuPlanRequest(a, c, args[0], http.MethodPost, in)
 	})
 	enable.Long = plan.Long + `
@@ -85,10 +109,21 @@ The budget and segment count include the original rental. The server
 checks charges and holds before each new purchase. Only a timeout or
 Spot interruption with verified checkpoint progress can continue. The
 model, GPU, region, Spot setting and minutes stay fixed. Prices can change.
-Allow time for startup, service and release before the deadline.`
+Allow time for startup, service and release before the deadline. Each
+segment lasts 5 to 120 minutes, as configured for the original job.
+
+For 11 to 1008 rentals, including simulations, set --until within 31 days
+and pass both --long-running and --retain-input. Enrollment and each
+confirmed purchase can extend encrypted input retention for up to 24 hours,
+at most 3 hours past the deadline. A later existing expiry is preserved.
+After a confirmed restore and new verified progress, only the latest
+checkpoint is kept. Cancellation stops extensions and future purchases,
+leaving the current checkpoint and any running rental in place.`
 	enable.Flags().StringVar(&amount, "max-eur", "", "required total EUR budget including the original rental")
 	enable.Flags().StringVar(&until, "until", "", "required future RFC3339 deadline including timezone")
-	enable.Flags().StringVar(&segments, "max-segments", "", "required total number of rentals, 2 to 10 including the original")
+	enable.Flags().StringVar(&segments, "max-segments", "", "required total rentals including the original, 2 to 10 or 11 to 1008 with both opt-ins")
+	enable.Flags().BoolVar(&longRunning, "long-running", false, "authorize 11 to 1008 rentals within 31 days and keep only the latest verified checkpoint")
+	enable.Flags().BoolVar(&retainInput, "retain-input", false, "allow encrypted input retention extensions at enrollment and each confirmed purchase")
 	enable.Flags().BoolVar(&confirmEnable, "confirm", false, "authorize automatic GPU purchases within these limits")
 	cancel := g.command("cancel ROOT_ID", "Cancel future purchases only, leaving any current rental running", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if !confirmCancel {
@@ -102,10 +137,19 @@ Allow time for startup, service and release before the deadline.`
 }
 
 func (v planView) valid(root string) bool {
+	// The only valid consent values are two literal true fields for extended
+	// plans or two absent fields for standard plans. Reject null and false.
+	if v.MaxSegments > planStandardSegments {
+		if string(v.LongRunning) != "true" || string(v.RetainInput) != "true" {
+			return false
+		}
+	} else if v.LongRunning != nil || v.RetainInput != nil {
+		return false
+	}
 	return validGPUID(v.Root) && strings.EqualFold(v.Root, root) && validGPUID(v.Current) &&
 		slices.Contains([]string{"active", "cancelled", "blocked", "completed"}, v.State) &&
 		v.Budget > 0 && v.Budget <= planBudgetLimit && v.Spent != nil && *v.Spent >= 0 && *v.Spent <= v.Budget &&
-		!v.Until.IsZero() && v.MaxSegments >= 2 && v.MaxSegments <= 10 && v.Segments > 0 && v.Segments <= v.MaxSegments &&
+		!v.Until.IsZero() && v.MaxSegments >= 2 && v.MaxSegments <= planMaxSegments && v.Segments > 0 && v.Segments <= v.MaxSegments &&
 		planGPU.MatchString(v.GPU) && !gpuCredential.MatchString(v.GPU) &&
 		slices.Contains([]string{"Africa", "Asia", "Europe", "Latam", "North America", "Oceania"}, v.Region) &&
 		v.Spot != nil && v.Minutes >= 5 && v.Minutes <= 120
@@ -134,17 +178,41 @@ func gpuPlanRequest(a *app, c *cobra.Command, root, method string, in *planReque
 		hint := "plan outcome unknown, automatic purchases and billing may continue. Run nan gpu jobs plan show " + root + " before retrying"
 		return gpuProblem("plan_outcome_unknown", hint, nil)
 	}
+	v.normalize()
+	if a.p.JSONMode() {
+		return a.p.JSON(result)
+	}
+	v.print(a.p)
+	return nil
+}
+
+func (v *planView) normalize() {
 	v.Until = v.Until.UTC()
 	switch v.Reason {
 	case "", "access_lost", "budget_limit", "capacity_unavailable", "checkpoint_unavailable", "completed", "deadline", "input_unavailable", "job_stopped", "job_unavailable", "segment_limit", "cancelled", "manual_stop":
 	default:
 		v.Reason = "unknown"
 	}
-	if a.p.JSONMode() {
-		return a.p.JSON(result)
+}
+
+// Project the nested job receipt through the same checks as plan show.
+// Unknown plan fields must not pass through the generic GPU response filter.
+func gpuJobPlanView(job map[string]any, raw any) *planView {
+	id, _ := job["id"].(string)
+	spec, ok := job["job"].(map[string]any)
+	if !ok || !validGPUID(id) {
+		return nil
 	}
-	v.print(a.p)
-	return nil
+	var v planView
+	b, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(b, &v) != nil || !v.valid(v.Root) {
+		return nil
+	}
+	if parent, _ := spec["resume_from"].(string); !strings.EqualFold(v.Root, id) && !validGPUID(parent) {
+		return nil
+	}
+	v.normalize()
+	return &v
 }
 
 func (v planView) print(p *Printer) {
@@ -156,6 +224,14 @@ func (v planView) print(p *Printer) {
 	p.Line("  current job " + v.Current)
 	p.Line(fmt.Sprintf("  %s   %s   %s   %d min", v.GPU, v.Region, mode, v.Minutes))
 	p.Line(fmt.Sprintf("  %s settled of %s   %d/%d segments including root   until %s", gpuEUR(*v.Spent), gpuEUR(v.Budget), v.Segments, v.MaxSegments, v.Until.Format(time.RFC3339Nano)))
+	if v.MaxSegments > planStandardSegments {
+		if v.State == "active" {
+			p.Note("Enrollment and each confirmed purchase can keep encrypted input for up to 24 hours, capped at 3 hours past the deadline. A later existing expiry is preserved.")
+			p.Note("After verified restore and progress, only the latest checkpoint is kept.")
+		} else {
+			p.Note("Input retention extensions stopped. The latest checkpoint keeps its expiry.")
+		}
+	}
 	if v.State == "active" {
 		p.Warn("The server can make automatic purchases after the CLI closes.")
 		p.Note("Cancel future purchases with nan gpu jobs plan cancel %s --confirm", v.Root)

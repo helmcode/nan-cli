@@ -414,7 +414,8 @@ type gpuViewData struct {
 	Context                        int      `json:"supported_context_length"`
 	Images                         bool     `json:"supports_images"`
 	Job                            *gpuJobSpec
-	JobState                       string `json:"job_state"`
+	JobState                       string    `json:"job_state"`
+	Plan                           *planView `json:"plan"`
 	Step, Total                    int
 	Checkpoint                     bool  `json:"has_checkpoint"`
 	Bytes                          int64 `json:"artifact_bytes"`
@@ -693,6 +694,10 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 				} else {
 					delete(v, key)
 				}
+				continue
+			}
+			if key == "plan" && depth > 0 && jobKey != "" {
+				v[key] = gpuJobPlanView(v, item)
 				continue
 			}
 			if !gpuPublicField(key) || !validCheckpointField(key, item) {
@@ -1003,6 +1008,9 @@ func (v gpuViewData) progress(p *Printer) {
 		}
 		p.Line(runs.SanitizeLine(progress))
 		v.checkpointSummary(p)
+		if v.Plan != nil {
+			v.Plan.print(p)
+		}
 		if v.JobState == "failed" && v.Failure == "quantizer_unavailable" {
 			p.Note("The conversion tools could not be verified or started. Check support before paying for another attempt.")
 		}
