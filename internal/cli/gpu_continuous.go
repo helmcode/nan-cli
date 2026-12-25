@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -11,24 +12,47 @@ import (
 const continuousHelp = `Continuous inference renews every 15 minutes while credit lasts.
 Account auto-recharge settings apply. The hourly ceiling covers replacements. The first hold covers one
 window plus startup and release. There is no total cap. Startup and automatic
-replacements are billable even if startup fails. Up to 3 replacements are
+replacements are billable even if startup fails. By default up to 3 replacements are
 allowed before a pause. The limit resets after 24 hours of stable operation.
+For persistent recovery, add --persistent-recovery to both quote and launch.
+` + persistentInferenceNotice + `
+Check recovery_retry_at in nan gpu status --json for the next retry time.
 Recovery keeps the same endpoint. NaN does not replay interrupted requests.
 Run nan gpu stop ENDPOINT_ID to end renewals and check nan gpu status until
 release is confirmed.`
 
+const persistentInferenceFlag = "with --continuous, keep looking for capacity and retry transient failures including startup"
+const persistentWindow = "After 3 paid replacements in a rolling 24-hour window, NaN waits for a slot to reopen."
+const persistentInferenceNotice = "Persistent recovery retries transient failures, including startup, and keeps searching for capacity within the hourly ceiling while credit lasts. An unconfirmed purchase without allocation evidence ends recovery. " + persistentWindow + " There is no total cap."
+
+func validateInferenceRecovery(c *cobra.Command, continuous, persistent bool) error {
+	if c.Flags().Changed("persistent-recovery") && (!persistent || !continuous) {
+		return gpuInvalid("use --persistent-recovery only with --continuous on both quote and launch")
+	}
+	return nil
+}
+
+func validRecoveryTime(value string) bool {
+	at, err := time.Parse(time.RFC3339, value)
+	return err == nil && !at.IsZero()
+}
+
 type gpuLaunch struct {
-	ID             string `json:"quote_id"`
-	Billing        string `json:"billing_mode"`
-	Max            int64  `json:"max_micros,omitempty"`
-	Continuous     bool   `json:"continuous,omitempty"`
-	MaxHourly      int64  `json:"max_hourly_micros,omitempty"`
-	MaxFirstWindow int64  `json:"max_first_window_micros,omitempty"`
-	Restricted     bool   `json:"accept_restricted,omitempty"`
-	Unverified     bool   `json:"accept_unverified,omitempty"`
+	PersistentRecovery bool   `json:"persistent_recovery,omitempty"`
+	ID                 string `json:"quote_id"`
+	Billing            string `json:"billing_mode"`
+	Max                int64  `json:"max_micros,omitempty"`
+	Continuous         bool   `json:"continuous,omitempty"`
+	MaxHourly          int64  `json:"max_hourly_micros,omitempty"`
+	MaxFirstWindow     int64  `json:"max_first_window_micros,omitempty"`
+	Restricted         bool   `json:"accept_restricted,omitempty"`
+	Unverified         bool   `json:"accept_unverified,omitempty"`
 }
 
 func (in *gpuLaunch) limits(c *cobra.Command, total, hourly, first string) error {
+	if err := validateInferenceRecovery(c, in.Continuous, in.PersistentRecovery); err != nil {
+		return err
+	}
 	var err error
 	if !in.Continuous {
 		if c.Flags().Changed("max-hourly-eur") || c.Flags().Changed("max-first-window-eur") {
@@ -60,7 +84,7 @@ func (v gpuViewData) continuousTerms() bool {
 }
 
 func (v gpuViewData) capped() bool {
-	return !v.Unlimited && (v.Recovery == "" || v.Recovery == "none")
+	return !v.PersistentRecovery && !v.Unlimited && (v.Recovery == "" || v.Recovery == "none")
 }
 
 func (v gpuViewData) confirmsLaunch(in gpuLaunch) bool {
@@ -69,7 +93,7 @@ func (v gpuViewData) confirmsLaunch(in gpuLaunch) bool {
 	}
 	// The outstanding hold can change after launch. A replay of the same
 	// quote ID must confirm the original first window, not the current hold.
-	return v.continuousTerms() && validGPUID(v.EndpointID) &&
+	return v.PersistentRecovery == in.PersistentRecovery && v.continuousTerms() && validGPUID(v.EndpointID) &&
 		v.DemandCap <= in.MaxHourly && v.FirstWindow <= in.MaxFirstWindow
 }
 
@@ -79,6 +103,8 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 		p.Line("  Allocation rate " + gpuEUR(v.Hourly) + "/hour")
 	}
 	switch {
+	case !quote && v.PersistentRecovery && v.RecoveryRetryAt != "":
+		p.Line("  Waiting to retry recovery at " + v.RecoveryRetryAt)
 	case !quote && v.Status == "paused":
 		p.Line("  Renewals paused. Check credit and capacity before requesting another quote.")
 	case !quote && (v.Status == "stopped" || v.Status == "failed"):
@@ -89,11 +115,19 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 		p.Line("  Renews every 15 minutes while credit lasts, with no total cap.")
 	}
 	p.Line("  NaN bills startup and replacements, including failed starts.")
-	p.Line("  Up to 3 automatic replacements before a pause. The limit resets after 24 hours of stable operation.")
+	flags := "--continuous"
+	if v.PersistentRecovery {
+		flags += " --persistent-recovery"
+		if quote || v.Recovering || v.RecoveryRetryAt != "" || v.Status == "ready" || v.Status == "provisioning" || v.Status == "queued" {
+			p.Line("  " + persistentInferenceNotice)
+		}
+	} else {
+		p.Line("  Up to 3 automatic replacements before a pause. The limit resets after 24 hours of stable operation.")
+	}
 	p.Line("  Recovery keeps the same endpoint. NaN does not replay interrupted requests.")
 	if quote {
 		p.Line("  Account auto-recharge settings apply.")
-		p.Line(fmt.Sprintf("  Launch with --continuous --max-hourly-eur %d.%06d --max-first-window-eur %d.%06d", v.DemandCap/1000000, v.DemandCap%1000000, v.FirstWindow/1000000, v.FirstWindow%1000000))
+		p.Line(fmt.Sprintf("  Launch with %s --max-hourly-eur %d.%06d --max-first-window-eur %d.%06d", flags, v.DemandCap/1000000, v.DemandCap%1000000, v.FirstWindow/1000000, v.FirstWindow%1000000))
 		p.Line("  End renewals with nan gpu stop ENDPOINT_ID.")
 		return
 	}
@@ -105,7 +139,7 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 		state += "   reservation through " + v.ReservationExpires
 	}
 	p.Line(runs.SanitizeLine(state))
-	if validGPUID(v.EndpointID) && v.Status != "paused" {
+	if validGPUID(v.EndpointID) && (v.Status != "paused" || v.PersistentRecovery) {
 		p.Line("  End renewals with nan gpu stop " + v.EndpointID)
 	}
 }

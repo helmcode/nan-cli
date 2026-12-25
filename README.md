@@ -591,10 +591,9 @@ secrets, private keys or sensitive data. The GPU runs on an external
 disposable VM. Programs have no outbound network access or SSH. Package
 dependencies in advance. NaN offers no guarantee of physical erasure.
 
-**Exceeding 1 MiB of ordinary stdout ends the program.** This includes
-logs from the entire run. The supervisor reports `failure_code: "output_limit"`
-in `nan gpu jobs isolated get JOB_ID --json` and `nan gpu jobs isolated list --json`.
-Disable per-request logs and reserve stdout for the final result.
+The supervisor rotates ordinary stdout. Only the last 1 MiB remains for
+the final result. Use `nan gpu jobs isolated logs` for a live snapshot.
+Older supervisors can stop the program after 1 MiB of cumulative stdout.
 A ready VM may still be starting the application. Provide a safe
 `GET /health` route and check it before sending writes.
 
@@ -632,10 +631,10 @@ when present. If start returns `start_outcome_unknown`, check
 `nan gpu jobs isolated list` before another purchase. Automatic replacement
 is off by default. NaN does not replay requests.
 
-#### Recover a continuous program after VM loss
+#### Recover a continuous program from a checkpoint
 
-Choose `--recover` on **both** quote and start to authorize up to three
-paid replacements across the entire chain. This applies to continuous
+Use `--continuous --recover` on **both** quote and start to authorize up to
+three paid replacements after VM loss across the entire chain. This applies to
 background and private HTTP programs. Check that the quote reports
 `"recovery":"checkpoint"` and review the limits before approving a launch.
 
@@ -646,7 +645,7 @@ nan gpu jobs isolated start QUOTE_ID --mode background --continuous --recover \
 nan gpu jobs isolated get JOB_ID --json
 ```
 
-NaN needs a confirmed checkpoint, verified release of the old VM,
+Standard recovery needs a confirmed checkpoint, verified release of the old VM,
 available credit and eligible capacity. Each replacement stays in the same
 broad region and has at least as much VRAM as the original GPU. It has a
 new job ID and stays within the original hourly and first hold limits. **Every startup is
@@ -657,7 +656,8 @@ for duplicate work and keep secrets out of the state.
 Have your program read the read-only file `/nan-resume.bin` at startup.
 It is empty on the first run. For each checkpoint write one line to
 stdout starting with `NAN_CHECKPOINT_V1 ` (including one space), followed by
-standard base64 for 1 to 65536 bytes and a newline. Flush the line. In
+standard base64 for 1 to 65536 bytes (up to 1 MiB with persistent recovery)
+and a newline. Flush the line. In
 Python, this example saves the next step every 30 seconds. Replace the
 sleep with a repeatable unit of work.
 
@@ -677,29 +677,62 @@ print("complete")
 
 Checkpoint lines are separate from regular output. Invalid frames can
 end the job with `execution_failed`. The checkpoint stream allows a 1 MiB
-burst and replenishes at 1 MiB per second. Exceeding it ends the program
+burst or one full encoded checkpoint line, whichever is larger. Its budget refills
+at 1 MiB per second. Exceeding it ends the program
 with `output_limit`. Emit a checkpoint periodically, for example every
 30 seconds. NaN collects the latest state roughly every 15 seconds.
 Check `checkpoint_at` for confirmation. A line printed just before VM loss
 may never have reached NaN. Only the latest confirmed state is restored.
 
-If `status` is `stopping` and `failure_code` is `interrupted`, NaN may be
+With ordinary `--recover`, a job marked `stopping` and `interrupted` may be
 looking for a replacement for up to 15 minutes from the interruption.
+
+To keep searching, pass `--continuous --recover --persistent-recovery`
+on **both** quote and start. Verify `"persistent_recovery":true` in both
+responses. This also covers a nonzero program exit and a replacement startup
+timeout. An unconfirmed creation or VM validation failure ends recovery.
+After dispatch, NaN can only resume from a
+confirmed checkpoint. For an initial `startup_timeout`, NaN can retry
+without a checkpoint only if the database proves the program was never
+dispatched anywhere in the chain. NaN may start up to three
+paid replacements per rolling 24-hour window. After three, it waits until
+the oldest attempt leaves the window. Check `recovery_retry_at` on the
+current job for the next retry time, when available. Credit and the original
+hourly and first hold limits still apply. **There is no total spending cap.**
+
 Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
 reaches `stopped` or `failed` without a `replacement_id`, recovery has ended
 and NaN has discarded any saved checkpoint.
 
-Use `get` or `list` to check `recovery_attempts`. Follow `replacement_id` with
+Check `recovery_attempts` with `get` or `list`. For checkpoint recovery,
+`program_id` identifies the root job for HTTP and logs. If it is absent,
+use the original job ID. Follow `replacement_id` with
 `nan gpu jobs isolated get REPLACEMENT_ID` until there is no successor.
 Use `previous_id` to go back. Costs and terminal states apply to each
 rental separately. Stopping the original job also stops its active
-replacement. Verify release of the last rental in the chain. For HTTP,
-probe `GET /health` on the new job ID before using it. Never replay a POST
-whose outcome is unknown.
+replacement. Verify release of the last rental in the chain.
+
+#### Save recent stdout
+
+```bash
+nan gpu jobs isolated logs JOB_ID --out stdout.untrusted --json
+```
+
+Use the root job ID to follow replacements or a specific ID for one rental.
+This saves the last 65536 bytes of ordinary stdout in a new private file.
+An empty snapshot is valid. The CLI validates the UUID, byte range,
+base64 and SHA-256 digest and never prints log contents. Treat the bytes as
+untrusted. The receipt includes the current `job_id`, starting byte `offset`,
+`output_bytes` and `sha256`. Offsets reset when the job ID changes.
 
 #### Call a private HTTP program
 
-Wait for `ready`. Use a path starting with a single slash, up to 512 ASCII
+Use the original (root) job ID as a stable HTTP target across replacements.
+Other job IDs address only that specific rental. Wait for `ready` and probe
+`GET /health` before writes. NaN never replays requests. Verify the effect
+of an uncertain POST before resubmitting it.
+
+Use a path starting with a single slash, up to 512 ASCII
 characters. Only letters, digits, underscores, hyphens and single slashes
 are allowed. A POST can include a UTF-8 JSON file up to 256 KiB. Never send
 secrets. No public URL, forwarded headers or redirects are needed.
@@ -948,9 +981,25 @@ nan gpu status --json
 nan gpu stop ENDPOINT_ID
 ```
 
-After an interruption of a ready GPU, NaN can start up to 3 automatic
+By default, after an interruption of a ready GPU, NaN can start up to 3 automatic
 replacements. The limit resets after 24 hours of uninterrupted ready time.
 Recovery can pause if capacity or credit runs out or the limit is reached.
+
+For persistent recovery, add `--persistent-recovery` alongside `--continuous`
+to **both** quote and launch. Both responses must confirm
+`"persistent_recovery":true`. NaN retries transient failures even during
+startup and keeps searching for capacity under the approved hourly ceiling
+while credit lasts. An unconfirmed purchase without allocation evidence ends
+recovery. After three paid replacements in a rolling 24-hour
+window, NaN waits until the oldest attempt leaves that window. Check
+`recovery_retry_at` in `nan gpu status --json` for the next retry time
+when available. **There is no total spending cap.**
+
+Run `nan gpu incidents --json` for up to 100 recent events over 30 days.
+Each event includes its UTC time, workload, stable endpoint or program ID
+and rental ID. A recovered program has acknowledged the supervisor. Probe
+your HTTP health route before sending writes.
+
 Check `status`, `recovering`, `recovery_attempts` and `reservation_expires_at`.
 Each allocation can have a different `id` and rate. The same
 `dedicated/ENDPOINT_ID` remains in use. NaN does not replay interrupted
