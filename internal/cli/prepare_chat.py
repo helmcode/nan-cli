@@ -84,13 +84,65 @@ def mask(row, encoded):
     return first, count
 
 
+def segment_mask(row, ids, tokenizer, plain_words, added):
+    # tokenizers 1.x has no offsets. Accept a split only if encoding every
+    # segment independently reproduces the full sequence, including markers.
+    text = row["text"]
+    parts = []
+    first, count, previous = None, 0, 0
+    for left, right in row["assistant_spans"]:
+        parts.extend(tokenizer.encode(text[previous:left], add_special_tokens=False).ids)
+        answer = text[left:right]
+        labels = tokenizer.encode(answer, add_special_tokens=False).ids
+        if not parts or not labels:
+            raise ValueError()
+        # Equal IDs do not prove equal offsets when an added token
+        # consumes whitespace on the other side of a span boundary.
+        for pos, index in ((left, len(parts)), (right, len(parts) + len(labels))):
+            if not 0 < index < len(ids):
+                raise ValueError()
+            before, after = added.get(ids[index - 1]), added.get(ids[index])
+            if ((before is not None and before.rstrip and text[pos].isspace())
+                    or (after is not None and after.lstrip and text[pos - 1].isspace())):
+                raise ValueError()
+        # A normalizer or pre-tokenizer could silently discard answer text.
+        # Plain WordLevel maps even unknown words to one token per word.
+        if plain_words:
+            if len(labels) != len(answer.split()):
+                raise ValueError()
+        else:
+            decoded = tokenizer.decode(labels, skip_special_tokens=False)
+            if "".join(decoded.split()) != "".join(answer.split()):
+                raise ValueError()
+        if first is None:
+            first = len(parts)
+        parts.extend(labels)
+        count += len(labels)
+        previous = right
+    parts.extend(tokenizer.encode(text[previous:], add_special_tokens=False).ids)
+    if parts != ids:
+        raise ValueError()
+    return first, count
+
+
 def run():
     from tokenizers import Tokenizer
     stream = sys.stdin.buffer
     fmt, limit, n, train, valid = json.loads(stream.readline())
     tokenizer = Tokenizer.from_str(stream.read(n).decode("utf8"))
-    tokenizer.no_padding()
-    tokenizer.no_truncation()
+    compiled = hasattr(tokenizer, "compile")
+    if compiled:
+        from tokenizers import models, pre_tokenizers
+        tokenizer.padding = None
+        tokenizer.truncation = None
+        plain_words = (isinstance(tokenizer.model, models.WordLevel)
+                       and isinstance(tokenizer.pre_tokenizer, pre_tokenizers.WhitespaceSplit)
+                       and tokenizer.normalizer is None and tokenizer.piece_normalizer is None)
+        tokenizer = tokenizer.compile()
+        added = tokenizer.added_tokens
+    else:
+        tokenizer.no_padding()
+        tokenizer.no_truncation()
     markers = (FORMATS["chatml"] + ("<think>", "</think>")
                if fmt == "chatml-empty-think" else FORMATS[fmt])
     for tag in markers:
@@ -119,10 +171,13 @@ def run():
                 encoded = tokenizer.encode(text, add_special_tokens=False)
                 ids = encoded.ids
                 why = "length"
-                if encoded.overflowing or not 2 <= len(ids) <= limit:
+                if not 2 <= len(ids) <= limit or (not compiled and encoded.overflowing):
                     raise ValueError()
                 why = "mask"
-                first, supervised = mask(row, encoded)
+                if compiled:
+                    first, supervised = segment_mask(row, ids, tokenizer, plain_words, added)
+                else:
+                    first, supervised = mask(row, encoded)
                 why = "duplicate"
                 key = hashlib.sha256(str(ids).encode()).digest()
                 if key in seen:

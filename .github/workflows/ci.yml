@@ -52,6 +52,31 @@ jobs:
           go run scripts/gen-notices.go
           git diff --exit-code THIRD-PARTY-NOTICES.txt
 
+  chat:
+    name: Prepare chat (tokenizers ${{ matrix.tokenizers }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - python: '3.10'
+            tokenizers: '0.22.2'
+          - python: '3.11'
+            tokenizers: '1.0.1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test offline chat preparation
+        run: |
+          python3 -m pip install --only-binary=:all: 'tokenizers==${{ matrix.tokenizers }}'
+          python3 -I -c 'from tokenizers import Tokenizer'
+          go test -count=1 -run '^TestChat' ./internal/cli
+
   test:
     # Everything here ran on ubuntu only, so darwin was a platform we shipped
     # binaries for and had never executed a line on: it cross-compiled, and
