@@ -202,6 +202,12 @@ any file. Never pass the key itself as an argument.
 
 ## Dedicated GPUs
 
+To run a multi-file PyTorch project after you disconnect, see
+[GPU Machines](#gpu-machines) (limited pilot). You can
+[test checkpoint recovery locally](#reproducible-pytorch-project) or
+[delegate the preparation to your agent](#delegate-to-an-agent) without
+renting a GPU.
+
 ### Prepare a Python bundle locally
 
 CLI 0.2.12 and later can package a reviewed script and optional binary input offline.
@@ -321,35 +327,84 @@ using the same format as `prepare-python`.
 
 ### GPU Machines
 
-Run a multi-file PyTorch project on one isolated GPU. The controller keeps
-the job running after you close your terminal. Your code has no network
-access or SSH. An external host can read the project, checkpoints and
-results. Use only material authorized for that host. Keep credentials and
-sensitive data out of your project.
+**GPU Machines is in a limited pilot.** The [community guide](https://nan.builders/docs/dedicated-gpu-machines),
+agent skill and offline tools are public. Use NaN CLI 0.2.33 or later
+(`nan --version`). Only enabled accounts can upload projects, request
+quotes and start rentals.
 
-1. Sign in with `nan auth login` and check `nan gpu machines capabilities --json`.
-   Confirm `available` is true and `runtime` is `pytorch-v1`. This checks the
-   service configuration. GPU inventory is checked separately when quoting.
-2. On Linux or macOS, collect the files you want to send in a fresh private
-   directory. Put a nonempty `main.py` at its root. The program runs from
-   `/tmp/project` and must write a nonempty result to `/tmp/output.bin`
-   (up to 512 MiB). Only the result file is returned. The writable
-   `/tmp` mount is `noexec`. Python can read and import your source, but
-   running uploaded binaries or loading native libraries there can fail.
-   Use native dependencies already in the runtime image.
-3. Pack offline and review **every file** in the returned manifest, including
-   its contents. The CLI rejects links, hidden files and some recognizable
-   credentials. These checks cannot identify all private data. Packing
-   includes all regular files, up to 4,096 entries and 512 MiB in total
-   including archive headers. Each relative path is at most 100 ASCII bytes.
-   Use letters, digits and underscores, with dots and hyphens allowed after
-   the first character of each component.
+Use Machines to train a small model, score batches of data or run a
+simulation in blocks. Your PyTorch project keeps running after you close
+the terminal. The pilot selects one on-demand RTX 3090 or RTX 4090 from
+available inventory. The program has no network access or SSH. An external
+host can read the project, checkpoints and results. Keep credentials and
+sensitive data out of the project.
+
+#### Delegate to an agent
+
+[Install the nan-gpu skill](https://github.com/helmcode/community-skills#nan-gpu)
+where your agent can run the CLI. Start with an offline request like this.
+
+> Use nan-gpu to prepare ./experiment for GPU Machines. Split the work into
+> batches and save progress after each batch. Write a small CPU test that
+> compares an interrupted and resumed run with an uninterrupted one. Pack
+> the reviewed files locally and show me the file list, size and digest.
+> Do not upload anything or spend credit.
+
+Approve sharing the reviewed archive separately from paying for a rental.
+Ask the agent to stop after quoting and show you the GPU, region, time
+window, expiry and maximum cost in EUR. Once launched, ask it to remember
+the quote and machine IDs, check the last confirmed save and collect the
+result and final cost. A replacement needs fresh approval.
+
+#### Prepare a project offline
+
+On Linux or macOS, collect the files you want to send in a fresh private
+directory with a nonempty `main.py` at its root. The [example project](#reproducible-pytorch-project)
+includes a recovery test you can run before signing in.
+
+- The program runs from `/tmp/project` with a four-CPU quota, 12 GiB of RAM,
+  a limit of 512 tasks and a 3 GiB writable `/tmp` mount shared by the
+  project and results.
+  The mount is `noexec`. Python can import your source. Use native
+  dependencies already in the runtime image.
+- Write a nonempty result to `/tmp/output.bin` (up to 512 MiB).
+  Standard output and error are discarded. For long runs, implement
+  [checkpoints](#recover-progress) before uploading.
+- Packing includes all regular files, up to 4,096 entries and 512 MiB
+  including archive headers. Each relative path is at most 100 ASCII bytes.
+  Use letters, digits and underscores, with dots and hyphens allowed after
+  the first character of each component.
+
+Choose a new archive path outside the project. Packing does not run code
+or upload files.
 
 ```bash
 nan gpu machines pack ./project --out project.tar --json
-# Only after approval to share the complete project with the external host
+```
+
+Check `local_only`, `files`, `bytes` and `sha256`. Review the contents of
+**every file** in the manifest. The CLI rejects links, hidden files and
+some recognizable credentials. These checks cannot identify all private data.
+
+#### Check access, upload and quote
+
+Sign in with `nan auth login` in your own terminal. Online commands use
+your CLI session even when `NAN_TOKEN` is set.
+
+```bash
+nan gpu machines capabilities --json
+```
+
+For new work, require `available=true`, `version=1` and `runtime=pytorch-v1`.
+With `available=false`, stay offline for new projects. You can still check
+existing rentals, stop them and retrieve unexpired files. Inventory is
+checked separately at quote time.
+
+Only after approval to share the complete project with the external host,
+replace `REVIEWED_SHA256` with the digest from `pack`.
+
+```bash
 nan gpu machines upload project.tar --sha256 REVIEWED_SHA256 --accept-external --json
-nan gpu machines quote PROJECT_ID --minutes 120 --json
 ```
 
 Keep the local plaintext archive private. Upload verifies the reviewed
@@ -358,11 +413,17 @@ For `upload_interrupted`, repeat the same command with `--resume PROJECT_ID`
 from the error hint. If the session expires mid-upload, sign back in to
 the same account with `nan auth login`, then use `--resume` with the
 `project_id` from the error. The CLI checks the uploaded byte count and
-continues at the next 8 MiB part. A completed project lasts 24 hours. Upload and quote
-do not rent a GPU.
+continues at the next 8 MiB part. A completed project lasts 24 hours.
 
-Verify `sha256`, GPU, region, hourly price, maximum, duration and quote
-expiry. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
+Check `complete=true` and that `sha256` matches the reviewed digest. Use
+the returned `id` as `PROJECT_ID`. Upload and quote do not rent a GPU.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --json
+```
+
+Verify `sha256`, `gpu`, `region`, `hourly_micros`, `max_micros`, `minutes`
+and `expires_at`. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
 minutes, respecting the server's `max_minutes` (120 on older versions).
 The service window includes staging and a `collection_seconds` allowance
 of 780 seconds (600 on older servers). An eight-hour window with a
@@ -382,14 +443,29 @@ startup and 2 minutes for release. Time from confirmed allocation through
 failure or release can be billed even if your program never starts. NaN
 absorbs costs above the approved maximum.
 
+#### Start and monitor one rental
+
+**Starting spends credit.** After explicit approval, use the quoted
+`quote_id` as `QUOTE_ID` and the approved `max_micros` as `APPROVED_MICROS`.
+Keep these values so you can reconcile an interrupted request.
+
 ```bash
-# Only after the user approves this workload and maximum spend
 nan gpu machines start QUOTE_ID --max-micros APPROVED_MICROS --json
+```
+
+Save the returned `id` as `MACHINE_ID`. If the response is lost or you see
+`start_outcome_unknown`, run `list` and look for the matching
+`machines[].quote_id`. Only replay the original quote and maximum.
+Starting a different quote can incur a second charge.
+
+```bash
 nan gpu machines list --json
 nan gpu machines get MACHINE_ID --json
 nan gpu machines wait MACHINE_ID --timeout 9h --json
-nan gpu machines output MACHINE_ID --out result.bin --json
 ```
+
+You can also monitor progress, costs and file expiry or stop a rental in
+[Dedicated GPU](https://cloud.nan.builders/gpu) under GPU Machines.
 
 For unattended work, `wait` polls every 10 seconds. Set a positive local
 `--timeout` such as `30m` or `9h`. It returns one JSON record when billing
@@ -419,13 +495,17 @@ Review `failure_code` before retrying or resuming.
 | `collection_failed` | The program finished, but the result could not be saved. Check the last confirmed checkpoint. Do not resume automatically. |
 | `execution_failed` | Check compatibility with the isolated runtime, imports and temporary disk usage. |
 
-If start returns `start_outcome_unknown`, check the list for `quote_id`.
-Only replay the original quote and maximum. A new quote can incur a second
-charge. Check `status` until `stopped` or `failed` and verify final
+#### Collect the result and final cost
+
+Check `status` until `stopped` or `failed` and verify final
 `cost_micros` and `billing_ended_at` if billed. A completed output can be
 available before release. Download confirmed files before their
 `expires_at` time. The CLI checks byte counts and SHA-256 and saves
 untrusted data into new files without opening or executing the contents.
+
+```bash
+nan gpu machines output MACHINE_ID --out result.bin --json
+```
 
 #### Recover progress
 
@@ -455,10 +535,19 @@ after publication.
 ```bash
 nan gpu machines get MACHINE_ID --json
 nan gpu machines checkpoint MACHINE_ID --out checkpoint.bin --json
-# Optional immediate cancellation, followed by verification of release
+```
+
+Only if you want to cancel immediately, request a stop and verify release.
+
+```bash
 nan gpu machines stop MACHINE_ID --json
 nan gpu machines get MACHINE_ID --json
-# Only after a terminal status and with a confirmed unexpired checkpoint
+```
+
+After a terminal status and with a confirmed unexpired checkpoint, use the
+previous machine ID to request a new quote.
+
+```bash
 nan gpu machines quote PROJECT_ID --minutes 120 --resume MACHINE_ID --json
 ```
 

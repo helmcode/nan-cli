@@ -68,3 +68,27 @@ func TestHelpCredentialContract(t *testing.T) {
 		t.Error("the pasted-key hint does not offer nan secrets set")
 	}
 }
+
+func TestREADMEMachineWorkflow(t *testing.T) {
+	_, section, found := strings.Cut(readREADME(t), "### GPU Machines\n")
+	if !found {
+		t.Fatal("missing GPU Machines guide")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	for _, want := range []string{
+		"limited pilot", "nan-gpu", "available=false", "examples/test_gpu_machine.py",
+		"--sha256 REVIEWED_SHA256 --accept-external", "complete=true",
+		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
+		"--resume MACHINE_ID", "checkpoint_sha256",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("GPU Machines guide does not mention %q", want)
+		}
+	}
+	// Keep every action discoverable as a standalone command an agent can use.
+	for _, cmd := range gpuCommands(nil).machines().Commands() {
+		if !strings.Contains(section, "\nnan gpu machines "+cmd.Name()+" ") {
+			t.Errorf("missing GPU Machines example for %s", cmd.Name())
+		}
+	}
+}
