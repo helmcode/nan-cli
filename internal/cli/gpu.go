@@ -28,7 +28,7 @@ type gpuCommands func() *app
 func newGPUCmd(get func() *app) *cobra.Command {
 	g := gpuCommands(get)
 	cmd := &cobra.Command{
-		Use: "gpu", Short: "Manage dedicated GPU endpoints, keys and batch jobs",
+		Use: "gpu", Short: "Manage dedicated GPU endpoints, keys, machines and batch jobs",
 		Long: `Compare inference engines offline with nan gpu engines.
 For live requests sign in with nan auth login, then run nan gpu status --json.
 Online GPU commands use your signed-in session even when NAN_TOKEN is set.
@@ -43,7 +43,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 		return gpuQuery(c.Context(), a, "", nil)
 	})
 	status.Long = status.Short + ".\n\n" + continuousHelp
-	cmd.AddCommand(status, g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs())
+	cmd.AddCommand(status, g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
 	return cmd
 }
 
@@ -76,7 +76,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "download", "create", "publish", "enable", "cancel", "start", "request":
+		case "launch", "download", "create", "publish", "enable", "cancel", "start", "output", "checkpoint", "upload", "wait", "stop", "request":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)

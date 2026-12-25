@@ -14,7 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+var machineProjectPart = regexp.MustCompile(`^/machines/projects/[^/]+/parts/[0-9]+$`)
 
 // Dedicated GPUs use the CLI session as a bearer. The browser can revoke
 // access per session. Never fall back to a cookie or inference key.
@@ -49,7 +52,14 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if payload != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
+	client := c.http
+	if method == http.MethodPut && machineProjectPart.MatchString(path) {
+		// Leave room for the server's 40s part read limit and its reply.
+		uploader := *client
+		uploader.Timeout = 55 * time.Second
+		client = &uploader
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, unreachable(err)
 	}
@@ -114,6 +124,18 @@ func GPUQuantizations(values []any) []string {
 	return labels
 }
 
+var machineHints = map[string]string{
+	"spend_limit_required":  "this cost exceeds --max-micros. Choose a shorter job or review a fresh quote before starting",
+	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
+	"capacity_busy":         "isolated GPU capacity is busy. Check existing machines before requesting a fresh quote",
+	"isolation_unavailable": "hosted machines unavailable. Check nan gpu machines capabilities",
+	"endpoint_limit":        "check nan gpu machines list and nan gpu jobs isolated list. Only one isolated rental may be active",
+	"job_input_changed":     "verify the project and checkpoint belong to the same project digest and have more than the longer of three hours or the requested duration plus one hour left",
+	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
+	"invalid_part":          "check the project ID and uploaded byte count",
+	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
+}
+
 // GPUJobDiagnostic contains public placement details, never a launchable quote.
 type GPUJobDiagnostic struct {
 	FailureReason    string `json:"failure_reason,omitempty"`
@@ -149,6 +171,7 @@ func gpuError(resp *http.Response, method, path string) error {
 		FailureReason any    `json:"failure_reason"`
 		NewHourly     any    `json:"new_hourly_micros"`
 		NewMaxCost    any    `json:"new_max_cost_micros"`
+		MinMinutes    any    `json:"min_minutes"`
 		ModelIssue    string `json:"model_issue"`
 		SuggestedBase string `json:"suggested_base_model"`
 		SuggestedLoRA string `json:"suggested_lora"`
@@ -161,6 +184,20 @@ func gpuError(resp *http.Response, method, path string) error {
 	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
 	route, _, _ := strings.Cut(path, "?")
+	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
+		number, _ := wire.MinMinutes.(json.Number)
+		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {
+			err.GPUMinMinutes = int(minimum)
+			err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", minimum)
+			return err
+		}
+	}
+	if strings.HasPrefix(route, "/machines/") {
+		if hint, ok := machineHints[wire.Error]; ok {
+			err.Message = hint
+			return err
+		}
+	}
 	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
 		wire.Error == "no_capacity_for_hardware_floor" || wire.Error == "no_recovery_capacity")
 	outage := err.Status == http.StatusServiceUnavailable && wire.Error == "unavailable"
@@ -372,6 +409,23 @@ func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, wa
 	}
 	if n != want {
 		return errors.New("unexpected size")
+	}
+	return nil
+}
+
+// GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
+// silently replace the one selected at the start of this download.
+func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int64, dst io.Writer) error {
+	if size <= 0 || size > 512<<20 {
+		return ErrInvalidGPUResponse
+	}
+	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
+	for part := 0; size > 0; part++ {
+		want := min(size, GPUChunkSize)
+		if err := c.copyGPUPart(ctx, prefix+strconv.Itoa(part), dst, want); err != nil {
+			return err
+		}
+		size -= want
 	}
 	return nil
 }
