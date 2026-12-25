@@ -195,6 +195,33 @@ func (v *planView) normalize() {
 	}
 }
 
+// A missing plan is normal. An explicit null in the filtered response
+// means a receipt was present but could not be verified.
+type jobPlanReceipt struct {
+	view    *planView
+	present bool
+}
+
+func (r *jobPlanReceipt) UnmarshalJSON(data []byte) error {
+	r.present = true
+	return json.Unmarshal(data, &r.view)
+}
+
+// Show each plan once in text lists, even if the current segment is
+// missing from the page. JSON and single-job views keep every receipt.
+func planRows(list []gpuViewData) map[string]int {
+	rows := make(map[string]int)
+	for i, item := range list {
+		if v := item.Plan.view; v != nil {
+			root := strings.ToLower(v.Root)
+			if _, seen := rows[root]; !seen || strings.EqualFold(item.ID, v.Current) {
+				rows[root] = i
+			}
+		}
+	}
+	return rows
+}
+
 // Project the nested job receipt through the same checks as plan show.
 // Unknown plan fields must not pass through the generic GPU response filter.
 func gpuJobPlanView(job map[string]any, raw any) *planView {
@@ -225,10 +252,13 @@ func (v planView) print(p *Printer) {
 	p.Line(fmt.Sprintf("  %s   %s   %s   %d min", v.GPU, v.Region, mode, v.Minutes))
 	p.Line(fmt.Sprintf("  %s settled of %s   %d/%d segments including root   until %s", gpuEUR(*v.Spent), gpuEUR(v.Budget), v.Segments, v.MaxSegments, v.Until.Format(time.RFC3339Nano)))
 	if v.MaxSegments > planStandardSegments {
-		if v.State == "active" {
+		switch v.State {
+		case "active":
 			p.Note("Enrollment and each confirmed purchase can keep encrypted input for up to 24 hours, capped at 3 hours past the deadline. A later existing expiry is preserved.")
 			p.Note("After verified restore and progress, only the latest checkpoint is kept.")
-		} else {
+		case "completed":
+			p.Note("Input retention extensions stopped.")
+		default:
 			p.Note("Input retention extensions stopped. The latest checkpoint keeps its expiry.")
 		}
 	}

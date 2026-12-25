@@ -414,8 +414,8 @@ type gpuViewData struct {
 	Context                        int      `json:"supported_context_length"`
 	Images                         bool     `json:"supports_images"`
 	Job                            *gpuJobSpec
-	JobState                       string    `json:"job_state"`
-	Plan                           *planView `json:"plan"`
+	JobState                       string         `json:"job_state"`
+	Plan                           jobPlanReceipt `json:"plan"`
 	Step, Total                    int
 	Checkpoint                     bool  `json:"has_checkpoint"`
 	Bytes                          int64 `json:"artifact_bytes"`
@@ -829,7 +829,11 @@ func gpuList(p *Printer, list []gpuViewData) {
 	if len(list) == 0 {
 		p.Note("No entries yet.")
 	}
-	for _, item := range list {
+	rows := planRows(list)
+	for i, item := range list {
+		if v := item.Plan.view; v != nil && rows[strings.ToLower(v.Root)] != i {
+			item.Plan = jobPlanReceipt{}
+		}
 		item.progress(p)
 	}
 }
@@ -1008,9 +1012,6 @@ func (v gpuViewData) progress(p *Printer) {
 		}
 		p.Line(runs.SanitizeLine(progress))
 		v.checkpointSummary(p)
-		if v.Plan != nil {
-			v.Plan.print(p)
-		}
 		if v.JobState == "failed" && v.Failure == "quantizer_unavailable" {
 			p.Note("The conversion tools could not be verified or started. Check support before paying for another attempt.")
 		}
@@ -1034,6 +1035,11 @@ func (v gpuViewData) progress(p *Printer) {
 		}
 	} else if validGPUID(v.EndpointID) {
 		p.Line("  dedicated/" + v.EndpointID)
+	}
+	if v.Plan.view != nil {
+		v.Plan.view.print(p)
+	} else if v.Plan.present {
+		p.Warn("Could not verify the continuation plan. Automatic purchases may still be active. Check the plan before resuming.")
 	}
 	showActivity := v.Status == "starting" || v.Status == "failed"
 	if v.Job != nil {
