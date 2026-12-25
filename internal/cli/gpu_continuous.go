@@ -21,9 +21,11 @@ Recovery keeps the same endpoint. NaN does not replay interrupted requests.
 Run nan gpu stop ENDPOINT_ID to end renewals and check nan gpu status until
 release is confirmed.`
 
-const persistentInferenceFlag = "with --continuous, keep looking for capacity and retry transient failures including startup"
-const persistentWindow = "After 3 paid replacements in a rolling 24-hour window, NaN waits for a slot to reopen."
-const persistentInferenceNotice = "Persistent recovery retries transient failures, including startup, and keeps searching for capacity within the hourly ceiling while credit lasts. An unconfirmed purchase without allocation evidence ends recovery. " + persistentWindow + " There is no total cap."
+const (
+	persistentInferenceFlag   = "with --continuous, keep looking for capacity and retry transient failures including startup"
+	persistentWindow          = "After 3 paid replacements in a rolling 24-hour window, NaN waits for a slot to reopen."
+	persistentInferenceNotice = "Persistent recovery retries transient failures, including startup, and keeps searching for capacity within the hourly ceiling while credit lasts. An unconfirmed purchase without allocation evidence ends recovery. " + persistentWindow + " There is no total cap."
+)
 
 func validateInferenceRecovery(c *cobra.Command, continuous, persistent bool) error {
 	if c.Flags().Changed("persistent-recovery") && (!persistent || !continuous) {

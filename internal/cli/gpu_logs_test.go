@@ -55,7 +55,7 @@ func TestGPUIsolatedLogs(t *testing.T) {
 				if err != nil || !bytes.Equal(data, tc.data) {
 					t.Fatalf("saved %d bytes %v", len(data), err)
 				}
-				if info, err := os.Stat(dest); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+				if info, err := os.Stat(dest); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 					t.Errorf("permissions %v %v", info, err)
 				}
 			}
