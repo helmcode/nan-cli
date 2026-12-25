@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -132,5 +134,70 @@ func TestGPUMachineFileCancelBackoff(t *testing.T) {
 	c.http.Transport = partTransport(func(*http.Request) (*http.Response, error) { calls++; return partReply(503, ""), nil })
 	if err := c.GPUMachineFile(ctx, "m", "f", 2, io.Discard); !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("calls %d, error %v", calls, err)
+	}
+}
+
+func TestGPUMachineFileHTTP2Reset(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || r.Method != http.MethodGet || r.URL.Path != "/api/gpu/machines/m/files/f/parts/0" {
+			t.Errorf("unexpected request: %s %s %s", r.Proto, r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if calls.Add(1) == 1 {
+			_, _ = io.WriteString(w, "bad")
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = io.WriteString(w, "done")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	c := New("session", WithBaseURL(srv.URL), WithClock(time.Now, func(time.Duration) <-chan time.Time { return time.After(0) }))
+	c.http.Transport = srv.Client().Transport
+	var dst bytes.Buffer
+	err := c.GPUMachineFile(t.Context(), "m", "f", 4, &dst)
+	if err != nil || calls.Load() != 2 || dst.String() != "done" {
+		t.Fatalf("calls %d, output %q, error %v", calls.Load(), dst.String(), err)
+	}
+}
+
+func TestGPUMachineFileRetryAfter(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		header string
+		delay  time.Duration
+	}{
+		{"3", 3 * time.Second},
+		{now.Add(8 * time.Second).Format(http.TimeFormat), 8 * time.Second},
+		{"invalid", time.Second},
+		{"9999999999", 0},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			var waits []time.Duration
+			c := New("session", WithClock(func() time.Time { return now }, func(d time.Duration) <-chan time.Time {
+				waits = append(waits, d)
+				return time.After(0)
+			}))
+			calls := 0
+			c.http.Transport = partTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					r := partReply(429, "")
+					r.Header.Set("Retry-After", tc.header)
+					return r, nil
+				}
+				return partReply(200, "done"), nil
+			})
+			err := c.GPUMachineFile(t.Context(), "m", "f", 4, io.Discard)
+			if tc.delay == 0 {
+				if err == nil || calls != 1 || len(waits) != 0 {
+					t.Fatalf("unbounded wait or early retry: %v, %d, %v", err, calls, waits)
+				}
+			} else if err != nil || calls != 2 || !slices.Equal(waits, []time.Duration{tc.delay}) {
+				t.Fatalf("calls %d, waits %v, error %v", calls, waits, err)
+			}
+		})
 	}
 }

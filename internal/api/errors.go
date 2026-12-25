@@ -25,6 +25,7 @@ type Error struct {
 	GPUAlternatives     []GPUAlternative
 	Status              int
 	Message             string
+	retryAfter          string // Untrusted HTTP hint, only for bounded read retries.
 }
 
 func (e *Error) Error() string {

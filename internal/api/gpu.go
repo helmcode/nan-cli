@@ -184,6 +184,9 @@ func gpuError(resp *http.Response, method, path string) error {
 	decoder.UseNumber()
 	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		err.retryAfter = resp.Header.Get("Retry-After")
+	}
 	route, _, _ := strings.Cut(path, "?")
 	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
 		number, _ := wire.MinMinutes.(json.Number)
@@ -497,12 +500,33 @@ func (c *Client) machinePart(ctx context.Context, path string, buf []byte) error
 		if err == nil || attempt >= 2 || !MachineReadTransient(err) {
 			return err
 		}
+		delay := time.Second << attempt
+		var remote *Error
+		if errors.As(err, &remote) && remote.retryAfter != "" {
+			delay = max(delay, machineRetryAfter(remote.retryAfter, c.now()))
+			// Don't let an untrusted header keep a transfer waiting indefinitely
+			// or resend a request sooner than the server permits.
+			if delay > c.http.Timeout {
+				return err
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-c.after(time.Second << attempt):
+		case <-c.after(delay):
 		}
 	}
+}
+
+func machineRetryAfter(header string, now time.Time) time.Duration {
+	// Saturate at uint32 seconds to avoid overflowing a time.Duration.
+	if seconds, err := strconv.ParseUint(header, 10, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return at.Sub(now)
+	}
+	return 0
 }
 
 func (c *Client) readMachinePart(ctx context.Context, path string, buf []byte) error {
@@ -530,7 +554,9 @@ func (c *Client) readMachinePart(ctx context.Context, path string, buf []byte) e
 			return io.ErrUnexpectedEOF
 		}
 		if readErr != nil {
-			return readErr
+			// A reset after valid response headers interrupts the part even
+			// when the transport's stream error has no public Go type.
+			return fmt.Errorf("%w: %w", io.ErrUnexpectedEOF, readErr)
 		}
 	}
 	return ErrInvalidGPUResponse
