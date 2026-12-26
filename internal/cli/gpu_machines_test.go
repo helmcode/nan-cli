@@ -208,8 +208,14 @@ func TestGPUMachineRejectUnsafeUpload(t *testing.T) {
 }
 
 func TestGPUMachineLifecycle(t *testing.T) {
+	blenderQuote := strings.Replace(machineQuoteJSON, "pytorch-v1", "blender-4.5-v1", 1)
+	blenderCmd := "quote " + gpuID + " --minutes 120 --runtime blender-4.5-v1"
+	blenderRequest := `{"project_id":"` + gpuID + `","minutes":120,"runtime":"blender-4.5-v1"`
 	for _, tc := range []struct{ args, method, path, request, response string }{
 		{"capabilities", "GET", "/capabilities", "", machineCapsJSON},
+		{"quote " + gpuID + " --minutes 120 --runtime pytorch-v1", "POST", "/quote", `{"project_id":"` + gpuID + `","minutes":120}`, machineQuoteJSON},
+		{blenderCmd, "POST", "/quote", blenderRequest + "}", blenderQuote},
+		{blenderCmd + " --resume " + gpuID, "POST", "/quote", blenderRequest + `,"resume_id":"` + gpuID + `"}`, blenderQuote[:len(blenderQuote)-1] + `,"checkpoint_sha256":"` + gpuIsolatedBundleSHA + `"}`},
 		{"quote " + gpuID + " --minutes 120", "POST", "/quote", `{"project_id":"` + gpuID + `","minutes":120}`, machineQuoteJSON},
 		{"quote " + gpuID + " --minutes 120 --resume " + gpuID, "POST", "/quote", `{"project_id":"` + gpuID + `","minutes":120,"resume_id":"` + gpuID + `"}`, machineQuoteJSON[:len(machineQuoteJSON)-1] + `,"checkpoint_sha256":"` + gpuIsolatedBundleSHA + `"}`},
 		{"start " + gpuID + " --max-micros 1252500", "POST", "/start", `{"quote_id":"` + gpuID + `","max_micros":1252500}`, machineJSON},
@@ -231,6 +237,9 @@ func TestGPUMachineLifecycle(t *testing.T) {
 					args = append(args, "--json")
 				}
 				out, err := runGPU(t, "session", serve, args...)
+				if strings.HasPrefix(tc.args, blenderCmd) && !strings.Contains(out, "blender-4.5-v1") {
+					t.Errorf("missing quoted runtime: %s", out)
+				}
 				if err != nil || out == "" || strings.Contains(out, "private") || jsonMode && !sameGPUJSON(out, tc.response) {
 					t.Fatalf("output %s err %v", out, err)
 				}
@@ -795,5 +804,53 @@ func TestGPUMachineRecoveryIsExplicit(t *testing.T) {
 	}, "machines", "wait", gpuID, "--timeout", "1s", "--json")
 	if err != nil || calls.Load() != 1 || !sameGPUJSON(out, failed) {
 		t.Errorf("machine followed program recovery: %s, %v, %d calls", out, err, calls.Load())
+	}
+}
+
+func TestGPUMachineRuntimeCapabilities(t *testing.T) {
+	for _, values := range []string{`["pytorch-v1"]`, `["pytorch-v1","blender-4.5-v1"]`, `["blender-4.5-v1","pytorch-v1"]`} {
+		response := strings.Replace(machineCapsJSON, `"version":1`, `"version":1,"runtimes":`+values, 1)
+		serve := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) }
+		out, err := runGPU(t, "session", serve, "machines", "capabilities", "--json")
+		if err != nil || !sameGPUJSON(out, response) {
+			t.Errorf("unexpected capabilities %s %v", out, err)
+		}
+		out, err = runGPU(t, "session", serve, "machines", "capabilities")
+		if err != nil || strings.Contains(out, "blender-4.5-v1") != strings.Contains(values, "blender-4.5-v1") {
+			t.Errorf("runtime availability for %s: %s %v", values, out, err)
+		}
+	}
+	for _, invalid := range []string{`["pytorch-v1","pytorch-v1"]`, `["blender-4.5-v1"]`, `["pytorch-v1","bad\nescape"]`, `[]`} {
+		response := strings.Replace(machineCapsJSON, `"version":1`, `"version":1,"runtimes":`+invalid, 1)
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) }, "machines", "capabilities", "--json")
+		if err == nil || out != "" {
+			t.Errorf("bad capabilities %s %v", out, err)
+		}
+	}
+}
+
+func TestGPUMachineRefusesRuntimeFallback(t *testing.T) {
+	const runtime = "blender-4.5-v1"
+	quote := strings.Replace(machineQuoteJSON, "pytorch-v1", runtime, 1)
+	var calls atomic.Int32
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not_found"}`)
+	}, "machines", "quote", gpuID, "--minutes", "120", "--runtime", runtime, "--json")
+	if err == nil || out != "" || calls.Load() != 1 {
+		t.Fatalf("unavailable runtime: output %s error %v requests %d", out, err, calls.Load())
+	}
+	for _, choice := range []string{"", "image:latest", "blender", "BLENDER-4.5-V1"} {
+		_, err := runGPU(t, "session", machineNoRequest(t), "machines", "quote", gpuID, "--minutes", "120", "--runtime", choice)
+		if err == nil {
+			t.Errorf("accepted %q", choice)
+		}
+	}
+	for _, m := range []struct{ choice, reply string }{{runtime, machineQuoteJSON}, {"pytorch-v1", quote}} {
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, m.reply) }, "machines", "quote", gpuID, "--minutes", "120", "--runtime", m.choice, "--json")
+		if err == nil || out != "" {
+			t.Errorf("runtime substitution %s %v", out, err)
+		}
 	}
 }
