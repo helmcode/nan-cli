@@ -21,23 +21,25 @@ import (
 )
 
 const (
-	machinePath          = "/machines"
-	machineRuntime       = "pytorch-v1"
-	machineMaxBytes      = 512 << 20
-	machineMaxCheckpoint = 128 << 20
-	machineWarning       = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
+	machinePath           = "/machines"
+	machineRuntime        = "pytorch-v1"
+	machineBlenderRuntime = "blender-4.5-v1"
+	machineMaxBytes       = 512 << 20
+	machineMaxCheckpoint  = 128 << 20
+	machineWarning        = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
 )
 
 type machineCapabilities struct {
-	Version         int    `json:"version"`
-	Available       *bool  `json:"available"`
-	Runtime         string `json:"runtime"`
-	MinMinutes      int    `json:"min_minutes"`
-	MaxMinutes      int    `json:"max_minutes"`
-	PartBytes       int    `json:"part_bytes"`
-	ProjectBytes    int    `json:"project_bytes"`
-	OutputBytes     int    `json:"output_bytes"`
-	CheckpointBytes int    `json:"checkpoint_bytes"`
+	Version         int      `json:"version"`
+	Available       *bool    `json:"available"`
+	Runtime         string   `json:"runtime"`
+	Runtimes        []string `json:"runtimes,omitempty"`
+	MinMinutes      int      `json:"min_minutes"`
+	MaxMinutes      int      `json:"max_minutes"`
+	PartBytes       int      `json:"part_bytes"`
+	ProjectBytes    int      `json:"project_bytes"`
+	OutputBytes     int      `json:"output_bytes"`
+	CheckpointBytes int      `json:"checkpoint_bytes"`
 }
 
 type machineFile struct {
@@ -174,15 +176,23 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	if caps.Version != 1 || caps.Available == nil || caps.Runtime != machineRuntime || caps.MinMinutes != 15 || (caps.MaxMinutes != 120 && caps.MaxMinutes != 480) || caps.PartBytes != api.GPUChunkSize || caps.ProjectBytes != machineMaxBytes || caps.OutputBytes != machineMaxBytes || caps.CheckpointBytes != machineMaxCheckpoint {
 		return caps, machineInvalid()
 	}
+	// Older servers only advertise the default runtime.
+	if caps.Runtimes != nil {
+		if !slices.Contains(caps.Runtimes, machineRuntime) || len(caps.Runtimes) > 2 ||
+			(len(caps.Runtimes) == 2 && !slices.Contains(caps.Runtimes, machineBlenderRuntime)) {
+			return caps, machineInvalid()
+		}
+	}
 	return caps, nil
 }
 
 func (g gpuCommands) machines() *cobra.Command {
 	cmd := &cobra.Command{
-		Use: "machines", Short: "Run detached PyTorch projects with downloadable checkpoints",
+		Use: "machines", Short: "Run detached PyTorch or Blender projects with downloadable checkpoints",
 		Long: `Run main.py on one isolated GPU without network or SSH. Upload a reviewed
 project, request a quote and explicitly approve the cost. The job continues
 after the CLI disconnects. Checkpoints require support in your program.
+Check capabilities before requesting Blender with quote --runtime blender-4.5-v1.
 ` + machineWarning,
 	}
 	caps := g.command("capabilities", "Check GPU Machines support without uploading or renting", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
@@ -194,6 +204,9 @@ after the CLI disconnects. Checkpoints require support in your program.
 			return a.p.JSON(v)
 		}
 		a.p.Line(fmt.Sprintf("GPU Machines available: %t  %s  %d to %d min", *v.Available, v.Runtime, v.MinMinutes, v.MaxMinutes))
+		if *v.Available && len(v.Runtimes) > 1 {
+			a.p.Line("Available runtimes for quote --runtime: " + strings.Join(v.Runtimes, ", "))
+		}
 		a.p.Line("Project and output up to 512 MiB each. Checkpoint up to 128 MiB.")
 		a.p.Note("Availability does not guarantee capacity. %s", machineWarning)
 		return nil
@@ -239,7 +252,9 @@ func (q machineQuote) validHold() bool {
 }
 
 func (g gpuCommands) machineQuoteCommand() *cobra.Command {
+	var runtime string
 	var req struct {
+		Runtime   string `json:"runtime,omitempty"`
 		ProjectID string `json:"project_id"`
 		Minutes   int    `json:"minutes"`
 		ResumeID  string `json:"resume_id,omitempty"`
@@ -251,6 +266,13 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		if c.Flags().Changed("resume") && !validGPUID(req.ResumeID) {
 			return gpuInvalid("--resume requires a previous machine ID")
 		}
+		if runtime != machineRuntime && runtime != machineBlenderRuntime {
+			return gpuInvalid("--runtime must be pytorch-v1 or blender-4.5-v1")
+		}
+		// Keep the original request shape for default-runtime quotes.
+		if runtime != machineRuntime {
+			req.Runtime = runtime
+		}
 		req.ProjectID = args[0]
 		var q machineQuote
 		if err := a.client.GPU(c.Context(), http.MethodPost, machinePath+"/quote", req, &q); err != nil {
@@ -260,7 +282,7 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			}
 			return err
 		}
-		if !validGPUID(q.QuoteID) || q.Runtime != machineRuntime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || (q.CollectionSeconds != 600 && q.CollectionSeconds != 780) || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		if !validGPUID(q.QuoteID) || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || (q.CollectionSeconds != 600 && q.CollectionSeconds != 780) || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
@@ -282,6 +304,7 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		a.p.Note("After approval: nan gpu machines start %s --max-micros %d", q.QuoteID, q.MaxMicros)
 		return nil
 	})
+	cmd.Flags().StringVar(&runtime, "runtime", machineRuntime, "execution environment from capabilities (pytorch-v1 or blender-4.5-v1). Use the same one with --resume")
 	cmd.Flags().IntVar(&req.Minutes, "minutes", 0, "required service window including transfers and collection (15 to 480)")
 	cmd.Flags().StringVar(&req.ResumeID, "resume", "", "use a verified checkpoint from a stopped or failed machine with the same project digest")
 	return cmd

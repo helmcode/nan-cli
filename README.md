@@ -202,7 +202,7 @@ any file. Never pass the key itself as an argument.
 
 ## Dedicated GPUs
 
-To run a multi-file PyTorch project after you disconnect, see
+To run a PyTorch or Blender project after you disconnect, see
 [GPU Machines](#gpu-machines). You can
 [test checkpoint recovery locally](#reproducible-pytorch-project) or
 [delegate the preparation to your agent](#delegate-to-an-agent) without
@@ -331,9 +331,9 @@ Use NaN CLI 0.2.33 or later (`nan --version`). The
 [community guide](https://nan.builders/docs/dedicated-gpu-machines)
 walks through a complete run, from a local recovery test to the final download.
 
-Use Machines to train a small model, score batches of data or run a
-simulation in blocks. Your PyTorch project keeps running after you close
-the terminal. NaN selects one on-demand RTX 3090 or RTX 4090 from
+Use Machines to render a Blender scene, train a model, score batches of
+data or run a simulation in blocks. Your project keeps running after you
+close the terminal. NaN selects one on-demand RTX 3090 or RTX 4090 from
 available inventory. The program has no network access or SSH. An external
 host can read the project, checkpoints and results. Keep credentials and
 sensitive data out of the project.
@@ -375,6 +375,25 @@ includes a recovery test you can run before signing in.
   Use letters, digits and underscores, with dots and hyphens allowed after
   the first character of each component.
 
+For headless Blender 4.5, pack the scene, all its resources and your
+reviewed Python scripts together. Your `main.py` can launch the built-in
+Blender executable. For example, with `scene.blend` and `render.py` beside it:
+
+```python
+import subprocess
+
+subprocess.run([
+    "/opt/blender/blender", "--background", "--factory-startup",
+    "--disable-autoexec", "--offline-mode", "--threads", "4",
+    "--python-exit-code", "1", "scene.blend", "--python", "render.py",
+], check=True)
+```
+
+In `render.py`, select Cycles with CUDA, verify that a CUDA GPU is
+available and stop if it is missing. Test a single frame before a sequence.
+Save the result to `/tmp/output.bin`. The runtime has no interactive editor
+or automatic checkpointing.
+
 Choose a new archive path outside the project. Packing does not run code
 or upload files.
 
@@ -395,7 +414,11 @@ your CLI session even when `NAN_TOKEN` is set.
 nan gpu machines capabilities --json
 ```
 
-For new work, require `available=true`, `version=1` and `runtime=pytorch-v1`.
+For new work, require `available=true` and `version=1`. The default runtime
+is `pytorch-v1`. For headless Blender, use CLI 0.2.37 or later and check
+that `runtimes` includes `blender-4.5-v1`. If it is absent, do not rent a
+default machine for a Blender project.
+
 With `available=false`, stay offline for new projects. You can still check
 existing rentals, stop them and retrieve unexpired files. Inventory is
 checked separately at quote time.
@@ -420,6 +443,13 @@ the returned `id` as `PROJECT_ID`. Upload and quote do not rent a GPU.
 
 ```bash
 nan gpu machines quote PROJECT_ID --minutes 120 --json
+```
+
+For Blender, use this command instead. Include the same runtime on
+every resume quote. Verify the returned runtime before approving a start.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --runtime blender-4.5-v1 --json
 ```
 
 Verify `sha256`, `gpu`, `region`, `hourly_micros`, `max_micros`, `minutes`
@@ -545,14 +575,15 @@ nan gpu machines get MACHINE_ID --json
 ```
 
 After a terminal status and with a confirmed unexpired checkpoint, use the
-previous machine ID to request a new quote.
+previous machine ID to request a new quote. For Blender, add
+`--runtime blender-4.5-v1` to the command below.
 
 ```bash
 nan gpu machines quote PROJECT_ID --minutes 120 --resume MACHINE_ID --json
 ```
 
 Cancellation or host loss discards changes after the last confirmed
-checkpoint. Use the same project digest. Both project and checkpoint
+checkpoint. Use the same project digest and runtime. Both project and checkpoint
 must have more than `max(180, minutes + 60)` minutes of validity left at
 quote and launch. For an eight-hour rental, both need more than nine
 hours left. You can upload the identical project again if necessary.
