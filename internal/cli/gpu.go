@@ -414,7 +414,8 @@ type gpuViewData struct {
 	Context                        int      `json:"supported_context_length"`
 	Images                         bool     `json:"supports_images"`
 	Job                            *gpuJobSpec
-	JobState                       string `json:"job_state"`
+	JobState                       string         `json:"job_state"`
+	Plan                           jobPlanReceipt `json:"plan"`
 	Step, Total                    int
 	Checkpoint                     bool  `json:"has_checkpoint"`
 	Bytes                          int64 `json:"artifact_bytes"`
@@ -695,6 +696,10 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 				}
 				continue
 			}
+			if key == "plan" && depth > 0 && jobKey != "" {
+				v[key] = gpuJobPlanView(v, item)
+				continue
+			}
 			if !gpuPublicField(key) || !validCheckpointField(key, item) {
 				delete(v, key)
 				continue
@@ -824,7 +829,11 @@ func gpuList(p *Printer, list []gpuViewData) {
 	if len(list) == 0 {
 		p.Note("No entries yet.")
 	}
-	for _, item := range list {
+	rows := planRows(list)
+	for i, item := range list {
+		if v := item.Plan.view; v != nil && rows[strings.ToLower(v.Root)] != i {
+			item.Plan = jobPlanReceipt{}
+		}
 		item.progress(p)
 	}
 }
@@ -1026,6 +1035,11 @@ func (v gpuViewData) progress(p *Printer) {
 		}
 	} else if validGPUID(v.EndpointID) {
 		p.Line("  dedicated/" + v.EndpointID)
+	}
+	if v.Plan.view != nil {
+		v.Plan.view.print(p)
+	} else if v.Plan.present {
+		p.Warn("Could not verify the continuation plan. Automatic purchases may still be active. Check the plan before resuming.")
 	}
 	showActivity := v.Status == "starting" || v.Status == "failed"
 	if v.Job != nil {

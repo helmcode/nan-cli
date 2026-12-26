@@ -1361,7 +1361,9 @@ review the save status and possible repeated charges. Never add
 stale or unverified save, and never lowers an explicit minimum. If the
 server reports `checkpoint_already_resumed`, reconcile with
 `nan gpu jobs ls` before considering another purchase.
-Completed uploads, checkpoints and artifacts expire after 24 hours.
+Completed uploads, checkpoints and artifacts normally expire after 24 hours.
+Long plans can extend encrypted input retention with consent and retire
+a replaced checkpoint early after verifying the restore and new progress.
 Job inputs need more than three hours remaining at quote and launch.
 
 ### Optional automatic job continuations
@@ -1381,8 +1383,9 @@ nan gpu jobs plan enable ROOT_ID --max-eur 12.50 --max-segments 3 --until "$UNTI
 nan gpu jobs plan show ROOT_ID --json
 ```
 
-The total budget and the 2–10 segment limit both include the original
-rental. `plan.spent_micros` tracks settled charges in millionths of a euro.
+The total budget and segment count both include the original rental.
+Standard plans allow 2–10 segments of 5–120 minutes each.
+`plan.spent_micros` tracks settled charges in millionths of a euro.
 Check the current job for ongoing usage. The server accounts for holds,
 available credit and the next rental's full maximum. Startup, service and
 release must fit before the deadline. The deadline limits new purchases
@@ -1394,7 +1397,30 @@ setting and rental minutes stay fixed. Prices may change. Check
 `plan.state` and `plan.reason` if capacity, access, files or limits prevent
 continuation. A plan does not guarantee completion.
 
+**Long-running plans** allow 11–1008 segments. The deadline must be
+within 31 days. Get explicit approval for both the automatic purchases
+and input retention before enabling one. For example, with a €100 total
+limit, at most 48 rentals and an approved deadline in `UNTIL`, run
+
+```bash
+nan gpu jobs plan enable ROOT_ID --max-eur 100 --max-segments 48 --until "$UNTIL" --long-running --retain-input --confirm
+```
+
+Both flags are required even for simulations. Omit both for 2–10 rentals.
+Enrollment and each confirmed purchase can extend encrypted input
+retention to 24 hours from that event, capped at three hours past the
+deadline. A later existing expiry is preserved. After a successful restore
+and verified progress, the latest checkpoint replaces the previous one.
+Check `plan.long_running` and `plan.retain_input` in `plan show --json`.
+Both are true for long-running plans and absent for standard plans.
+If matching capacity or an exchange rate is unavailable before purchase,
+a long plan checks again in up to three minutes while the next rental
+still fits before the deadline and the files remain eligible. Waiting
+does not extend retention or authorize an additional purchase.
+
 **Cancel future purchases separately from stopping a running job.**
+Cancellation also stops future input extensions. It does not erase the
+current checkpoint or shorten an existing expiry.
 
 ```bash
 nan gpu jobs plan cancel ROOT_ID --confirm
