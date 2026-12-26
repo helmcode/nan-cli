@@ -415,7 +415,7 @@ nan gpu machines capabilities --json
 ```
 
 For new work, require `available=true` and `version=1`. The default runtime
-is `pytorch-v1`. For headless Blender, use CLI 0.2.37 or later and check
+is `pytorch-v1`. For headless Blender, use CLI 0.2.38 or later and check
 that `runtimes` includes `blender-4.5-v1`. If it is absent, do not rent a
 default machine for a Blender project.
 
