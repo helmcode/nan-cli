@@ -36,6 +36,8 @@ var Commands = []string{
 	"runs", "runs cancel", "runs logs", "runs ls", "runs proposal",
 	"runs reject", "runs show",
 	"secrets", "secrets edit", "secrets ls", "secrets rm", "secrets set", "secrets show",
+	"spaces", "spaces ls", "spaces catalog", "spaces create", "spaces show",
+	"spaces usage", "spaces resize", "spaces rm",
 	"setup", "setup remove", "setup status",
 	"update",
 	"workspaces", "workspaces ls", "workspaces show", "workspaces logs", "workspaces ssh", "workspaces exec", "workspaces restart", "workspaces create", "workspaces rm",
