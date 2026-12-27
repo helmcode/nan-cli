@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -72,5 +73,14 @@ func TestCloudRejectsAmbiguousOptionsBeforeRun(t *testing.T) {
 		if err := guardCloudFlags(c).ExecuteContext(t.Context()); err == nil {
 			t.Errorf("accepted %v", args)
 		}
+	}
+}
+
+func TestCloudPipedConfirmation(t *testing.T) {
+	swap(t, &writeStdin, io.Reader(strings.NewReader("yes\n")))
+	swap(t, &writeStdinTTY, func() bool { return false })
+	a := &app{p: &Printer{tty: true, errOut: io.Discard}}
+	if err := cloudConfirm(a, false, "Apply?"); err == nil {
+		t.Fatal("piped data passed as confirmation")
 	}
 }
