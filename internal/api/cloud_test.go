@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCloudSessionAndAccountPin(t *testing.T) {
@@ -123,5 +124,12 @@ func TestCloudActionableRefusals(t *testing.T) {
 		if strings.Contains(err.Error(), "untrusted") || strings.Contains(err.Error(), "resource conflict") {
 			t.Errorf("%s: %v", code, err)
 		}
+	}
+}
+
+func TestCloudMutationBudget(t *testing.T) {
+	c := New("test-session")
+	if c.cloudHTTP(http.MethodGet) != c.http || c.cloudHTTP(http.MethodPost).Timeout <= 2*time.Minute || c.http.Timeout != requestTimeout {
+		t.Fatal("allow enough time for provisioning without changing the read timeout")
 	}
 }
