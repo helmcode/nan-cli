@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"strings"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -18,7 +20,7 @@ func cloudSession(a *app) error {
 func cloudConfirm(a *app, yes bool, question string) error {
 	question = runs.SanitizeLine(question)
 	if !yes && (a.p.JSONMode() || !a.p.Interactive()) {
-		return usageErrorf("%s: confirm with --yes", question)
+		return usageErrorf("%s. Pass --yes to confirm", strings.TrimRight(question, "?. "))
 	}
 	return confirm(&runsEnv{stderr: a.p.errOut}, yes, question)
 }
@@ -36,7 +38,7 @@ func cloudFlagValues(cmd *cobra.Command) error {
 			values = list.GetSlice()
 		}
 		for _, v := range values {
-			if len(v) >= 2 && v[:2] == "--" {
+			if strings.HasPrefix(v, "--") {
 				missing = usageErrorf("--%s needs a value before the next flag", f.Name)
 			}
 		}
