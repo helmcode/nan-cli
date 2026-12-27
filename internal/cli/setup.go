@@ -35,6 +35,8 @@ func newSetupCmd(get func() *app) *cobra.Command {
 		Use:   "setup",
 		Short: "Point the coding tools on this machine at NaN",
 		Long: "Point the coding tools on this machine at NaN: " + tools.List() + ".\n\n" +
+			"This needs your inference API key. Signing in and reading your usage\n" +
+			"with nan metrics usage do not need setup.\n\n" +
 			"Paste your API key - from cloud.nan.builders - and this writes it into the\n" +
 			"tools you pick. Only installed tools are offered, only NaN's part of each\n" +
 			"config is touched, and unticking a tool takes NaN back out of it.\n\n" +
@@ -42,10 +44,15 @@ func newSetupCmd(get func() *app) *cobra.Command {
 			"mistyped one is caught here rather than as a 401 inside every tool.\n\n" +
 			"With --tool NAME, configure only that one tool. The rest of the tools and\n" +
 			"the saved selection are left exactly as they are.\n\n" +
-			"With --dry-run, show what would be written without changing anything.\n\n" +
+			"With --all, configure every supported tool installed on this machine,\n" +
+			"without asking.\n\n" +
+			"With --dry-run, which needs --tool, show what would be written without\n" +
+			"changing anything:\n\n" +
+			"  nan setup --tool codex --dry-run\n\n" +
 			"For a machine with nobody at the keyboard:\n\n" +
 			"  echo \"$NAN_API_KEY\" | nan setup --key - --all\n" +
-			"  echo \"$NAN_API_KEY\" | nan setup --key - --tool Codex\n",
+			"  echo \"$NAN_API_KEY\" | nan setup --key - --tool Codex\n\n" +
+			"Guide: " + installGuideURL + "\n",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("tool") {
 				if strings.TrimSpace(toolName) == "" {

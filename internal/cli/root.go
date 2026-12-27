@@ -45,30 +45,31 @@ func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   build.Name,
 		Short: "nan.builders cloud CLI",
-		Long: "nan.builders from the terminal: your account, your usage, the coding tools\n" +
-			"on this machine, and agent runs in your workspaces.\n\n" +
-			"Run it with no arguments for the dashboard; run a subcommand to get one\n" +
-			"answer and your shell back.\n\n" +
-			"Examples:\n" +
-			"  nan                        open the dashboard\n" +
+		Long: "NaN account management CLI for nan.builders. Run nan for the dashboard.\n" +
+			"If a terminal agent also uses the name nan, check the executable first.\n" +
+			"\n" +
+			"Check access before reading usage:\n" +
+			"  nan auth status --json     check the saved session and available credentials\n" +
+			"  nan metrics usage --json   read token usage with an active session\n" +
+			"\n" +
+			"Reuse an active session. If unverified, retry later. For missing, expired\n" +
+			"or unreadable sessions, a person runs nan auth login and approves it in\n" +
+			"the browser. Keep keys, tokens, codes and sign-in links out of chat.\n" +
+			"\n" +
+			"Optional tool setup (requires an inference API key):\n" +
+			"  nan setup --tool codex --dry-run   validate the key and preview changes\n" +
+			"Ask before writing settings. Reading usage does not require setup.\n" +
+			"\n" +
+			"More help:\n" +
+			"  nan metrics usage --help   see what a command returns\n" +
+			"  nan auth status --help     check credentials by operation\n" +
+			"  nan config --help          pin this profile to one account (optional)\n" +
+			"\n" +
+			"Other examples:\n" +
 			"  nan update                 install the latest stable release\n" +
-			"  nan auth status --json     check whether you are signed in\n" +
-			"  nan auth login             sign in through your browser\n" +
-			"  nan setup                  point the coding tools here at NaN\n" +
 			"  nan run \"review PR 42\"     run an agent in your workspace\n" +
-			"  nan runs ls                your recent runs\n\n" +
-			"Getting access, for you or for an agent working for you:\n" +
-			"  1. nan auth status --json\n" +
-			"     Is there a session already? \"active\" needs no new sign-in, and\n" +
-			"     \"unverified\" is a connection problem: try again later.\n" +
-			"  2. nan auth login\n" +
-			"     Only when it is \"missing\", \"expired\" or \"unreadable\". You approve it\n" +
-			"     in your browser.\n" +
-			"  3. nan setup --tool codex --dry-run\n" +
-			"     Checks the saved API key and shows what would change, changing nothing.\n" +
-			"Keep keys, tokens, codes and sign-in links out of any chat.\n\n" +
-			"Steps 1 and 3 need v0.2.17 or later: see nan --version. To know whether\n" +
-			"this version can pin an account, try nan config --help.\n" +
+			"  nan runs ls                your recent runs\n" +
+			"\n" +
 			"Guide: " + installGuideURL + "\n",
 
 		// A failure is not a usage mistake. Printing the flag list under "your

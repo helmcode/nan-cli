@@ -8,14 +8,26 @@ import (
 )
 
 var metricsCmd = &cobra.Command{
-	Use:   "metrics",
-	Short: "Metrics and usage information",
+	Use:     "metrics",
+	Short:   "Metrics and usage information",
+	Example: "  nan metrics usage --json",
 }
 
 var metricsUsageCmd = &cobra.Command{
 	Use:   "usage",
 	Short: "Show usage metrics",
-	RunE:  runMetricsUsage,
+	Long: `Show the tokens your account has used. The answer is always JSON, with or
+without --json:
+
+  last24h, last30d, allTime   total tokens, and input and output per model
+  timeSeries                  the last 30 days, per day (UTC) and model; a day
+                              without usage is absent
+
+It uses the session from nan auth login; a platform token or an API key does
+not work here. Check the session with nan auth status --json. It only reads:
+no coding tool has to be set up.`,
+	Example: "  nan metrics usage --json",
+	RunE:    runMetricsUsage,
 }
 
 func init() {
