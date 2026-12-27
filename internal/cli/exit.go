@@ -89,6 +89,16 @@ func apiExit(err error, cred credential) *ExitError {
 	if errors.Is(err, session.ErrNotLoggedIn) {
 		return &ExitError{Code: exitAuth, Err: err}
 	}
+	var blocked *api.AccountError
+	if errors.As(err, &blocked) {
+		switch {
+		case errors.Is(err, api.ErrAccountMismatch):
+			return &ExitError{Code: exitAuth, Err: blocked}
+		case errors.Is(err, api.ErrAccountPin):
+			return &ExitError{Code: exitConfig, Err: blocked}
+		}
+		return &ExitError{Code: exitUnavailable, Err: blocked}
+	}
 	var apiErr *api.APIError
 	if !errors.As(err, &apiErr) {
 		return &ExitError{Code: exitUnavailable, Err: err}

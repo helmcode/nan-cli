@@ -109,6 +109,9 @@ func TestChecksForUpdate(t *testing.T) {
 		{[]string{"setup", "--tool", "codex", "--dry-run"}, false},
 		{[]string{"setup", "--tool", "codex"}, false},
 		{[]string{"setup", "--dry-run"}, false},
+		{[]string{"config"}, false},
+		{[]string{"config", "get", "account"}, false},
+		{[]string{"config", "inspect", "account"}, false},
 
 		{[]string{"setup"}, true},
 		{[]string{"setup", "--dry-run=false"}, true},

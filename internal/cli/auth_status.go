@@ -160,6 +160,9 @@ type statusInputs struct {
 	features *api.Features // set only when the session is active
 	envSet   bool          // NAN_TOKEN is set, even to something unusable
 	nanToken string
+	// pinReason is why the account pin blocks an active session, "" when it
+	// does not. It never names an account.
+	pinReason string
 }
 
 func runAuthStatus(ctx context.Context, a *app) error {
@@ -196,11 +199,12 @@ func gatherStatus(ctx context.Context) statusInputs {
 
 	// The same request, through the same client, that the write commands
 	// make to read features.write_api (requireWriteAPI): one call tells
-	// both whether the session is accepted and whether it may write.
-	f, err := credential{kind: credSession, session: sess.Token}.client().Features(ctx)
+	// both whether the session is accepted and whether it may write, and
+	// whether it is of the pinned account.
+	f, id, err := credential{kind: credSession, session: sess.Token}.client().FeaturesAndAccount(ctx)
 	switch {
 	case err == nil:
-		in.state, in.features = sessionActive, f
+		in.state, in.features, in.pinReason = sessionActive, f, pinReason(id)
 	case errors.Is(err, api.ErrSessionExpired):
 		in.state = sessionExpired
 	default:
@@ -209,6 +213,21 @@ func gatherStatus(ctx context.Context) statusInputs {
 		in.state = sessionUnverified
 	}
 	return in
+}
+
+// pinReason is why the commands would refuse to send a session of account
+// id ("" when the platform named none), or "" when they would not.
+func pinReason(id string) string {
+	pin, err := session.AccountPin()
+	switch {
+	case err != nil:
+		return "the account pinned for this profile could not be read: check ~/.config/nan/config.json"
+	case pin == "" || pin == id:
+		return ""
+	case id == "":
+		return "an account is pinned for this profile and nan.builders did not confirm the account ID of this session: try again later"
+	}
+	return "this session is not the account pinned for this profile: sign in with the pinned account, or review the pin with nan config inspect account"
 }
 
 // nanTokenKind is what NAN_TOKEN holds, by the shape the commands check
@@ -256,7 +275,7 @@ const (
 	reasonNotSignedIn = "not signed in: run nan auth login"
 	reasonUnreadable  = "the saved session file is damaged: run nan auth login"
 	reasonExpired     = "the saved session has expired: run nan auth login"
-	reasonUnverified  = "could not reach nan.builders to check the saved session; try again when online"
+	reasonUnverified  = "nan.builders did not confirm the saved session (no connection, or trouble on its side): try again later, no need to sign in again"
 	reasonEnvInvalid  = tokenEnvVar + " is set but is not a valid token (nan_pat_... or sk-...); it is used first and " +
 		"nothing else is tried: fix or unset it"
 )
@@ -268,6 +287,9 @@ func viaSession(in statusInputs, cmds []string, after string) opStatus {
 	op := opStatus{Source: srcSession, Commands: cmds}
 	switch in.state {
 	case sessionActive:
+		if in.pinReason != "" {
+			return unavailable(cmds, srcSession, in.pinReason)
+		}
 		op.Status = statusAvailable
 	case sessionExpired:
 		op.Status, op.Reason = statusUnavailable, reasonExpired+after
@@ -345,7 +367,7 @@ func setupStatus(in statusInputs) opStatus {
 	if in.sess != nil && in.sess.APIKey != "" {
 		return serverDecides(setupCommands, srcSavedInference, "nan setup checks the key against the cluster before writing it")
 	}
-	return unavailable(setupCommands, "", "no saved API key: nan setup asks for one, or pass --key")
+	return unavailable(setupCommands, "", "no saved API key: "+saveKeyHint)
 }
 
 // writeAPIStatus is what newWriteEnv, the write commands' own choice, picks,
@@ -378,7 +400,7 @@ func writeAPIStatus(in statusInputs) opStatus {
 	case credStoredToken:
 		return serverDecides(writeCommands, srcSavedPlatformToken, writeTokenNote)
 	}
-	if in.state == sessionActive && !in.features.WriteAPI {
+	if in.state == sessionActive && in.pinReason == "" && !in.features.WriteAPI {
 		return unavailable(writeCommands, srcSession, "the platform does not take writes from the CLI for your account yet: "+
 			"use the portal; while a session is saved, "+tokenEnvVar+" and a saved platform token are not tried")
 	}

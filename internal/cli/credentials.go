@@ -30,8 +30,9 @@ var (
 )
 
 // newRunsClient is the run commands' client, pointed where runsBaseURL says.
+// Like newAPIClient's, it sends the session only for the pinned account.
 func newRunsClient(token, apiKey string) *api.RunsClient {
-	c := api.NewRunsClient(token, apiKey)
+	c := api.NewRunsClient(token, apiKey).WithAccountPin(session.AccountPin)
 	if runsBaseURL != "" {
 		c = c.WithBaseURL(runsBaseURL)
 	}
@@ -40,10 +41,11 @@ func newRunsClient(token, apiKey string) *api.RunsClient {
 
 // newAPIClient is the session's client, pointed where apiBaseURL says.
 func newAPIClient(token string) *api.Client {
+	opts := []api.Option{api.WithAccountPin(session.AccountPin)}
 	if apiBaseURL != "" {
-		return api.New(token, api.WithBaseURL(apiBaseURL))
+		opts = append(opts, api.WithBaseURL(apiBaseURL))
 	}
-	return api.New(token)
+	return api.New(token, opts...)
 }
 
 // tokenFileFlag is --token-file on `nan run` and `nan runs`.

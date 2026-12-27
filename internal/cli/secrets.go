@@ -634,10 +634,12 @@ func createSecret(ctx context.Context, env *runsEnv, in *secretSet, looked bool)
 }
 
 // lostAnswer is a request that may or may not have reached the platform:
-// no answer came back. A refusal, a 5xx or an expired session is not one.
+// no answer came back. A refusal, a 5xx or an expired session is not one,
+// nor is a request the account pin kept from leaving.
 func lostAnswer(err error) bool {
 	var apiErr *api.APIError
-	return !errors.As(err, &apiErr) && !errors.Is(err, api.ErrSessionExpired) && !errors.Is(err, context.Canceled)
+	var blocked *api.AccountError
+	return !errors.As(err, &apiErr) && !errors.As(err, &blocked) && !errors.Is(err, api.ErrSessionExpired) && !errors.Is(err, context.Canceled)
 }
 
 func replaceSecret(ctx context.Context, env *runsEnv, in *secretSet, existing *api.Secret) error {

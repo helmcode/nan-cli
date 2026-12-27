@@ -116,6 +116,21 @@ func LoadOrEmpty() *Session {
 }
 
 // Save writes the session.
+func Save(s *Session) error {
+	// G117 flags this for marshalling a field that looks like a secret. It
+	// is one, and writing it here is the point: writePrivate creates the file
+	// 0600 and re-tightens it on every save.
+	data, err := json.Marshal(s) //nolint:gosec // G117: deliberate, see the Session doc
+	if err != nil {
+		return err
+	}
+	if _, err := dir(); err != nil {
+		return err
+	}
+	return writePrivate(Path(), data)
+}
+
+// writePrivate writes a file only the member can read.
 //
 // Via a temp file and a rename, for two reasons that both cost a release
 // somewhere. os.WriteFile applies its mode only where it CREATES the file,
@@ -126,19 +141,9 @@ func LoadOrEmpty() *Session {
 // Creating a new file 0600 and renaming it over the top is the only version
 // of this that ends with the mode we asked for whatever was there before,
 // and never leaves a half-written one behind.
-func Save(s *Session) error {
-	d, err := dir()
-	if err != nil {
-		return err
-	}
+func writePrivate(path string, data []byte) error {
+	d := filepath.Dir(path)
 	if err := os.MkdirAll(d, 0o700); err != nil {
-		return err
-	}
-	// G117 flags this for marshalling a field that looks like a secret. It
-	// is one, and writing it here is the point: the file is created 0600 and
-	// re-tightened on every save by the rename below.
-	data, err := json.Marshal(s) //nolint:gosec // G117: deliberate, see the Session doc
-	if err != nil {
 		return err
 	}
 
@@ -163,7 +168,7 @@ func Save(s *Session) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, Path())
+	return os.Rename(name, path)
 }
 
 // Delete removes the session. A file that is already gone is success: that

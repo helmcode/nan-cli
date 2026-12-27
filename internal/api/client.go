@@ -55,6 +55,7 @@ type Client struct {
 	appURL  string
 	token   string
 	http    *http.Client
+	guard   *accountGuard // nil without WithAccountPin
 
 	// now and after are the clock the device sign-in waits by; the tests
 	// replace them (WithClock) to advance time without sleeping.
@@ -172,6 +173,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 // send is do for a caller that needs the status of an answer below 400: a
 // redirect is not followed, and so arrives here as a status like any other.
 func (c *Client) send(ctx context.Context, method, path string, body, out any) (int, error) {
+	if err := c.CheckAccount(ctx); err != nil {
+		return 0, err
+	}
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)

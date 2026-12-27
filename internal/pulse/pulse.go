@@ -356,7 +356,7 @@ func (m model) takeLoad(s snapshot) (tea.Model, tea.Cmd) {
 		// are still the member's, so only the token goes.
 		m.session.Token = ""
 		_ = session.Save(m.session)
-		m.client = api.New("")
+		m.client = m.client.WithToken("")
 		m.expiredNotice = true
 		switch {
 		case first && !m.inFlow():
@@ -413,7 +413,7 @@ func (m model) afterSignIn() (tea.Model, tea.Cmd) {
 	// A client still holding the token it started with sends no session,
 	// and the platform answers `unauthorized`: exactly what a failed
 	// sign-in looks like.
-	m.client = api.New(m.signIn.Token)
+	m.client = m.client.WithToken(m.signIn.Token)
 	m.signIn = flow.NewSignIn()
 	m.expiredNotice = false
 	cmds := []tea.Cmd{m.startLoad()}
@@ -484,7 +484,7 @@ func (m model) finishSignOut(revokeErr error) (tea.Model, tea.Cmd) {
 	removed, failed := tools.RemoveAll()
 
 	m.session = &session.Session{}
-	m.client = api.New("")
+	m.client = m.client.WithToken("")
 	m.snap, m.sigs, m.newModels = snapshot{}, nil, nil
 	m.expiredNotice = false
 	m.goTo(areaHome)
