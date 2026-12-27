@@ -317,7 +317,7 @@ func TestGPUMachineApprovalErrors(t *testing.T) {
 		"quote_type_mismatch":   "machines quote",
 		"capacity_busy":         "busy",
 		"isolation_unavailable": "machines capabilities",
-		"endpoint_limit":        "isolated",
+		"endpoint_limit":        "shared rental limit",
 	} {
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(409)
@@ -325,6 +325,9 @@ func TestGPUMachineApprovalErrors(t *testing.T) {
 		}, "machines", "start", gpuID, "--max-micros", "1", "--json")
 		if err == nil || out != "" || gpuFailure(err).Code != code || !strings.Contains(gpuFailure(err).Message, hint) || strings.Contains(err.Error(), "private-value") {
 			t.Errorf("bad error for %s: %v", code, err)
+		}
+		if code == "endpoint_limit" && err != nil {
+			wantAll(t, code, gpuFailure(err).Message, "nan gpu machines list", "nan gpu jobs isolated list", "nan gpu jobs ls", "nan gpu status")
 		}
 	}
 }
@@ -804,6 +807,39 @@ func TestGPUMachineRecoveryIsExplicit(t *testing.T) {
 	}, "machines", "wait", gpuID, "--timeout", "1s", "--json")
 	if err != nil || calls.Load() != 1 || !sameGPUJSON(out, failed) {
 		t.Errorf("machine followed program recovery: %s, %v, %d calls", out, err, calls.Load())
+	}
+}
+
+func TestGPUMachineRentalLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		valid       bool
+	}{
+		{"legacy", "", true},
+		{"shared", `"max_active_rentals":5,`, true},
+		{"invalid", `"max_active_rentals":-1,`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := "{" + tc.field + machineCapsJSON[1:]
+			serve := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) }
+			out, err := runGPU(t, "session", serve, "machines", "capabilities", "--json")
+			if !tc.valid {
+				if err == nil || out != "" {
+					t.Fatalf("invalid rental limit accepted: %s %v", out, err)
+				}
+				return
+			}
+			if err != nil || !sameGPUJSON(out, response) {
+				t.Errorf("unexpected capabilities %s %v", out, err)
+			}
+			out, err = runGPU(t, "session", serve, "machines", "capabilities")
+			if err != nil || strings.Contains(out, "Active rental limit") != (tc.field != "") {
+				t.Fatalf("rental limit %s %v", out, err)
+			}
+			if tc.field != "" {
+				wantAll(t, "shared rental limit", out, "limit of 5", "endpoints", "jobs", "stopping")
+			}
+		})
 	}
 }
 

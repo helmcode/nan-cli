@@ -561,6 +561,16 @@ absorbs costs above the approved maximum.
 
 #### Start and monitor one rental
 
+With Machines, you can have up to five active rentals in total across
+Machines, inference endpoints and jobs, including isolated jobs. Each rental
+uses one slot regardless of GPU model. Rentals in `stopping` still count.
+Without Machines, the default limit for isolated jobs is one.
+
+Check `max_active_rentals` in `nan gpu machines capabilities --json` for the
+account limit. Availability depends on inventory. If you see `endpoint_limit`,
+check `nan gpu machines list`, `nan gpu jobs isolated list`, `nan gpu jobs ls`
+and `nan gpu status` before requesting another rental.
+
 **Starting spends credit.** After explicit approval, use the quoted
 `quote_id` as `QUOTE_ID` and the approved `max_micros` as `APPROVED_MICROS`.
 Keep these values so you can reconcile an interrupted request.
