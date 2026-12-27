@@ -152,7 +152,7 @@ func TestGPUProgramJob(t *testing.T) {
 			}
 			wantAll(t, tc.args, out, "2026-12-24T11:00:00Z")
 			if strings.Contains(tc.reply, httpProgram) {
-				wantAll(t, tc.args, out, "http", "no total cap", "hold", "15 minutes", "isolated stop "+gpuID)
+				wantAll(t, tc.args, out, "http", "no total cap by default", "nan gpu budget show "+gpuID, "hold", "15 minutes", "isolated stop "+gpuID)
 			}
 		})
 	}

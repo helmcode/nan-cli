@@ -34,14 +34,7 @@ func compareName(s string) bool {
 	return compareLabel.MatchString(s) && !gpuCredential.MatchString(s) && !validGPUID(s)
 }
 
-// Reject ambiguous duplicate keys (including escaped spellings), trailing
-// values and extreme nesting before decoding typed user input or model JSON.
 func compareJSON(data []byte, target any) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
 	_, input := target.(*compareCase)
 	// encoding/json accepts case-insensitive aliases. Keep the keys in
 	// responses and summaries canonical, including fields that allow null.
@@ -50,6 +43,17 @@ func compareJSON(data []byte, target any) bool {
 	case *compareSummary, *comparisonBill, *compareResponse:
 		lower = true
 	}
+	return decodeGPUJSON(data, target, lower, input)
+}
+
+// Reject ambiguous duplicate keys (including escaped spellings), trailing
+// values and extreme nesting before decoding typed user input, model JSON or billing receipts.
+func decodeGPUJSON(data []byte, target any, lower, input bool) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
 	if !compareValue(d, 0, lower, input) {
 		return false
 	}

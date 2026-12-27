@@ -642,7 +642,9 @@ nan gpu jobs isolated quote --python job.json --mode background --minutes 120 --
 nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
 ```
 
-**Continuous operation has no total cap.** A continuous quote has
+**Continuous operation has no total cap by default.** After start you can
+[limit total spending](#limit-total-spending-on-a-continuous-service).
+A continuous quote has
 `minutes: 0`, `continuous: true` and `timeout_seconds: 0`. Approve the hourly
 rate from `hourly_micros` and the initial reservation from `max_micros`
 independently. The first hold includes startup, a 15 minute window and
@@ -680,7 +682,7 @@ Standard recovery needs a confirmed checkpoint, verified release of the old VM,
 available credit and eligible capacity. Each replacement stays in the same
 broad region and has at least as much VRAM as the original GPU. It has a
 new job ID and stays within the original hourly and first hold limits. **Every startup is
-billable, including a failed one. There is no total spending cap.** A
+billable, including a failed one. There is no total spending cap by default.** A
 replacement can repeat work after the last confirmed checkpoint. Design
 for duplicate work and keep secrets out of the state.
 
@@ -729,7 +731,7 @@ dispatched anywhere in the chain. NaN may start up to three
 paid replacements per rolling 24-hour window. After three, it waits until
 the oldest attempt leaves the window. Check `recovery_retry_at` on the
 current job for the next retry time, when available. Credit and the original
-hourly and first hold limits still apply. **There is no total spending cap.**
+hourly and first hold limits still apply. **There is no total spending cap by default.**
 
 Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
 reaches `stopped` or `failed` without a `replacement_id`, recovery has ended
@@ -991,7 +993,9 @@ Use `--continuous` for on-demand inference only. Omit `--minutes` and
 nan gpu quote owner/model --revision "$REVISION" --engine vllm --continuous --json
 ```
 
-**Continuous inference has no total cap.** The reservation renews every
+**Continuous inference has no total cap by default.** After launch you can
+[limit total spending](#limit-total-spending-on-a-continuous-service).
+The reservation renews every
 15 minutes while credit lasts. Check your account's automatic top-up settings
 before launch. Startup and release are billable for the original GPU and
 its replacements, including failed starts. Review both limits on the offer.
@@ -1024,7 +1028,7 @@ while credit lasts. An unconfirmed purchase without allocation evidence ends
 recovery. After three paid replacements in a rolling 24-hour
 window, NaN waits until the oldest attempt leaves that window. Check
 `recovery_retry_at` in `nan gpu status --json` for the next retry time
-when available. **There is no total spending cap.**
+when available. **There is no total spending cap by default.**
 
 Run `nan gpu incidents --json` for up to 100 recent events over 30 days.
 Each event includes its UTC time, workload, stable endpoint or program ID
@@ -1039,6 +1043,30 @@ requests. Check the outcome before resubmitting them.
 Use the stable `endpoint_id` from status to stop renewals and replacements,
 including during recovery. Use `--if-idle` to protect pending requests.
 Check status until release is confirmed.
+
+### Limit total spending on a continuous service
+
+Use the stable `endpoint_id` from `nan gpu status --json` for inference.
+For a continuous background or private HTTP program, use the root
+`program_id` from `nan gpu jobs isolated get JOB_ID --json`. If absent, use
+the original job ID. A single limit covers the entire replacement chain.
+
+```bash
+nan gpu budget show ENDPOINT_ID --json
+nan gpu budget set ENDPOINT_ID --max-eur 42.50 --confirm
+```
+
+**Once set, a limit can only be lowered.** You cannot remove it or set it
+below charges plus outstanding holds. Use 0.000001 to 1000000 EUR with up
+to six decimal places. The limit includes past spending, startup, failed
+starts and release. The hourly and first hold limits still apply.
+
+In JSON, `limit_micros` of zero means no total cap. Otherwise subtract
+`spent_micros` and `held_micros` from `limit_micros` to find the uncommitted
+amount. NaN stops renewing or buying replacements when the next hold
+would exceed the limit. A budget does not guarantee runtime or cancel an
+active reservation. If a change returns `budget_outcome_unknown`, billing
+may continue. Run `nan gpu budget show ENDPOINT_ID` before retrying.
 
 ### Compare a LoRA with its base on one GPU
 

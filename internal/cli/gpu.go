@@ -35,7 +35,8 @@ Online GPU commands use your signed-in session even when NAN_TOKEN is set.
 
 Checking a model and requesting quotes do not reserve credit. Launching with
 a quote ID spends credit. Choose a maximum total in EUR or authorize
-continuous inference with no total cap. Billing starts at
+continuous inference with no total cap by default. After launch, use
+nan gpu budget to set a total limit on a continuous service. Billing starts at
 allocation and includes startup and release. With --json, read successful
 results from stdout and errors from stderr. Check the exit code first.`,
 	}
@@ -43,7 +44,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 		return gpuQuery(c.Context(), a, "", nil)
 	})
 	status.Long = status.Short + ".\n\n" + continuousHelp
-	cmd.AddCommand(status, g.incidents(), g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
+	cmd.AddCommand(status, g.incidents(), g.budget(), g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
 	return cmd
 }
 
@@ -76,7 +77,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "download", "create", "publish", "enable", "cancel", "start", "output", "logs", "checkpoint", "upload", "wait", "stop", "request":
+		case "launch", "set", "download", "create", "publish", "enable", "cancel", "start", "output", "logs", "checkpoint", "upload", "wait", "stop", "request":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)
@@ -267,7 +268,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		cmd.Long += "\n\nChoose --minutes or --continuous. Spot requires --minutes.\n" + continuousHelp
 		cmd.Flags().Lookup("minutes").Usage = "time limit in minutes (5 to 120), required unless --continuous"
 		cmd.Flags().BoolVar(&q.PersistentRecovery, "persistent-recovery", false, persistentInferenceFlag)
-		cmd.Flags().BoolVar(&continuous, "continuous", false, "quote renewable on-demand inference with automatic replacement and no total cap")
+		cmd.Flags().BoolVar(&continuous, "continuous", false, "quote renewable on-demand inference with automatic replacement and no total cap by default")
 		cmd.Flags().IntVar(&q.Context, "context-length", 0, "context length in tokens")
 		cmd.Flags().IntVar(&q.Sequences, "max-sequences", 0, "maximum concurrent sequences")
 	}
@@ -317,7 +318,7 @@ func (g gpuCommands) launch(job bool) *cobra.Command {
 		cmd.Long = cmd.Short + ".\nUse --max-eur for a fixed duration. For continuous inference, supply\n--continuous, --max-hourly-eur and --max-first-window-eur together.\n\n" + continuousHelp
 		cmd.Flags().Lookup("max-eur").Usage = "maximum total EUR including startup and release, required for fixed duration"
 		cmd.Flags().BoolVar(&in.PersistentRecovery, "persistent-recovery", false, persistentInferenceFlag)
-		cmd.Flags().BoolVar(&in.Continuous, "continuous", false, "authorize automatic renewals and replacements with no total cap")
+		cmd.Flags().BoolVar(&in.Continuous, "continuous", false, "authorize automatic renewals and replacements with no total cap by default")
 		cmd.Flags().StringVar(&hourly, "max-hourly-eur", "", "maximum EUR/hour for continuous inference and replacements")
 		cmd.Flags().StringVar(&first, "max-first-window-eur", "", "maximum EUR for the initial hold only, including startup and release")
 	}
@@ -991,7 +992,9 @@ func (v gpuViewData) progress(p *Printer) {
 	if advice := gpuJobAdvice(v.GPUJobDiagnostic); advice != "" {
 		p.Note("%s", advice)
 	}
-	if v.Job == nil && v.Recovery == "continuous" {
+	if v.Job == nil && v.Failure == "budget_limit" {
+		budgetFailureNote(p, v.EndpointID)
+	} else if v.Job == nil && v.Recovery == "continuous" {
 		v.continuousSummary(p, false)
 	}
 	if v.Failure == "insufficient_balance" {

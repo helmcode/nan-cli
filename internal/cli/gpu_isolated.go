@@ -508,6 +508,14 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		p.Note("This rental has a replacement. Follow nan gpu jobs isolated get %s through the last job to check charges and release.", job.ReplacementID)
 		return
 	}
+	if job.FailureCode == "budget_limit" {
+		root := job.ID
+		if job.ProgramID != nil {
+			root = *job.ProgramID
+		}
+		budgetFailureNote(p, root)
+		return
+	}
 	if job.PersistentRecovery && job.Status == "stopping" {
 		switch job.FailureCode {
 		case "interrupted", "execution_failed", "startup_timeout":
@@ -528,7 +536,15 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		return
 	}
 	if job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping" {
-		p.Note("Renews every 15 minutes while credit lasts, with no total cap. End with nan gpu jobs isolated stop %s.", job.ID)
+		p.Note("Renews every 15 minutes while credit lasts, with no total cap by default. End with nan gpu jobs isolated stop %s.", job.ID)
+		switch {
+		case job.ProgramID != nil:
+			p.Note("Check total spending with nan gpu budget show %s.", *job.ProgramID)
+		case job.PreviousID == "":
+			p.Note("Check total spending with nan gpu budget show %s.", job.ID)
+		default:
+			p.Note("Check total spending with nan gpu budget show using the original job ID.")
+		}
 		switch {
 		case job.PersistentRecovery:
 			p.Note("%s", persistentProgramNotice)

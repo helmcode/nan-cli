@@ -11,20 +11,21 @@ import (
 
 const continuousHelp = `Continuous inference renews every 15 minutes while credit lasts.
 Account auto-recharge settings apply. The hourly ceiling covers replacements. The first hold covers one
-window plus startup and release. There is no total cap. Startup and automatic
+window plus startup and release. There is no total cap by default. Startup and automatic
 replacements are billable even if startup fails. By default up to 3 replacements are
 allowed before a pause. The limit resets after 24 hours of stable operation.
 For persistent recovery, add --persistent-recovery to both quote and launch.
 ` + persistentInferenceNotice + `
 Check recovery_retry_at in nan gpu status --json for the next retry time.
 Recovery keeps the same endpoint. NaN does not replay interrupted requests.
+Use nan gpu budget set ENDPOINT_ID after launch to limit total spending.
 Run nan gpu stop ENDPOINT_ID to end renewals and check nan gpu status until
 release is confirmed.`
 
 const (
 	persistentInferenceFlag   = "with --continuous, keep looking for capacity and retry transient failures including startup"
 	persistentWindow          = "After 3 paid replacements in a rolling 24-hour window, NaN waits for a slot to reopen."
-	persistentInferenceNotice = "Persistent recovery retries transient failures, including startup, and keeps searching for capacity within the hourly ceiling while credit lasts. An unconfirmed purchase without allocation evidence ends recovery. " + persistentWindow + " There is no total cap."
+	persistentInferenceNotice = "Persistent recovery retries transient failures, including startup, and keeps searching for capacity within the hourly ceiling while credit lasts. An unconfirmed purchase without allocation evidence ends recovery. " + persistentWindow + " There is no total cap by default."
 )
 
 func validateInferenceRecovery(c *cobra.Command, continuous, persistent bool) error {
@@ -114,7 +115,7 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 	case !quote && v.Status == "stopping":
 		p.Line("  Releasing this allocation. Check status until release is confirmed.")
 	default:
-		p.Line("  Renews every 15 minutes while credit lasts, with no total cap.")
+		p.Line("  Renews every 15 minutes while credit lasts, with no total cap by default.")
 	}
 	p.Line("  NaN bills startup and replacements, including failed starts.")
 	flags := "--continuous"
@@ -141,6 +142,9 @@ func (v gpuViewData) continuousSummary(p *Printer, quote bool) {
 		state += "   reservation through " + v.ReservationExpires
 	}
 	p.Line(runs.SanitizeLine(state))
+	if validGPUID(v.EndpointID) {
+		p.Line("  Check total spending with nan gpu budget show " + v.EndpointID)
+	}
 	if validGPUID(v.EndpointID) && (v.Status != "paused" || v.PersistentRecovery) {
 		p.Line("  End renewals with nan gpu stop " + v.EndpointID)
 	}
