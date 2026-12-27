@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -25,23 +26,37 @@ func cloudConfirm(a *app, yes bool, question string) error {
 	return confirm(&runsEnv{stderr: a.p.errOut}, yes, question)
 }
 
-// A missing option value can consume the next flag, silently turning a
-// preview into a write. Reject this before invoking any resource command.
-func cloudFlagValues(cmd *cobra.Command) error {
-	var missing error
-	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if f.NoOptDefVal != "" {
-			return
+// Check each assignment while parsing, including repeated flags. Looking at
+// only the final value would miss --name --dry-run --name demo --yes.
+func guardCloudFlags(c *cobra.Command) *cobra.Command {
+	guard := func(f *pflag.Flag) {
+		if _, ok := f.Value.(*cloudOption); !ok && (f.Value.Type() == "string" || f.Name == "dry-run") {
+			f.Value = &cloudOption{Value: f.Value, flag: f}
 		}
-		values := []string{f.Value.String()}
-		if list, ok := f.Value.(pflag.SliceValue); ok {
-			values = list.GetSlice()
-		}
-		for _, v := range values {
-			if strings.HasPrefix(v, "--") {
-				missing = usageErrorf("--%s needs a value before the next flag", f.Name)
-			}
-		}
-	})
-	return missing
+	}
+	c.Flags().VisitAll(guard)
+	c.PersistentFlags().VisitAll(guard)
+	for _, child := range c.Commands() {
+		guardCloudFlags(child)
+	}
+	return c
+}
+
+type cloudOption struct {
+	pflag.Value
+	flag *pflag.Flag
+}
+
+func (o *cloudOption) Set(value string) error {
+	if strings.HasPrefix(value, "--") {
+		return errors.New("provide a value before the next flag")
+	}
+	preview := o.flag.Name == "dry-run" && o.flag.Changed && o.String() == "true"
+	if err := o.Value.Set(value); err != nil {
+		return err
+	}
+	if preview && o.String() != "true" {
+		return errors.New("cannot turn off an earlier --dry-run")
+	}
+	return nil
 }
