@@ -47,7 +47,7 @@ func run(args []string) int {
 	root := cli.NewRootCmd()
 	root.SetArgs(args)
 	target, _, _ := root.Find(args)
-	report := !completing(args) && !quiet(args) && !cli.LocalOnly(target)
+	report := !completing(args) && !quiet(args) && !preview(target, args) && !cli.LocalOnly(target)
 	rec := &telemetry.Recorder{}
 	if report {
 		rec = telemetry.Start(ctx, start)
@@ -94,6 +94,27 @@ func reportError(rec *telemetry.Recorder, err error, code int) {
 func completing(args []string) bool {
 	return len(args) > 0 &&
 		(args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
+}
+
+// A resource preview can read live state, but must not enqueue telemetry.
+// Cobra has located the target at this point and has not parsed its flags.
+func preview(target *cobra.Command, args []string) bool {
+	if target == nil || target.Flags().Lookup("dry-run") == nil {
+		return false
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		name, value, explicit := strings.Cut(arg, "=")
+		if name == "--dry-run" {
+			enabled, _ := strconv.ParseBool(value)
+			if !explicit || enabled {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // valueFlags are the flags on the way to setup and auth that take their

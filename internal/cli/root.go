@@ -91,6 +91,11 @@ func NewRootCmd() *cobra.Command {
 				a = &app{p: NewPrinter(asJSON, noColor)}
 				return nil
 			}
+			if cmd.Flags().Lookup("dry-run") != nil && cmd.Flags().Lookup("yes") != nil {
+				if err := cloudFlagValues(cmd); err != nil {
+					return err
+				}
+			}
 			a = newApp(asJSON, noColor)
 			activeApp.Store(&get)
 			return nil
@@ -186,11 +191,9 @@ func checksForUpdate(cmd *cobra.Command) bool {
 		if cmd.Flags().Changed("tool") {
 			return false
 		}
-		if dry, err := cmd.Flags().GetBool("dry-run"); err == nil && dry {
-			return false
-		}
 	}
-	return true
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	return !dry
 }
 
 // ExitCode is how a failed command ends. `nan run` and `nan runs` have a
