@@ -107,6 +107,12 @@ func cloudRefusal(status int, data []byte) error {
 }
 
 var cloudHints = map[string]string{
+	"currency_migration_required": "review your billing currency in the portal",
+	"hostname_unavailable":        "this public address is taken or too long, choose a different name",
+	"hostname_not_published":      "public address setup failed, check the resource before retrying",
+	"public_database_unavailable": "public database access is unavailable in this Space, use private access",
+	"space_cluster_unsupported":   "this action is not available for this Space yet, contact support",
+
 	"free_exists":                 "your free workspace is already in use",
 	"entitlement_required":        "check your plan or available slots in the portal",
 	"no_free_slot":                "no workspace slot available, check your slots in the portal",
@@ -120,8 +126,10 @@ var cloudHints = map[string]string{
 	"space_moving":                "this Space is moving, check the current status and billing before retrying",
 	"space_not_active":            "this Space must be active",
 	"space_tier_mismatch":         "reactivate this Space on its current tier before resizing",
+
 	"your new size is billed but not applied yet; it will be applied automatically": "your new size is already billed and will be applied automatically",
-	"you already have a Space with that slug":                                       "you already have a Space with that slug",
+
+	"you already have a Space with that slug": "you already have a Space with that slug",
 	"quota_exceeded":  "quota exceeded, check the available resources",
 	"tier_restricted": "your plan does not include this action",
 	"rate_limited":    "too many requests, try again later",
