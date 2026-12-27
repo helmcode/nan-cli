@@ -36,7 +36,7 @@ nan marketplace installed --space demo
 `postgres` is shorthand for `postgres-pgvector`. The service name defaults
 to the kind as typed. To install multiple instances, give each one a
 different `--name`. Use 1 to 40 lowercase letters, digits or hyphens,
-starting with a letter.
+starting with a letter and ending with a letter or digit.
 
 The current catalog supplies the defaults. Override CPU in whole cores or
 millicores and memory or storage in whole Mi or Gi. Preview other services

@@ -14,6 +14,13 @@ import (
 
 func newMarketplaceCmd(get func() *app) *cobra.Command {
 	cmd := &cobra.Command{
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return usageErrorf("choose a subcommand from nan marketplace --help")
+			}
+			return cmd.Help()
+		},
 		Use: "marketplace", Short: "Browse and install services in your Spaces",
 		Long: `Browse available services, preview an install and check its status.
 Use your session from nan auth login. Installations use Space resources
@@ -83,7 +90,7 @@ and are private by default.`,
 	}
 	installed.Flags().StringVar(&installedRef, "space", "", "required Space slug or ID")
 	cmd.AddCommand(ls, installed, newMarketplaceInstallCmd(get))
-	return cmd
+	return guardCloudFlags(cmd)
 }
 
 func marketplaceSpaceRef(ctx context.Context, a *app, ref string) (api.SpaceRef, error) {

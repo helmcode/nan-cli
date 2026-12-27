@@ -182,6 +182,10 @@ func TestMarketplaceInstallRejectsUnsafeInput(t *testing.T) {
 		args, hint string
 		f          marketplaceFixture
 	}{
+		{"unknown --json", "--help", marketplaceFixture{}},
+		{"install postgres --space demo --name bad-", "--name", marketplaceFixture{}},
+		{"install postgres --space --dry-run --space demo --json", "--space", marketplaceFixture{}},
+		{"install postgres --space demo --name --dry-run --name safe", "--name", marketplaceFixture{}},
 		{"install postgres", "--space", marketplaceFixture{}},
 		{"installed", "--space", marketplaceFixture{}},
 		{"install postgres --space wrong", "", marketplaceFixture{}},
@@ -328,5 +332,12 @@ func TestMarketplaceAmountOverflows(t *testing.T) {
 		if _, ok := marketplaceAmount(bad, strings.HasSuffix(bad, "m"), false); ok {
 			t.Errorf("accepted amount %s", bad)
 		}
+	}
+}
+
+func TestMarketplaceRootRefusesUnknownCommand(t *testing.T) {
+	fakeHome(t, "")
+	if code, _ := execute(t, "marketplace", "unknown", "--json"); code == 0 {
+		t.Fatal("unknown subcommand succeeded")
 	}
 }

@@ -54,7 +54,7 @@ with --json or without an interactive terminal requires --yes.`,
 	return cmd
 }
 
-var marketplaceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+var marketplaceName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
 func (o marketplaceOptions) run(ctx context.Context, a *app, kind string) error {
 	if err := cloudSession(a); err != nil {
@@ -64,7 +64,7 @@ func (o marketplaceOptions) run(ctx context.Context, a *app, kind string) error 
 		o.name = kind
 	}
 	if !marketplaceName.MatchString(o.name) {
-		return usageErrorf("--name must start with a lowercase letter and use only lowercase letters, digits or hyphens (1 to 40 characters)")
+		return usageErrorf("--name must start with a lowercase letter, end with a letter or digit and use 1 to 40 lowercase letters, digits or hyphens")
 	}
 	if kind == "postgres" {
 		kind = "postgres-pgvector"
