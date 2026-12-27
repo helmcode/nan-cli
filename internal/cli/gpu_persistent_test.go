@@ -230,7 +230,7 @@ func TestGPUProgramRootID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantAll(t, tc.name, out, "program_id "+tc.want)
+			wantAll(t, tc.name, out, "program_id "+tc.want, "nan gpu budget show "+tc.want)
 		})
 	}
 }

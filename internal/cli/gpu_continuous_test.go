@@ -31,7 +31,7 @@ func TestGPUContinuous(t *testing.T) {
 		},
 		{"launch", continuousLaunch, "POST /api/gpu/deployments", continuousBody, `{"deployment":` + continuousDeployment + `}`, []string{"nan gpu stop " + stableEndpoint}},
 		{"consents", continuousLaunch + " --accept-unverified --accept-restricted", "POST /api/gpu/deployments", `{"accept_restricted":true,"accept_unverified":true,` + continuousBody[1:], `{"deployment":` + continuousDeployment + `}`, []string{"dedicated/" + stableEndpoint}},
-		{"status", "status", "GET /api/gpu", "", `{"currency":"eur","deployments":[` + strings.Replace(continuousDeployment, `"max_cost_micros":700001`, `"max_cost_micros":912345`, 1) + `]}`, []string{"nan gpu stop " + stableEndpoint, "2/3"}},
+		{"status", "status", "GET /api/gpu", "", `{"currency":"eur","deployments":[` + strings.Replace(continuousDeployment, `"max_cost_micros":700001`, `"max_cost_micros":912345`, 1) + `]}`, []string{"nan gpu stop " + stableEndpoint, "nan gpu budget show " + stableEndpoint, "no total cap by default", "2/3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32

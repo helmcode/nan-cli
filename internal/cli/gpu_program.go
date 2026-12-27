@@ -14,8 +14,10 @@ On quote, supply either --minutes 5..43200 or --continuous. Repeat the mode
 on start. A fixed run requires --max-micros. A continuous run requires
 --continuous, --max-hourly-micros and --max-first-window-micros.
 The first hold includes startup, one 15 minute window and release. Renewals
-continue every 15 minutes while credit lasts, with no total cap. Review your
+continue every 15 minutes while credit lasts, with no total cap by default. Review your
 automatic top-up settings. Use nan gpu jobs isolated stop JOB_ID to end it.
+To limit total spending after start, use nan gpu budget set with the root
+program_id or the original job ID if program_id is absent.
 By default there is no automatic replacement. Add --recover to both quote
 and start with --continuous to authorize up to 3 paid replacements after VM
 loss. Each requires a confirmed checkpoint and verified release. Startup
@@ -40,7 +42,7 @@ const persistentFirstStart = "NaN may retry an initial startup timeout only if i
 
 const persistentProgramNotice = "Persistent recovery resumes from the last confirmed checkpoint after VM loss, a nonzero exit or a replacement startup timeout. An unconfirmed creation or VM validation failure ends recovery. " +
 	persistentFirstStart + " " + persistentWindow +
-	" NaN keeps searching after verified release within the original hourly and first hold limits while credit lasts. Each startup is billable with no total cap. Work can repeat. Never replay an uncertain POST."
+	" NaN keeps searching after verified release within the original hourly and first hold limits while credit lasts. Each startup is billable with no total cap by default. Work can repeat. Never replay an uncertain POST."
 
 const programRecoveryNotice = "After VM loss and verified release, NaN may start up to 3 paid replacements per chain from the last confirmed checkpoint. Each stays in the same region and has at least as much VRAM as the original GPU. The original hourly and first hold limits apply. Each startup is billable. Work can repeat. Never replay an uncertain POST."
 
@@ -139,7 +141,7 @@ type isolatedProgramFlags struct {
 
 func (f *isolatedProgramFlags) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.mode, "mode", "", "program mode (background or http), omit for a 70 second job")
-	cmd.Flags().BoolVar(&f.continuous, "continuous", false, "renew every 15 minutes while credit lasts with no total cap")
+	cmd.Flags().BoolVar(&f.continuous, "continuous", false, "renew every 15 minutes while credit lasts with no total cap by default")
 	cmd.Flags().BoolVar(&f.recover, "recover", false, "authorize paid checkpoint recovery with --continuous (default limit of 3 replacements per chain)")
 	cmd.Flags().BoolVar(&f.persistent, "persistent-recovery", false, "with --continuous --recover, retry from checkpoints with up to 3 paid replacements per rolling 24-hour window")
 	if cmd.Name() == "quote" {
@@ -279,7 +281,7 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 	p.Note("After approval run nan gpu jobs isolated start %s --mode %s %s", q.QuoteID, q.Mode, flags)
 	p.Note("Charges include startup up to 45 minutes and release up to 120 seconds. Billing continues until release is confirmed.")
 	if q.renews() {
-		p.Note("The first hold covers one window plus startup and release. Renews every 15 minutes while credit lasts, with no total cap. Check automatic top-ups. End with nan gpu jobs isolated stop JOB_ID.")
+		p.Note("The first hold covers one window plus startup and release. Renews every 15 minutes while credit lasts, with no total cap by default. Check automatic top-ups. End with nan gpu jobs isolated stop JOB_ID.")
 	}
 	if q.Mode == "http" {
 		p.Note("Listen on private port 8080. Use nan gpu jobs isolated request JOB_ID to reach the program. A ready VM may still be starting the service. Probe GET /health before writes.")
