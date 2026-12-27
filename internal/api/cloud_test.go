@@ -56,7 +56,6 @@ func TestCloudResponses(t *testing.T) {
 	}{
 		{200, `{"id":1}`, false, true},
 		{204, "", true, true},
-		{202, "", true, true},
 		{204, "", false, false},
 		{302, `{"id":1}`, true, false},
 		{400, `{"error":"private-value"}`, false, false},
@@ -97,6 +96,32 @@ func TestCloudRejectsUnsafeTargetsBeforeSending(t *testing.T) {
 	for _, path := range []string{"https://example.org", "//example.org", "/api/../auth", "/api/spaces/%2F..", "/api/spaces/./dev", "/api/spaces/../auth", "/api/x#foo", "/api//x", "/api/x\\y"} {
 		if err := New("test", WithBaseURL(srv.URL)).CloudJSON(context.Background(), "GET", path, nil, nil); err == nil {
 			t.Errorf("accepted %q", path)
+		}
+	}
+}
+
+func TestCloudMutationAcknowledgments(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		ok     bool
+	}{
+		{"DELETE", 204, true}, {"DELETE", 200, false}, {"POST", 202, true}, {"POST", 204, false}, {"PATCH", 202, false}, {"PUT", 204, true},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
+		err := New("test-session", WithBaseURL(server.URL)).CloudJSON(t.Context(), tc.method, "/api/example/21", nil, nil)
+		server.Close()
+		if (err == nil) != tc.ok {
+			t.Errorf("%s %d => %v", tc.method, tc.status, err)
+		}
+	}
+}
+
+func TestCloudActionableRefusals(t *testing.T) {
+	for _, code := range []string{"quota_exceeded", "size_change_in_progress", "space_tier_mismatch", "no_free_slot", "free_exists", "space_moving", "free Basic already claimed", "space_not_active"} {
+		err := cloudRefusal(409, []byte(`{"error":"`+code+`","message":"untrusted"}`))
+		if strings.Contains(err.Error(), "untrusted") || strings.Contains(err.Error(), "resource conflict") {
+			t.Errorf("%s: %v", code, err)
 		}
 	}
 }
