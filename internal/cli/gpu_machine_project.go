@@ -42,10 +42,13 @@ type machineProject struct {
 }
 
 func machineProjectError() error {
-	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed)", nil)
+	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed by default, 4 GiB with --storage medium-v1 or --storage large-v1)", nil)
 }
 
 var (
+	// Compressed assets may contain a bare marker. Match a substantial
+	// prefix of a GPU key even when it follows another binary byte.
+	machineCredential = regexp.MustCompile(gpuCredentialBase + `|ngpu_[a-f0-9]{16,}`)
 	machineName       = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 	machineSecretName = regexp.MustCompile(`(?i)^(id_(rsa|dsa|ecdsa|ed25519)|credentials|secrets?|tokens?|passwords?|service[_-]?account|kubeconfig)([.\-_]|$)|[.](pem|key|p12|pfx|env|kdbx)$`)
 	machineSecretText = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}`)
@@ -73,7 +76,7 @@ func machineHasSecret(data []byte) bool {
 	}
 	lower := bytes.ToLower(data)
 	for _, prefix := range []string{"bearer", "nan_session=", "nan_pat_", "ngpu_", "hf_", "sk-", "eyj"} {
-		if bytes.Contains(lower, []byte(prefix)) && gpuCredential.Match(data) {
+		if bytes.Contains(lower, []byte(prefix)) && machineCredential.Match(data) {
 			return true
 		}
 	}
@@ -83,7 +86,7 @@ func machineHasSecret(data []byte) bool {
 // Pack and verify uploads using the exact same canonical USTAR encoding.
 // Fixed metadata also keeps local usernames, timestamps and modes private.
 func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error {
-	if !machinePathSafe(name) || size < 0 || size > machineMaxBytes || name == "main.py" && size == 0 {
+	if !machinePathSafe(name) || size < 0 || size > api.GPUMachineLargeBytes || name == "main.py" && size == 0 {
 		return machineProjectError()
 	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR, Size: size}); err != nil {
@@ -113,7 +116,7 @@ func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error 
 	return nil
 }
 
-func packMachine(root *os.Root, f *os.File) (machineManifest, error) {
+func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error) {
 	var result machineManifest
 	var total int64 = 1024
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
@@ -130,11 +133,11 @@ func packMachine(root *os.Root, f *os.File) (machineManifest, error) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > machineMaxBytes || len(result.Files) >= maxMachineFiles {
+		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > limit || len(result.Files) >= maxMachineFiles {
 			return machineProjectError()
 		}
 		total += 512 + (info.Size()+511)/512*512
-		if total > machineMaxBytes {
+		if total > limit {
 			return machineProjectError()
 		}
 		result.Files = append(result.Files, name)
@@ -146,6 +149,7 @@ func packMachine(root *os.Root, f *os.File) (machineManifest, error) {
 	slices.Sort(result.Files)
 	h := sha256.New()
 	tw := tar.NewWriter(io.MultiWriter(f, h))
+	remaining := total - 1024
 	for _, name := range result.Files {
 		info, err := root.Lstat(filepath.FromSlash(name))
 		if err != nil || !info.Mode().IsRegular() {
@@ -156,10 +160,11 @@ func packMachine(root *os.Root, f *os.File) (machineManifest, error) {
 			return result, machineProjectError()
 		}
 		opened, err := src.Stat()
-		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) {
+		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) || opened.Size() > remaining-512 {
 			_ = src.Close()
 			return result, machineProjectError()
 		}
+		remaining -= 512 + (opened.Size()+511)/512*512
 		err = machineEntry(tw, name, opened.Size(), src)
 		_ = src.Close()
 		if err != nil {
@@ -180,15 +185,20 @@ func packMachine(root *os.Root, f *os.File) (machineManifest, error) {
 }
 
 func (g gpuCommands) machinePack() *cobra.Command {
-	var out string
+	var out, storage string
 	cmd := &cobra.Command{
 		Use: "pack DIRECTORY", Short: "Prepare a private machine project offline, without uploading or executing files",
 		Long: `Package every regular file in a trusted, isolated directory containing main.py.
 Review the manifest and source before upload. Common credential patterns are
 rejected but this cannot detect every secret. Use Linux or macOS and choose
-an output path outside the source directory.`,
+an output path outside the source directory. The default limit is 512 MiB.
+Use --storage medium-v1 or --storage large-v1 for up to 4 GiB. Check capabilities before upload
+and repeat the storage option when requesting a quote.`,
 		Annotations: map[string]string{"local-only": "true"},
-		Args: func(_ *cobra.Command, args []string) error {
+		Args: func(c *cobra.Command, args []string) error {
+			if err := validateMachineStorage(c, storage); err != nil {
+				return err
+			}
 			if len(args) != 1 || out == "" || strings.HasPrefix(out, "-") {
 				return gpuInvalid("provide a trusted project directory and --out NEW.tar outside the project")
 			}
@@ -211,9 +221,13 @@ an output path outside the source directory.`,
 			if err != nil || !os.SameFile(info, opened) {
 				return machineProjectError()
 			}
+			limit := int64(machineMaxBytes)
+			if storage != "" {
+				limit = api.GPUMachineLargeBytes
+			}
 			var result machineManifest
 			if err := gpuSave(out, func(f *os.File) error {
-				result, err = packMachine(root, f)
+				result, err = packMachine(root, f, limit)
 				return err
 			}); err != nil {
 				return err
@@ -231,6 +245,7 @@ an output path outside the source directory.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&storage, "storage", "", "opt into medium-v1 or large-v1 for projects up to 4 GiB. Repeat on quote")
 	cmd.Flags().StringVar(&out, "out", "", "a new private archive outside the directory")
 	return cmd
 }
@@ -238,10 +253,13 @@ an output path outside the source directory.`,
 // Re-encode into a private snapshot. Comparing both digests rejects links,
 // alternate metadata, hidden extra records and any changes since review.
 // The upload never reopens the caller's path after verification.
-func snapshotMachine(path, digest string, f *os.File) (int64, error) {
+func snapshotMachine(path, digest string, f *os.File, limit int64) (int64, error) {
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > machineMaxBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > api.GPUMachineLargeBytes {
 		return 0, machineProjectError()
+	}
+	if info.Size() > limit {
+		return 0, gpuProblem("storage_unavailable", "this project exceeds the available size limit. Over 512 MiB requires medium-v1 or large-v1. Check nan gpu machines capabilities", nil)
 	}
 	src, err := os.Open(path) //nolint:gosec // G304: the caller selects a reviewed archive.
 	if err != nil {
@@ -365,7 +383,13 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 			return machineProjectError()
 		}
 		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
-		size, err := snapshotMachine(args[0], digest, f)
+		limit := int64(machineMaxBytes)
+		for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage} {
+			if profile != nil {
+				limit = max(limit, profile.ProjectBytes)
+			}
+		}
+		size, err := snapshotMachine(args[0], digest, f, limit)
 		if err != nil {
 			return err
 		}
@@ -380,7 +404,15 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 			return a.p.JSON(project)
 		}
 		a.p.Success("Uploaded %d bytes, SHA-256 %s", project.Bytes, project.SHA256)
-		a.p.Note("No rental yet. Price with nan gpu machines quote %s --minutes N", project.ID)
+		storageFlag := ""
+		if project.Bytes > machineMaxBytes {
+			if caps.MediumStorage != nil && project.Bytes <= caps.MediumStorage.ProjectBytes {
+				storageFlag = " --storage medium-v1"
+			} else {
+				storageFlag = " --storage large-v1"
+			}
+		}
+		a.p.Note("No rental yet. Price with nan gpu machines quote %s --minutes N%s", project.ID, storageFlag)
 		return nil
 	})
 	cmd.Flags().StringVar(&resume, "resume", "", "continue an interrupted upload by project ID")

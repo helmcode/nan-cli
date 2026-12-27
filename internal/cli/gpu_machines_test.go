@@ -132,7 +132,7 @@ func TestGPUMachineUploadAndResume(t *testing.T) {
 		cursor := 0
 		complete := false
 		switch n := calls.Add(1); n {
-		case 1, 5:
+		case 1, 7:
 			if r.URL.Path != machineAPI+"/capabilities" {
 				t.Error("missing preflight")
 			}
@@ -143,7 +143,7 @@ func TestGPUMachineUploadAndResume(t *testing.T) {
 			if r.Method != "POST" || r.URL.Path != machineAPI+"/projects" || !sameGPUJSON(string(body), fmt.Sprintf(`{"sha256":"%s","bytes":%d,"accept_external":true}`, sha, len(raw))) {
 				t.Error("wrong create request")
 			}
-		case 3, 4, 7:
+		case 3, 4, 5, 6, 9:
 			i := 0
 			if n != 3 {
 				i = 1
@@ -153,16 +153,16 @@ func TestGPUMachineUploadAndResume(t *testing.T) {
 			if r.Method != "PUT" || r.URL.Path != machineAPI+"/projects/"+gpuID+fmt.Sprintf("/parts/%d", i) || !bytes.Equal(body, raw[i*api.GPUChunkSize:cursor]) {
 				t.Error("part mismatch")
 			}
-			if n == 4 {
+			if n >= 4 && n <= 6 {
 				w.WriteHeader(503)
 				return
 			}
-		case 6:
+		case 8:
 			if r.Method != "GET" || r.URL.Path != machineAPI+"/projects/"+gpuID {
 				t.Error("wrong resume request")
 			}
 			cursor = api.GPUChunkSize
-		case 8:
+		case 10:
 			if r.Method != "POST" || r.URL.Path != machineAPI+"/projects/"+gpuID+"/finish" {
 				t.Error("wrong finish request")
 			}
@@ -179,7 +179,7 @@ func TestGPUMachineUploadAndResume(t *testing.T) {
 		t.Fatalf("missing resume hint %q %v", out, err)
 	}
 	out, err = runGPU(t, "session", serve, append(args, "--resume", gpuID)...)
-	if err != nil || calls.Load() != 8 || !strings.Contains(out, gpuID) {
+	if err != nil || calls.Load() != 10 || !strings.Contains(out, gpuID) {
 		t.Fatalf("resume failed %q %v", out, err)
 	}
 }

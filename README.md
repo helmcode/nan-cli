@@ -327,7 +327,8 @@ using the same format as `prepare-python`.
 
 ### GPU Machines
 
-Use NaN CLI 0.2.33 or later (`nan --version`). The
+Use NaN CLI 0.2.33 or later (`nan --version`). Update to 0.2.41 or later
+for large storage and packaged Unreal projects. The
 [community guide](https://nan.builders/docs/dedicated-gpu-machines)
 walks through a complete run, from a local recovery test to the final download.
 
@@ -353,8 +354,8 @@ in your project and start with an offline request.
 Approve sharing the reviewed archive separately from paying for a rental.
 Ask the agent to stop after quoting and show you the GPU, region, time
 window, expiry and maximum cost in EUR. Once launched, ask it to remember
-the quote and machine IDs, check the last confirmed save and collect the
-result and final cost. A replacement needs fresh approval.
+the quote and machine IDs, runtime and storage profile. Check the last
+confirmed save and collect the result and final cost. A replacement needs fresh approval.
 
 #### Prepare a project offline
 
@@ -363,15 +364,15 @@ directory with a nonempty `main.py` at its root. The [example project](#reproduc
 includes a recovery test you can run before signing in.
 
 - The program runs from `/tmp/project` with a four-CPU quota, 12 GiB of RAM,
-  a limit of 512 tasks and a 3 GiB writable `/tmp` mount shared by the
+  a limit of 512 tasks and, by default, a 3 GiB writable `/tmp` mount shared by the
   project and results.
   The mount is `noexec`. Python can import your source. Use native
   dependencies already in the runtime image.
-- Write a nonempty result to `/tmp/output.bin` (up to 512 MiB).
+- Write a nonempty result to `/tmp/output.bin` (up to 512 MiB by default).
   Standard output and error are discarded. For long runs, implement
   [checkpoints](#recover-progress) before uploading.
-- Packing includes all regular files, up to 4,096 entries and 512 MiB
-  including archive headers. Each relative path is at most 100 ASCII bytes.
+- Packing includes all regular files, up to 4,096 entries and, by default,
+  512 MiB including archive headers. Each relative path is at most 100 ASCII bytes.
   Use letters, digits and underscores, with dots and hyphens allowed after
   the first character of each component.
 
@@ -419,9 +420,46 @@ is `pytorch-v1`. For headless Blender, use CLI 0.2.38 or later and check
 that `runtimes` includes `blender-4.5-v1`. If it is absent, do not rent a
 default machine for a Blender project.
 
+For larger projects, check `medium_storage.runtimes` or
+`large_storage.runtimes` for the precise runtime you need. The top-level
+`runtimes` list describes the default profile. If the chosen profile or
+runtime is absent, stop before upload.
+
 With `available=false`, stay offline for new projects. You can still check
 existing rentals, stop them and retrieve unexpired files. Inventory is
 checked separately at quote time.
+
+#### Larger projects and packaged Unreal builds
+
+Pick the smallest profile that fits your inputs, work files, results and
+checkpoints. Use `--storage medium-v1` or `--storage large-v1` on both
+`pack` and `quote`. Smaller inputs can still use a larger output allowance.
+Packing is offline and grants no access. Check the current limits in
+`capabilities`. The archive size includes headers and padding.
+
+| Per rental | Default | `medium-v1` | `large-v1` |
+| --- | --- | --- | --- |
+| Packed project | 512 MiB | 4 GiB | 4 GiB |
+| Output | 512 MiB | 1 GiB | 4 GiB |
+| Each checkpoint | 128 MiB | 256 MiB | 1 GiB |
+| All checkpoint transfers combined | 2 GiB | 4 GiB | 16 GiB |
+| Temporary workspace shared by inputs, work files and results | 3 GiB | 16 GiB | 16 GiB |
+
+Allow room for filesystem overhead and for old and new saves to coexist.
+Temporary storage disappears with the machine. Only collected files can
+be downloaded after release.
+
+```bash
+nan gpu machines pack ./project --storage medium-v1 --out project.tar --json
+```
+
+For Unreal, supply your own packaged Linux build and a reviewed `main.py`.
+See the [Unreal project example](examples/gpu-machine-unreal). Only use builds and content you can share with
+the external host. The optional `unreal-linux-v1` runtime requires `medium-v1`
+or `large-v1`. It runs a packaged application offline. It does not include an
+interactive Unreal Editor or turn a source project into an executable.
+
+#### Upload and price the project
 
 Only after approval to share the complete project with the external host,
 replace `REVIEWED_SHA256` with the digest from `pack`.
@@ -432,11 +470,17 @@ nan gpu machines upload project.tar --sha256 REVIEWED_SHA256 --accept-external -
 
 Keep the local plaintext archive private. Upload verifies the reviewed
 digest before transfer and requires enough local space for a private copy.
+For archives over 512 MiB, `upload` automatically checks the available
+profiles before transferring data. Use the same upload command for every
+profile. The CLI retries a failed part up to twice on transient errors.
 For `upload_interrupted`, repeat the same command with `--resume PROJECT_ID`
 from the error hint. If the session expires mid-upload, sign back in to
 the same account with `nan auth login`, then use `--resume` with the
 `project_id` from the error. The CLI checks the uploaded byte count and
 continues at the next 8 MiB part. A completed project lasts 24 hours.
+Up to three unexpired projects over 512 MiB can coexist per member,
+including incomplete uploads. Keep the project ID and resume interrupted
+uploads to avoid using another slot.
 
 Check `complete=true` and that `sha256` matches the reviewed digest. Use
 the returned `id` as `PROJECT_ID`. Upload and quote do not rent a GPU.
@@ -452,17 +496,37 @@ every resume quote. Verify the returned runtime before approving a start.
 nan gpu machines quote PROJECT_ID --minutes 120 --runtime blender-4.5-v1 --json
 ```
 
+For a larger profile choose one of the following quotes. Check that the
+response has the requested `storage` and `runtime`. On resume,
+repeat both options. The CLI never switches profiles or runtimes for you.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --storage medium-v1 --json
+nan gpu machines quote PROJECT_ID --minutes 240 --storage large-v1 --runtime blender-4.5-v1 --json
+nan gpu machines quote PROJECT_ID --minutes 150 --storage medium-v1 --runtime unreal-linux-v1 --json
+```
+
 Verify `sha256`, `gpu`, `region`, `hourly_micros`, `max_micros`, `minutes`
 and `expires_at`. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
 minutes, respecting the server's `max_minutes` (120 on older versions).
 The service window includes staging and a `collection_seconds` allowance
-of 780 seconds (600 on older servers). An eight-hour window with a
+of 780 seconds by default (600 on older servers). An eight-hour window with a
 13-minute allowance leaves at most 467 minutes before staging. For new
 quotes, the service budgets 8 seconds for each 8 MiB input part, counting
 partial project and checkpoint parts separately, plus 30 seconds for
 launch and at least 60 seconds of execution. A full 512 MiB project needs
 at least 24 minutes. Including a full 128 MiB checkpoint raises this to
 26 minutes. A slow transfer can still exhaust staging time.
+
+The two larger profiles reserve an extra 180 seconds for input verification
+and a longer collection window, even for small results. Check the returned
+`collection_seconds`. These example minima leave little time to run your
+program. Include expected execution time when choosing `--minutes`.
+
+| Profile | Collection | Smallest project | Full 4 GiB project | Full project and full resume checkpoint |
+| --- | --- | --- | --- | --- |
+| `medium-v1` | 1,908 seconds | 37 min | 105 min | 109 min |
+| `large-v1` | 6,516 seconds | 114 min | 182 min | 199 min |
 
 On HTTP 409 `minutes_too_short`, use the returned `min_minutes` as the
 minimum for a **new quote** and obtain fresh approval for the changed
@@ -520,7 +584,7 @@ Review `failure_code` before retrying or resuming.
 | `memory_limit` | Reduce peak memory usage, for example by lowering batch size. |
 | `nonzero_exit` | Reproduce the error locally with a small input and check imports. |
 | `output_missing` | Write and close a nonempty `/tmp/output.bin`. |
-| `output_too_large` | Keep the result at or below 512 MiB. |
+| `output_too_large` | Keep the result at or below 512 MiB by default, 1 GiB with `medium-v1` or 4 GiB with `large-v1`. |
 | `staging_timeout` | Shrink the inputs or allow more time to transfer them. |
 | `collection_failed` | The program finished, but the result could not be saved. Check the last confirmed checkpoint. Do not resume automatically. |
 | `execution_failed` | Check compatibility with the isolated runtime, imports and temporary disk usage. |
@@ -544,16 +608,18 @@ requires a new `machines quote --resume` and a separately approved
 `machines start --max-micros`. The `--recover` option applies only to
 continuous programs under `nan gpu jobs isolated`.
 
-Have your program periodically write a complete checkpoint (up to 128 MiB)
-to a temporary file, close it, then use
+Have your program periodically write a complete checkpoint (up to 128 MiB
+by default, 256 MiB with `medium-v1` or 1 GiB with `large-v1`) to a
+temporary file, close it, then use
 `os.replace("/tmp/save.tmp", "/tmp/checkpoint.bin")`. When resuming, read
 `/tmp/resume.bin` if present and restore application state. Use a safe
 data format. Never deserialize executable code from an untrusted file.
 Your program must save all state needed to resume, including any optimizer
 or random generator state. The process itself is not restored.
 
-The controller collects at most 128 checkpoints or 2 GiB of checkpoint
-data per rental, whichever limit comes first. The controller spaces
+The controller collects at most 128 checkpoints per rental. It stops
+earlier if checkpoint data reaches 2 GiB by default, 4 GiB with `medium-v1`
+or 16 GiB with `large-v1`. The controller spaces
 intermediate saves and reserves room for a final save. If
 `checkpoint_limited` is true, the latest local write may exceed the size
 limit, be delayed, or fall outside the remaining intermediate budget.
@@ -583,7 +649,8 @@ nan gpu machines quote PROJECT_ID --minutes 120 --resume MACHINE_ID --json
 ```
 
 Cancellation or host loss discards changes after the last confirmed
-checkpoint. Use the same project digest and runtime. Both project and checkpoint
+checkpoint. Use the same project digest, runtime and storage profile.
+Both project and checkpoint
 must have more than `max(180, minutes + 60)` minutes of validity left at
 quote and launch. For an eight-hour rental, both need more than nine
 hours left. You can upload the identical project again if necessary.
