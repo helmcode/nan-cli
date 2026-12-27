@@ -21,6 +21,9 @@ func TestCloudRequiresSessionAndConsent(t *testing.T) {
 	if err := cloudSession(a); err != nil {
 		t.Fatal(err)
 	}
+	if err := cloudConfirm(a, false, "Change resource?"); err == nil || !strings.Contains(err.Error(), "--yes") || strings.Contains(err.Error(), "?:") {
+		t.Errorf("noninteractive hint: %v", err)
+	}
 	oldIn, oldTTY := writeStdin, writeStdinTTY
 	t.Cleanup(func() { writeStdin, writeStdinTTY = oldIn, oldTTY })
 	for _, tc := range []struct {
