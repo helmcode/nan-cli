@@ -182,6 +182,8 @@ func TestAppsRefuseAmbiguousAndUnsafeTargets(t *testing.T) {
 		{"apps rm web --yes", []appRequest{appGET("/api/apps", `[{"id":-1,"spaceId":7,"name":"web"}]`)}},
 		{"apps restart missing --yes", []appRequest{appGET("/api/apps", "[]")}},
 		{"apps env list 11 --scope invalid", nil},
+		{"apps rm web --space --dry-run --space demo --yes", nil},
+		{"deploy --space demo --repo --dry-run --repo example/web --yes", nil},
 		{"apps env set 11 MODE --scope invalid --value-stdin --yes", nil},
 		{"apps env set 11 MODE --yes", nil},
 		{"apps env set 11 MODE --value-stdin --value-file path --yes", nil},

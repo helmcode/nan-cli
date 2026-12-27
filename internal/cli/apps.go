@@ -163,7 +163,7 @@ Use --json for JSON Lines. Log content may include sensitive application output.
 		ch.flags(op)
 		cmd.AddCommand(op)
 	}
-	return cmd
+	return guardCloudFlags(cmd)
 }
 
 func appSpace(cmd *cobra.Command, a *app, space string) (int64, error) {

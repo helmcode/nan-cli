@@ -88,7 +88,7 @@ has finished. Check nan apps builds APP and nan apps show APP.`,
 	f.BoolVar(&worker, "worker", false, "Run without a public endpoint")
 	f.BoolVar(&spec.AutoDeploy, "auto-deploy", false, "Deploy GitHub pushes automatically")
 	change.flags(cmd)
-	return cmd
+	return guardCloudFlags(cmd)
 }
 
 var (
