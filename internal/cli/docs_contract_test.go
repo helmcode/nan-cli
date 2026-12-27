@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -66,5 +67,40 @@ func TestHelpCredentialContract(t *testing.T) {
 	}
 	if !strings.Contains(pastedKeyHint, "nan secrets set") {
 		t.Error("the pasted-key hint does not offer nan secrets set")
+	}
+}
+
+func TestREADMEMachineWorkflow(t *testing.T) {
+	_, gpu, _ := strings.Cut(readREADME(t), "## Dedicated GPUs\n")
+	intro, section, found := strings.Cut(gpu, "### GPU Machines\n")
+	if !found {
+		t.Fatal("missing GPU Machines guide")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	delegation, _, _ := strings.Cut(section, "\n#### Prepare a project offline")
+	if name := regexp.MustCompile(`(?i)\b(codex|claude|hermes|pi|omp)\b`).FindString(delegation); name != "" {
+		t.Errorf("GPU Machines delegation names a specific agent %q", name)
+	}
+	for _, stale := range []string{"pilot", "enabled accounts", "allowlisted"} {
+		if strings.Contains(strings.ToLower(intro+section), stale) {
+			t.Errorf("GPU Machines guide still mentions %q", stale)
+		}
+	}
+	for _, want := range []string{
+		"any agent", "nan-gpu", "nan gpu machines capabilities --json",
+		"available=true", "available=false", "examples/test_gpu_machine.py",
+		"--sha256 REVIEWED_SHA256 --accept-external", "complete=true",
+		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
+		"--resume MACHINE_ID", "checkpoint_sha256",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("GPU Machines guide does not mention %q", want)
+		}
+	}
+	// Keep every action discoverable as a standalone command an agent can use.
+	for _, cmd := range gpuCommands(nil).machines().Commands() {
+		if !strings.Contains(section, "\nnan gpu machines "+cmd.Name()+" ") {
+			t.Errorf("missing GPU Machines example for %s", cmd.Name())
+		}
 	}
 }

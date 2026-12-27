@@ -65,6 +65,9 @@ func gpuJSONRequested(cmd *cobra.Command, args []string) bool {
 }
 
 type gpuDiagnostic struct {
+	api.GPUJobDiagnostic
+	MinMinutes    int                  `json:"min_minutes,omitempty"`
+	ProjectID     string               `json:"project_id,omitempty"`
 	Code          string               `json:"error"`
 	Message       string               `json:"message"`
 	Status        int                  `json:"status,omitempty"`
@@ -106,7 +109,9 @@ func gpuFailure(err error) gpuDiagnostic {
 	switch {
 	case errors.As(err, &local):
 		d := local.diagnostic
-		d.Status = status
+		if status != 0 {
+			d.Status = status
+		}
 		return d
 	case errors.Is(err, session.ErrNotLoggedIn):
 		return gpuDiagnostic{Code: "not_logged_in", Message: "run nan auth login"}
@@ -120,8 +125,9 @@ func gpuFailure(err error) gpuDiagnostic {
 		return gpuDiagnostic{Code: "account_unverified", Message: "nothing was sent, the account of this session could not be checked against the one pinned for this profile. Your session is kept, try again later"}
 	case remote != nil && remote.GPUCode != "":
 		return gpuDiagnostic{
-			Code: remote.GPUCode, Message: remote.Message, Status: status,
-			Alternatives: remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
+			Code: remote.GPUCode, Message: remote.Message, Status: status, MinMinutes: remote.GPUMinMinutes,
+			GPUJobDiagnostic: remote.GPUJobDiagnostic,
+			Alternatives:     remote.GPUAlternatives, ModelIssue: remote.GPUModelIssue, Quantizations: remote.GPUQuantizations,
 		}
 	case errors.Is(err, context.Canceled):
 		return gpuDiagnostic{Code: "cancelled", Message: "request cancelled, verify GPU status"}

@@ -28,8 +28,10 @@ HF_TOKEN locally. Keep credentials out of the source and input.
 
 Use one self-contained UTF-8 .py file up to 256 KiB and optional local input
 up to 1 MiB. The encoded bundle must fit within 2 MiB. Other repository
-files and dependencies are not included. Hosted Python has PyTorch and CUDA,
-no network and a 70 second limit. This command cannot verify compatibility.
+files and dependencies are not included. Hosted Python has PyTorch and CUDA
+and no outbound network access. The default one-shot job runs for up to
+70 seconds. See isolated quote --help for longer programs. This command
+cannot verify compatibility.
 
 Review the pinned source and the input before authorizing an isolated quote.
 A quote uploads the entire bundle. Starting a rental is a separate action.`,

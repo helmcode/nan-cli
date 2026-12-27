@@ -202,6 +202,12 @@ any file. Never pass the key itself as an argument.
 
 ## Dedicated GPUs
 
+To run a PyTorch or Blender project after you disconnect, see
+[GPU Machines](#gpu-machines). You can
+[test checkpoint recovery locally](#reproducible-pytorch-project) or
+[delegate the preparation to your agent](#delegate-to-an-agent) without
+renting a GPU.
+
 ### Prepare a Python bundle locally
 
 CLI 0.2.12 and later can package a reviewed script and optional binary input offline.
@@ -268,8 +274,8 @@ nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
 ```
 
 A quote does not reserve a GPU. Starting requires separate approval of
-the maximum charge. Use only non-sensitive inputs. The program runs for
-up to 70 seconds without network access or SSH.
+the spending limits. Use only non-sensitive inputs. Without `--mode`, the
+program runs for up to 70 seconds without network access or SSH.
 
 ### Prepare a Hugging Face script for an isolated job
 
@@ -308,15 +314,481 @@ using the same format as `prepare-python`.
 - Supply one UTF-8 `.py` file up to 256 KiB and optional local input up to
   1 MiB. The encoded bundle must fit within 2 MiB.
 - Other repository files, weights and dependencies are excluded. The isolated
-  Python runtime provides PyTorch and CUDA, has no network or SSH, and
-  limits execution to 70 seconds and output to 1 MiB. Scripts that need
+  Python runtime provides PyTorch and CUDA, blocks outbound access and SSH,
+  and limits output to 1 MiB. Without `--mode`, execution is limited to
+  70 seconds. Scripts that need
   runtime downloads or additional packages must be adapted first.
   This workflow does not enable `trust_remote_code` in managed inference.
 - Run `nan gpu jobs capabilities` after signing in. **Requesting an isolated
   quote uploads the entire bundle.** Only after reviewing and authorizing
   that transfer, run `nan gpu jobs isolated quote --python job.json --json`.
-  Verify the returned bundle digest and maximum cost before separately
+  Verify the returned bundle digest and spending limits before separately
   approving a paid launch.
+
+### GPU Machines
+
+Use NaN CLI 0.2.33 or later (`nan --version`). The
+[community guide](https://nan.builders/docs/dedicated-gpu-machines)
+walks through a complete run, from a local recovery test to the final download.
+
+Use Machines to render a Blender scene, train a model, score batches of
+data or run a simulation in blocks. Your project keeps running after you
+close the terminal. NaN selects one on-demand RTX 3090 or RTX 4090 from
+available inventory. The program has no network access or SSH. An external
+host can read the project, checkpoints and results. Keep credentials and
+sensitive data out of the project.
+
+#### Delegate to an agent
+
+You can delegate to any agent that can run the CLI in a terminal.
+[Set up the nan-gpu skill](https://github.com/helmcode/community-skills#nan-gpu)
+in your project and start with an offline request.
+
+> Use nan-gpu to prepare ./experiment for GPU Machines. Split the work into
+> batches and save progress after each batch. Write a small CPU test that
+> compares an interrupted and resumed run with an uninterrupted one. Pack
+> the reviewed files locally and show me the file list, size and digest.
+> Do not upload anything or spend credit.
+
+Approve sharing the reviewed archive separately from paying for a rental.
+Ask the agent to stop after quoting and show you the GPU, region, time
+window, expiry and maximum cost in EUR. Once launched, ask it to remember
+the quote and machine IDs, check the last confirmed save and collect the
+result and final cost. A replacement needs fresh approval.
+
+#### Prepare a project offline
+
+On Linux or macOS, collect the files you want to send in a fresh private
+directory with a nonempty `main.py` at its root. The [example project](#reproducible-pytorch-project)
+includes a recovery test you can run before signing in.
+
+- The program runs from `/tmp/project` with a four-CPU quota, 12 GiB of RAM,
+  a limit of 512 tasks and a 3 GiB writable `/tmp` mount shared by the
+  project and results.
+  The mount is `noexec`. Python can import your source. Use native
+  dependencies already in the runtime image.
+- Write a nonempty result to `/tmp/output.bin` (up to 512 MiB).
+  Standard output and error are discarded. For long runs, implement
+  [checkpoints](#recover-progress) before uploading.
+- Packing includes all regular files, up to 4,096 entries and 512 MiB
+  including archive headers. Each relative path is at most 100 ASCII bytes.
+  Use letters, digits and underscores, with dots and hyphens allowed after
+  the first character of each component.
+
+For headless Blender 4.5, pack the scene, all its resources and your
+reviewed Python scripts together. Your `main.py` can launch the built-in
+Blender executable. For example, with `scene.blend` and `render.py` beside it:
+
+```python
+import subprocess
+
+subprocess.run([
+    "/opt/blender/blender", "--background", "--factory-startup",
+    "--disable-autoexec", "--offline-mode", "--threads", "4",
+    "--python-exit-code", "1", "scene.blend", "--python", "render.py",
+], check=True)
+```
+
+In `render.py`, select Cycles with CUDA, verify that a CUDA GPU is
+available and stop if it is missing. Test a single frame before a sequence.
+Save the result to `/tmp/output.bin`. The runtime has no interactive editor
+or automatic checkpointing.
+
+Choose a new archive path outside the project. Packing does not run code
+or upload files.
+
+```bash
+nan gpu machines pack ./project --out project.tar --json
+```
+
+Check `local_only`, `files`, `bytes` and `sha256`. Review the contents of
+**every file** in the manifest. The CLI rejects links, hidden files and
+some recognizable credentials. These checks cannot identify all private data.
+
+#### Check access, upload and quote
+
+Sign in with `nan auth login` in your own terminal. Online commands use
+your CLI session even when `NAN_TOKEN` is set.
+
+```bash
+nan gpu machines capabilities --json
+```
+
+For new work, require `available=true` and `version=1`. The default runtime
+is `pytorch-v1`. For headless Blender, use CLI 0.2.38 or later and check
+that `runtimes` includes `blender-4.5-v1`. If it is absent, do not rent a
+default machine for a Blender project.
+
+With `available=false`, stay offline for new projects. You can still check
+existing rentals, stop them and retrieve unexpired files. Inventory is
+checked separately at quote time.
+
+Only after approval to share the complete project with the external host,
+replace `REVIEWED_SHA256` with the digest from `pack`.
+
+```bash
+nan gpu machines upload project.tar --sha256 REVIEWED_SHA256 --accept-external --json
+```
+
+Keep the local plaintext archive private. Upload verifies the reviewed
+digest before transfer and requires enough local space for a private copy.
+For `upload_interrupted`, repeat the same command with `--resume PROJECT_ID`
+from the error hint. If the session expires mid-upload, sign back in to
+the same account with `nan auth login`, then use `--resume` with the
+`project_id` from the error. The CLI checks the uploaded byte count and
+continues at the next 8 MiB part. A completed project lasts 24 hours.
+
+Check `complete=true` and that `sha256` matches the reviewed digest. Use
+the returned `id` as `PROJECT_ID`. Upload and quote do not rent a GPU.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --json
+```
+
+For Blender, use this command instead. Include the same runtime on
+every resume quote. Verify the returned runtime before approving a start.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --runtime blender-4.5-v1 --json
+```
+
+Verify `sha256`, `gpu`, `region`, `hourly_micros`, `max_micros`, `minutes`
+and `expires_at`. Amounts are EUR micros (1,000,000 per EUR). Choose 15 to 480
+minutes, respecting the server's `max_minutes` (120 on older versions).
+The service window includes staging and a `collection_seconds` allowance
+of 780 seconds (600 on older servers). An eight-hour window with a
+13-minute allowance leaves at most 467 minutes before staging. For new
+quotes, the service budgets 8 seconds for each 8 MiB input part, counting
+partial project and checkpoint parts separately, plus 30 seconds for
+launch and at least 60 seconds of execution. A full 512 MiB project needs
+at least 24 minutes. Including a full 128 MiB checkpoint raises this to
+26 minutes. A slow transfer can still exhaust staging time.
+
+On HTTP 409 `minutes_too_short`, use the returned `min_minutes` as the
+minimum for a **new quote** and obtain fresh approval for the changed
+price. The CLI never extends the time automatically.
+
+The maximum hold also covers up to 45 minutes for
+startup and 2 minutes for release. Time from confirmed allocation through
+failure or release can be billed even if your program never starts. NaN
+absorbs costs above the approved maximum.
+
+#### Start and monitor one rental
+
+**Starting spends credit.** After explicit approval, use the quoted
+`quote_id` as `QUOTE_ID` and the approved `max_micros` as `APPROVED_MICROS`.
+Keep these values so you can reconcile an interrupted request.
+
+```bash
+nan gpu machines start QUOTE_ID --max-micros APPROVED_MICROS --json
+```
+
+Save the returned `id` as `MACHINE_ID`. If the response is lost or you see
+`start_outcome_unknown`, run `list` and look for the matching
+`machines[].quote_id`. Only replay the original quote and maximum.
+Starting a different quote can incur a second charge.
+
+```bash
+nan gpu machines list --json
+nan gpu machines get MACHINE_ID --json
+nan gpu machines wait MACHINE_ID --timeout 9h --json
+```
+
+You can also monitor progress, costs and file expiry or stop a rental in
+[Dedicated GPU](https://cloud.nan.builders/gpu) under GPU Machines.
+
+For unattended work, `wait` polls every 10 seconds. Set a positive local
+`--timeout` such as `30m` or `9h`. It returns one JSON record when billing
+reconciliation reaches a terminal rental status, including failed rentals.
+Require `phase=done` and an `output` manifest before downloading the result.
+After a temporary network failure or HTTP 429 or 5xx response, `wait`
+retries the read after 10, 20 and 40 seconds, bounded by the local timeout.
+It reports checkpoint limits once per local wait. Ctrl+C, a persistent read
+failure or `wait_timeout` ends only the local wait. The machine can
+continue spending. Check `get` or run `wait` again with the
+same ID. Only an explicit `stop` requests immediate cancellation.
+During execution the server tolerates a lost machine heartbeat for up to
+10 minutes, within the authorized deadline. This is separate from the
+CLI connection. If progress appears stale, check the last verified save
+and rental status before deciding whether to stop.
+
+Review `failure_code` before retrying or resuming.
+
+| Failure | Check before a new purchase |
+| --- | --- |
+| `time_limit` | Inspect the last confirmed checkpoint and choose a longer duration or split the work. |
+| `memory_limit` | Reduce peak memory usage, for example by lowering batch size. |
+| `nonzero_exit` | Reproduce the error locally with a small input and check imports. |
+| `output_missing` | Write and close a nonempty `/tmp/output.bin`. |
+| `output_too_large` | Keep the result at or below 512 MiB. |
+| `staging_timeout` | Shrink the inputs or allow more time to transfer them. |
+| `collection_failed` | The program finished, but the result could not be saved. Check the last confirmed checkpoint. Do not resume automatically. |
+| `execution_failed` | Check compatibility with the isolated runtime, imports and temporary disk usage. |
+
+#### Collect the result and final cost
+
+Check `status` until `stopped` or `failed` and verify final
+`cost_micros` and `billing_ended_at` if billed. A completed output can be
+available before release. Download confirmed files before their
+`expires_at` time. The CLI checks byte counts and SHA-256 and saves
+untrusted data into new files without opening or executing the contents.
+
+```bash
+nan gpu machines output MACHINE_ID --out result.bin --json
+```
+
+#### Recover progress
+
+GPU Machines never starts a replacement automatically. Each restart
+requires a new `machines quote --resume` and a separately approved
+`machines start --max-micros`. The `--recover` option applies only to
+continuous programs under `nan gpu jobs isolated`.
+
+Have your program periodically write a complete checkpoint (up to 128 MiB)
+to a temporary file, close it, then use
+`os.replace("/tmp/save.tmp", "/tmp/checkpoint.bin")`. When resuming, read
+`/tmp/resume.bin` if present and restore application state. Use a safe
+data format. Never deserialize executable code from an untrusted file.
+Your program must save all state needed to resume, including any optimizer
+or random generator state. The process itself is not restored.
+
+The controller collects at most 128 checkpoints or 2 GiB of checkpoint
+data per rental, whichever limit comes first. The controller spaces
+intermediate saves and reserves room for a final save. If
+`checkpoint_limited` is true, the latest local write may exceed the size
+limit, be delayed, or fall outside the remaining intermediate budget.
+Consult `checkpoint.saved_at` and `checkpoint.sha256`. Only the latest
+confirmed checkpoint can be restored. Final collection is not guaranteed
+after host loss or cancellation. Checkpoints and results expire 24 hours
+after publication.
+
+```bash
+nan gpu machines get MACHINE_ID --json
+nan gpu machines checkpoint MACHINE_ID --out checkpoint.bin --json
+```
+
+Only if you want to cancel immediately, request a stop and verify release.
+
+```bash
+nan gpu machines stop MACHINE_ID --json
+nan gpu machines get MACHINE_ID --json
+```
+
+After a terminal status and with a confirmed unexpired checkpoint, use the
+previous machine ID to request a new quote. For Blender, add
+`--runtime blender-4.5-v1` to the command below.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --resume MACHINE_ID --json
+```
+
+Cancellation or host loss discards changes after the last confirmed
+checkpoint. Use the same project digest and runtime. Both project and checkpoint
+must have more than `max(180, minutes + 60)` minutes of validity left at
+quote and launch. For an eight-hour rental, both need more than nine
+hours left. You can upload the identical project again if necessary.
+Confirm the new quote's
+`checkpoint_sha256` matches the checkpoint you intend to resume. Obtain
+fresh approval before starting the new rental. The previous charge is
+separate.
+
+#### Reproducible PyTorch project
+
+The [example project](examples/gpu-machine) counts grid points in a
+quarter circle on CUDA. It processes rows in blocks, saves the next row
+and count as JSON, and writes the final count and estimate of pi as JSON
+to `/tmp/output.bin`. It requires only the runtime's existing PyTorch.
+From this repository, run the recovery test with a local PyTorch install.
+It interrupts a small CPU run, restores the checkpoint in a fresh directory
+and compares the output to an uninterrupted computation.
+
+```bash
+python3 -B examples/test_gpu_machine.py
+nan gpu machines pack examples/gpu-machine --out geometry.tar --json
+```
+
+For a hosted run follow the upload and approval steps above. Choose a
+short initial window such as 15 minutes. With the default grid of 32,768
+cells per side the expected count is 843,314,812 and the estimate is
+3.141592487692833. A fast run can finish before the controller first
+collects a checkpoint.
+
+### Long-running isolated programs
+
+A Python bundle or a packed Docker application can run in the background
+or serve a private HTTP API. Use the same reviewed inputs and size limits
+as a one-shot job. **A quote uploads the bundle to NaN.** Never upload
+secrets, private keys or sensitive data. The GPU runs on an external
+disposable VM. Programs have no outbound network access or SSH. Package
+dependencies in advance. NaN offers no guarantee of physical erasure.
+
+The supervisor rotates ordinary stdout. Only the last 1 MiB remains for
+the final result. Use `nan gpu jobs isolated logs` for a live snapshot.
+Older supervisors can stop the program after 1 MiB of cumulative stdout.
+A ready VM may still be starting the application. Provide a safe
+`GET /health` route and check it before sending writes.
+
+Choose `--mode background` for a worker or `--mode http` for a service that
+listens on private port 8080. Keep the Docker profile unchanged, including
+the `/app/job` entrypoint and no declared ports. A quote requires exactly
+one duration choice. Repeat the mode on start. Verify the SHA-256, runtime,
+mode, duration, region and price before approving any launch.
+
+**Fixed duration.** Choose 5 to 43200 minutes. The maximum in EUR micros
+covers startup, the chosen duration and release. One EUR is 1000000 micros.
+
+```bash
+nan gpu jobs isolated quote --python job.json --mode background --minutes 120 --json
+nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
+```
+
+**Continuous operation has no total cap.** A continuous quote has
+`minutes: 0`, `continuous: true` and `timeout_seconds: 0`. Approve the hourly
+rate from `hourly_micros` and the initial reservation from `max_micros`
+independently. The first hold includes startup, a 15 minute window and
+release. Reservations renew every 15 minutes while credit lasts. Check
+automatic top-up settings before starting. Omit `--max-micros`.
+
+```bash
+nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --mode http --continuous --json
+nan gpu jobs isolated start QUOTE_ID --mode http --continuous \
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD
+nan gpu jobs isolated get JOB_ID --json
+```
+
+For running programs, `max_micros` reports the current hold and
+`first_window_micros` reports the initial reservation. Check `funded_until`
+when present. If start returns `start_outcome_unknown`, check
+`nan gpu jobs isolated list` before another purchase. Automatic replacement
+is off by default. NaN does not replay requests.
+
+#### Recover a continuous program from a checkpoint
+
+Use `--continuous --recover` on **both** quote and start to authorize up to
+three paid replacements after VM loss across the entire chain. This applies to
+background and private HTTP programs. Check that the quote reports
+`"recovery":"checkpoint"` and review the limits before approving a launch.
+
+```bash
+nan gpu jobs isolated quote --python job.json --mode background --continuous --recover --json
+nan gpu jobs isolated start QUOTE_ID --mode background --continuous --recover \
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD
+nan gpu jobs isolated get JOB_ID --json
+```
+
+Standard recovery needs a confirmed checkpoint, verified release of the old VM,
+available credit and eligible capacity. Each replacement stays in the same
+broad region and has at least as much VRAM as the original GPU. It has a
+new job ID and stays within the original hourly and first hold limits. **Every startup is
+billable, including a failed one. There is no total spending cap.** A
+replacement can repeat work after the last confirmed checkpoint. Design
+for duplicate work and keep secrets out of the state.
+
+Have your program read the read-only file `/nan-resume.bin` at startup.
+It is empty on the first run. For each checkpoint write one line to
+stdout starting with `NAN_CHECKPOINT_V1 ` (including one space), followed by
+standard base64 for 1 to 65536 bytes (up to 1 MiB with persistent recovery)
+and a newline. Flush the line. In
+Python, this example saves the next step every 30 seconds. Replace the
+sleep with a repeatable unit of work.
+
+```python
+import base64
+import time
+from pathlib import Path
+
+state = Path("/nan-resume.bin").read_bytes()
+first = int(state) if state else 0
+for step in range(first, 10):
+    time.sleep(30)
+    encoded = base64.b64encode(str(step + 1).encode()).decode("ascii")
+    print("NAN_CHECKPOINT_V1", encoded, flush=True)
+print("complete")
+```
+
+Checkpoint lines are separate from regular output. Invalid frames can
+end the job with `execution_failed`. The checkpoint stream allows a 1 MiB
+burst or one full encoded checkpoint line, whichever is larger. Its budget refills
+at 1 MiB per second. Exceeding it ends the program
+with `output_limit`. Emit a checkpoint periodically, for example every
+30 seconds. NaN collects the latest state roughly every 15 seconds.
+Check `checkpoint_at` for confirmation. A line printed just before VM loss
+may never have reached NaN. Only the latest confirmed state is restored.
+
+With ordinary `--recover`, a job marked `stopping` and `interrupted` may be
+looking for a replacement for up to 15 minutes from the interruption.
+
+To keep searching, pass `--continuous --recover --persistent-recovery`
+on **both** quote and start. Verify `"persistent_recovery":true` in both
+responses. This also covers a nonzero program exit and a replacement startup
+timeout. An unconfirmed creation or VM validation failure ends recovery.
+After dispatch, NaN can only resume from a
+confirmed checkpoint. For an initial `startup_timeout`, NaN can retry
+without a checkpoint only if the database proves the program was never
+dispatched anywhere in the chain. NaN may start up to three
+paid replacements per rolling 24-hour window. After three, it waits until
+the oldest attempt leaves the window. Check `recovery_retry_at` on the
+current job for the next retry time, when available. Credit and the original
+hourly and first hold limits still apply. **There is no total spending cap.**
+
+Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
+reaches `stopped` or `failed` without a `replacement_id`, recovery has ended
+and NaN has discarded any saved checkpoint.
+
+Check `recovery_attempts` with `get` or `list`. For checkpoint recovery,
+`program_id` identifies the root job for HTTP and logs. If it is absent,
+use the original job ID. Follow `replacement_id` with
+`nan gpu jobs isolated get REPLACEMENT_ID` until there is no successor.
+Use `previous_id` to go back. Costs and terminal states apply to each
+rental separately. Stopping the original job also stops its active
+replacement. Verify release of the last rental in the chain.
+
+#### Save recent stdout
+
+```bash
+nan gpu jobs isolated logs JOB_ID --out stdout.untrusted --json
+```
+
+Use the root job ID to follow replacements or a specific ID for one rental.
+This saves the last 65536 bytes of ordinary stdout in a new private file.
+An empty snapshot is valid. The CLI validates the UUID, byte range,
+base64 and SHA-256 digest and never prints log contents. Treat the bytes as
+untrusted. The receipt includes the current `job_id`, starting byte `offset`,
+`output_bytes` and `sha256`. Offsets reset when the job ID changes.
+
+#### Call a private HTTP program
+
+Use the original (root) job ID as a stable HTTP target across replacements.
+Other job IDs address only that specific rental. Wait for `ready` and probe
+`GET /health` before writes. NaN never replays requests. Verify the effect
+of an uncertain POST before resubmitting it.
+
+Use a path starting with a single slash, up to 512 ASCII
+characters. Only letters, digits, underscores, hyphens and single slashes
+are allowed. A POST can include a UTF-8 JSON file up to 256 KiB. Never send
+secrets. No public URL, forwarded headers or redirects are needed.
+
+```bash
+nan gpu jobs isolated request JOB_ID --method GET --path /health --out health.untrusted
+nan gpu jobs isolated request JOB_ID --method POST --path /predict \
+  --input request.json --out reply.untrusted --json
+```
+
+Each API replica allows 36 requests per minute per member, with a burst of 6.
+HTTP calls share that limit with `quote` and `start`. Each replica also
+allows up to 2 concurrent HTTP requests per member. Include health checks
+when planning your request rate.
+
+The CLI saves up to 1 MiB per HTTP response in a new private file and
+prints only metadata. Treat the response as untrusted. Check `status` before
+using the file. The program may return a 4xx or 5xx response. The CLI rejects
+redirects and never retries automatically. If you see `request_outcome_unknown`,
+check the effect before submitting again, especially for a POST.
+
+Use `nan gpu jobs isolated stop JOB_ID` to end the rental. Check
+`nan gpu jobs isolated get JOB_ID` and follow any `replacement_id` until
+`stopped` or `failed` confirms release of the last job. Startup and release
+are billable, including failed starts.
 
 ### Managed GPU commands
 
@@ -405,8 +877,34 @@ nan gpu check owner/model
 nan gpu quote owner/model --minutes 15 --region Europe --json
 ```
 
-A quote reserves no credit. Inspect the GPU, region, expiry and total
-`max_cost_micros` before choosing an offer. One EUR is 1,000,000 micros.
+For reproducible inference, pass the same `--revision` to both commands.
+Use a full Hugging Face commit SHA with 40 lowercase hexadecimal characters.
+
+```bash
+nan gpu check owner/model --revision "$REVISION" --engine vllm --json
+nan gpu quote owner/model --revision "$REVISION" --engine vllm --minutes 15 --json
+```
+
+The pin applies to the base model. The adapter has its own `lora.revision`.
+If the server cannot confirm the selected revision, the CLI rejects the
+response before showing offers. Compare `revision` on the selected quote
+with the deployment in `nan gpu status --json`. The optional
+`inference_capabilities` object describes the API's configured profile.
+It may include an engine version or build digest, a tokenizer revision,
+chat template hashes, reasoning settings and JSON schema support.
+`supported_unverified` means the profile supports the option but the
+combination still needs a live test. These fields do not attest the host.
+The optional `startup_phase` may be absent once the endpoint is ready.
+
+For Qwen4, `chat_template_sha256` identifies the published file (CRLF) and
+`loaded_chat_template_sha256` identifies the text vLLM expects after reading
+it (LF). These hashes differ. When a chat response or its first streaming
+chunk includes `nan_runtime`, compare each hash with the same field in
+`inference_capabilities`. Missing runtime evidence leaves verification open.
+
+A quote reserves no credit. Inspect the GPU, region and expiry. For a fixed
+duration, `max_cost_micros` is the maximum total. For continuous inference
+it covers the first window only. One EUR is 1,000,000 micros.
 Both `check` and `quote` resolve the engine automatically. Repeat the same
 selection on both commands. Use `--engine vllm` with `--lora owner/adapter`
 for adapters. If `model_issue` is `adapter_only`, check the suggested base and
@@ -449,10 +947,10 @@ and run the check again.
 `compatible` and `experimental` are estimates. Always review
 `requires_consent` separately.
 
-**Launch spends GPU credit.** Pass the chosen quote ID and a maximum total
-in EUR, with up to six decimal places. Billing includes startup from
-allocation and release until verified. The CLI accepts 5 to 120 minutes.
-Spot can be interrupted. A launch alone never authorizes another purchase.
+**Launch spends GPU credit.** For a fixed duration of 5 to 120 minutes, pass
+the quote ID and a maximum total in EUR with up to six decimal places.
+Billing includes startup from allocation and release until verified.
+Spot can be interrupted. Fixed-duration inference ends without renewal.
 For restricted weights or unverified compatibility, review the warnings and
 the consent flags in `nan gpu launch --help` before proceeding.
 
@@ -466,6 +964,12 @@ nan gpu status --json
 nan gpu stop DEPLOYMENT_ID
 ```
 
+To avoid interrupting active inference, stop sending new requests from all
+clients and use `nan gpu stop DEPLOYMENT_ID --if-idle`. If requests remain,
+the server returns `requests_pending` (HTTP 409). Billing continues. Wait for
+those requests to finish and issue the conditional stop again. The CLI
+makes one request and never falls back to an unconditional stop.
+
 Check status until the endpoint is ready or the stop is confirmed. Send your
 dedicated inference key only to `https://api.nan.builders/dedicated/v1` with
 model `dedicated/ENDPOINT_ID`. A key can access your dedicated endpoints.
@@ -477,6 +981,64 @@ nan gpu keys ls
 nan gpu keys create workstation --out "$HOME/.config/nan/gpu.key"
 nan gpu keys revoke KEY_ID
 ```
+
+### Continuous inference and automatic replacement
+
+Use `--continuous` for on-demand inference only. Omit `--minutes` and
+`--spot`. Pin the model revision when reproducibility matters.
+
+```bash
+nan gpu quote owner/model --revision "$REVISION" --engine vllm --continuous --json
+```
+
+**Continuous inference has no total cap.** The reservation renews every
+15 minutes while credit lasts. Check your account's automatic top-up settings
+before launch. Startup and release are billable for the original GPU and
+its replacements, including failed starts. Review both limits on the offer.
+
+- `demand_cap_micros` is the maximum hourly rate, including replacements.
+  It equals `hourly_micros` on the quote.
+- `first_window_cost_micros` covers the first 15 minutes plus startup and
+  release. Later renewals and replacements can cost more in total.
+
+Pass both approved limits in EUR with up to six decimal places. The example
+authorizes up to EUR 1.234567 per hour and an initial hold up to EUR 0.700001.
+Omit `--max-eur`. Review and supply `--accept-restricted` and
+`--accept-unverified` separately when required.
+
+```bash
+nan gpu launch QUOTE_ID --continuous --max-hourly-eur 1.234567 --max-first-window-eur 0.700001
+nan gpu status --json
+nan gpu stop ENDPOINT_ID
+```
+
+By default, after an interruption of a ready GPU, NaN can start up to 3 automatic
+replacements. The limit resets after 24 hours of uninterrupted ready time.
+Recovery can pause if capacity or credit runs out or the limit is reached.
+
+For persistent recovery, add `--persistent-recovery` alongside `--continuous`
+to **both** quote and launch. Both responses must confirm
+`"persistent_recovery":true`. NaN retries transient failures even during
+startup and keeps searching for capacity under the approved hourly ceiling
+while credit lasts. An unconfirmed purchase without allocation evidence ends
+recovery. After three paid replacements in a rolling 24-hour
+window, NaN waits until the oldest attempt leaves that window. Check
+`recovery_retry_at` in `nan gpu status --json` for the next retry time
+when available. **There is no total spending cap.**
+
+Run `nan gpu incidents --json` for up to 100 recent events over 30 days.
+Each event includes its UTC time, workload, stable endpoint or program ID
+and rental ID. A recovered program has acknowledged the supervisor. Probe
+your HTTP health route before sending writes.
+
+Check `status`, `recovering`, `recovery_attempts` and `reservation_expires_at`.
+Each allocation can have a different `id` and rate. The same
+`dedicated/ENDPOINT_ID` remains in use. NaN does not replay interrupted
+requests. Check the outcome before resubmitting them.
+
+Use the stable `endpoint_id` from status to stop renewals and replacements,
+including during recovery. Use `--if-idle` to protect pending requests.
+Check status until release is confirmed.
 
 ### Compare a LoRA with its base on one GPU
 
@@ -627,8 +1189,14 @@ format before importing.
 Use JSONL conversations like `{"messages":[{"role":"user","content":"2 + 2?"},{"role":"assistant","content":"4"}]}`. Alternate turns, ending with an
 assistant answer. Use an optional initial system message except on Gemma.
 Choose the matching static layout (`chatml`, `llama3` or `gemma`) and a full
-40-character lowercase Hugging Face commit SHA. A trusted Python 3.10+ with
-`tokenizers` available to `python3 -I` is required. Preparation fetches
+40-character lowercase Hugging Face commit SHA. Use a trusted virtual
+environment with `tokenizers==0.22.2` on Python 3.10+ or `tokenizers==1.0.1`
+on Python 3.11+. If you see `tokenizer_unavailable`, check the interpreter
+used by the CLI with `python3 -I -c 'import tokenizers; print(tokenizers.__version__)'`
+and verify the model's tokenizer file at the chosen revision. Version 1.0.1
+does not expose token offsets. The CLI rejects ambiguous answer boundaries
+during the mask check. You can check the same input with 0.22.2 for native
+offsets. Preparation fetches
 `tokenizer.json` from the Hub without executing repository code. Use
 `--use-hf-token` only for authorized access with an existing local read token.
 
@@ -707,6 +1275,32 @@ nan gpu jobs show JOB_ID --json
 nan gpu jobs download JOB_ID --out result.tar
 ```
 
+#### Understand a managed job failure
+
+A launch refused with HTTP 409 keeps `error: "quote_expired"`. A job that
+failed after launch keeps its original `failure` or `failure_code`. When
+available, `failure_reason` adds context to JSON output from `jobs launch`,
+`jobs show` and `jobs ls`. Read it on the
+deployment or job object, or on the error object in stderr for a refusal.
+
+| Reason | Meaning |
+| --- | --- |
+| `price_increased` | The GPU price rose after the quote. |
+| `capacity_unavailable` | The requested capacity is no longer available. |
+| `quote_terms_changed` | The quote terms changed. |
+| `offer_changed` | The selected GPU offer changed. |
+| `startup_budget_exhausted` | The job used its startup allowance before becoming ready. |
+| `allocation_rejected_or_unconfirmed` | NaN could not confirm the allocation. Check for an active rental before proceeding. |
+
+For `price_increased`, the CLI may show a pair of positive retail estimates
+in EUR micros. `new_hourly_micros` is the hourly rate and
+`new_max_cost_micros` is the estimated maximum total. These figures are for
+comparison only. They cannot authorize a launch. The CLI never purchases
+another GPU in response to a diagnostic. Check for active allocations,
+request a fresh quote and obtain approval before another purchase.
+
+#### Publish a finished model or adapter
+
 To publish one finished model or adapter, use a trusted installation of
 Python 3 with `huggingface_hub` available in isolated mode (`python3 -I`).
 Configure a separate local `HF_TOKEN` with permission to create private
@@ -767,7 +1361,9 @@ review the save status and possible repeated charges. Never add
 stale or unverified save, and never lowers an explicit minimum. If the
 server reports `checkpoint_already_resumed`, reconcile with
 `nan gpu jobs ls` before considering another purchase.
-Completed uploads, checkpoints and artifacts expire after 24 hours.
+Completed uploads, checkpoints and artifacts normally expire after 24 hours.
+Long plans can extend encrypted input retention with consent and retire
+a replaced checkpoint early after verifying the restore and new progress.
 Job inputs need more than three hours remaining at quote and launch.
 
 ### Optional automatic job continuations
@@ -787,8 +1383,9 @@ nan gpu jobs plan enable ROOT_ID --max-eur 12.50 --max-segments 3 --until "$UNTI
 nan gpu jobs plan show ROOT_ID --json
 ```
 
-The total budget and the 2–10 segment limit both include the original
-rental. `plan.spent_micros` tracks settled charges in millionths of a euro.
+The total budget and segment count both include the original rental.
+Standard plans allow 2–10 segments of 5–120 minutes each.
+`plan.spent_micros` tracks settled charges in millionths of a euro.
 Check the current job for ongoing usage. The server accounts for holds,
 available credit and the next rental's full maximum. Startup, service and
 release must fit before the deadline. The deadline limits new purchases
@@ -800,7 +1397,30 @@ setting and rental minutes stay fixed. Prices may change. Check
 `plan.state` and `plan.reason` if capacity, access, files or limits prevent
 continuation. A plan does not guarantee completion.
 
+**Long-running plans** allow 11–1008 segments. The deadline must be
+within 31 days. Get explicit approval for both the automatic purchases
+and input retention before enabling one. For example, with a €100 total
+limit, at most 48 rentals and an approved deadline in `UNTIL`, run
+
+```bash
+nan gpu jobs plan enable ROOT_ID --max-eur 100 --max-segments 48 --until "$UNTIL" --long-running --retain-input --confirm
+```
+
+Both flags are required even for simulations. Omit both for 2–10 rentals.
+Enrollment and each confirmed purchase can extend encrypted input
+retention to 24 hours from that event, capped at three hours past the
+deadline. A later existing expiry is preserved. After a successful restore
+and verified progress, the latest checkpoint replaces the previous one.
+Check `plan.long_running` and `plan.retain_input` in `plan show --json`.
+Both are true for long-running plans and absent for standard plans.
+If matching capacity or an exchange rate is unavailable before purchase,
+a long plan checks again in up to three minutes while the next rental
+still fits before the deadline and the files remain eligible. Waiting
+does not extend retention or authorize an additional purchase.
+
 **Cancel future purchases separately from stopping a running job.**
+Cancellation also stops future input extensions. It does not erase the
+current checkpoint or shorten an existing expiry.
 
 ```bash
 nan gpu jobs plan cancel ROOT_ID --confirm

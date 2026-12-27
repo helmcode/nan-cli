@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+var machineProjectPart = regexp.MustCompile(`^/machines/projects/[^/]+/parts/[0-9]+$`)
 
 // Dedicated GPUs use the CLI session as a bearer. The browser can revoke
 // access per session. Never fall back to a cookie or inference key.
@@ -52,7 +56,14 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if payload != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
+	client := c.http
+	if method == http.MethodPut && machineProjectPart.MatchString(path) {
+		// Leave room for the server's 40s part read limit and its reply.
+		uploader := *client
+		uploader.Timeout = 55 * time.Second
+		client = &uploader
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, unreachable(err)
 	}
@@ -63,7 +74,7 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w - run nan auth login", ErrSessionExpired)
 	}
-	return nil, gpuError(resp, path)
+	return nil, gpuError(resp, method, path)
 }
 
 type GPUAlternative struct {
@@ -117,10 +128,54 @@ func GPUQuantizations(values []any) []string {
 	return labels
 }
 
-func gpuError(resp *http.Response, path string) error {
+var machineHints = map[string]string{
+	"spend_limit_required":  "this cost exceeds --max-micros. Choose a shorter job or review a fresh quote before starting",
+	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
+	"capacity_busy":         "isolated GPU capacity is busy. Check existing machines before requesting a fresh quote",
+	"isolation_unavailable": "hosted machines unavailable. Check nan gpu machines capabilities",
+	"endpoint_limit":        "check nan gpu machines list and nan gpu jobs isolated list. Only one isolated rental may be active",
+	"job_input_changed":     "verify the project and checkpoint belong to the same project digest and have more than the longer of three hours or the requested duration plus one hour left",
+	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
+	"invalid_part":          "check the project ID and uploaded byte count",
+	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
+}
+
+// GPUJobDiagnostic contains public placement details, never a launchable quote.
+type GPUJobDiagnostic struct {
+	FailureReason    string `json:"failure_reason,omitempty"`
+	NewHourlyMicros  int64  `json:"new_hourly_micros,omitempty"`
+	NewMaxCostMicros int64  `json:"new_max_cost_micros,omitempty"`
+}
+
+// GPUJobDetails applies the same allowlist to job views and launch refusals.
+// Keep the reason even when either retail estimate is missing or malformed.
+func GPUJobDetails(reason, hourly, maximum any) GPUJobDiagnostic {
+	code, _ := reason.(string)
+	d := GPUJobDiagnostic{}
+	switch code {
+	case "capacity_unavailable", "quote_terms_changed", "offer_changed", "startup_budget_exhausted", "allocation_rejected_or_unconfirmed":
+		d.FailureReason = code
+	case "price_increased":
+		d.FailureReason = code
+		rate, _ := hourly.(json.Number)
+		total, _ := maximum.(json.Number)
+		h, errH := rate.Int64()
+		m, errM := total.Int64()
+		if errH == nil && errM == nil && h > 0 && m > 0 {
+			d.NewHourlyMicros, d.NewMaxCostMicros = h, m
+		}
+	}
+	return d
+}
+
+func gpuError(resp *http.Response, method, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
 		Error         string
+		FailureReason any    `json:"failure_reason"`
+		NewHourly     any    `json:"new_hourly_micros"`
+		NewMaxCost    any    `json:"new_max_cost_micros"`
+		MinMinutes    any    `json:"min_minutes"`
 		ModelIssue    string `json:"model_issue"`
 		SuggestedBase string `json:"suggested_base_model"`
 		SuggestedLoRA string `json:"suggested_lora"`
@@ -128,9 +183,28 @@ func gpuError(resp *http.Response, path string) error {
 		Quantizations []any
 	}
 	// Allow up to 128 labels of 32 characters each, including JSON overhead.
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&wire)
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 8<<10))
+	decoder.UseNumber()
+	decodeErr := decoder.Decode(&wire)
 	err := &Error{Status: resp.StatusCode, GPUCode: wire.Error}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		err.retryAfter = resp.Header.Get("Retry-After")
+	}
 	route, _, _ := strings.Cut(path, "?")
+	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
+		number, _ := wire.MinMinutes.(json.Number)
+		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {
+			err.GPUMinMinutes = int(minimum)
+			err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", minimum)
+			return err
+		}
+	}
+	if strings.HasPrefix(route, "/machines/") {
+		if hint, ok := machineHints[wire.Error]; ok {
+			err.Message = hint
+			return err
+		}
+	}
 	capacityError := err.Status == http.StatusConflict && (wire.Error == "no_capacity" ||
 		wire.Error == "no_capacity_for_hardware_floor" || wire.Error == "no_recovery_capacity")
 	outage := err.Status == http.StatusServiceUnavailable && wire.Error == "unavailable"
@@ -183,6 +257,12 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
 		err.Message = "run nan auth login to sign in through your browser"
+	case "invalid_revision":
+		err.Message = "invalid model revision. Use the full 40-character lowercase hexadecimal commit SHA"
+	case "revision_mismatch":
+		err.Message = "the model revision does not match the requested commit. Check the SHA before quoting again"
+	case "requests_pending":
+		err.Message = "requests are pending. The endpoint remains active and billing continues. Wait for clients to finish, then run nan gpu stop ID --if-idle again"
 	case "price_changed":
 		err.Message = "the GPU offer changed, request a new quote and review the price"
 	case "lora_unavailable":
@@ -201,6 +281,10 @@ func gpuError(resp *http.Response, path string) error {
 		err.Message = "bundle digest does not match the transmitted bytes, prepare it again"
 	case "runtime_unavailable":
 		err.Message = "the selected isolated runtime is unavailable, check nan gpu jobs capabilities"
+	case "program_logs_unavailable":
+		err.Message = "program logs are unavailable. Check nan gpu jobs isolated get JOB_ID"
+	case "program_not_ready":
+		err.Message = "the program is not ready. Check nan gpu jobs isolated get JOB_ID"
 	case "output_not_ready", "output_unavailable":
 		err.Message = "output is not available, check nan gpu jobs isolated get"
 	case "invalid_max_micros", "max_micros_required":
@@ -208,9 +292,12 @@ func gpuError(resp *http.Response, path string) error {
 	case "quote_not_found":
 		err.Message = "quote not found, request a new quote"
 	case "quote_expired", "quote_terms_outdated":
+		if decodeErr == nil && method == http.MethodPost && route == "/jobs" && resp.StatusCode == http.StatusConflict && wire.Error == "quote_expired" {
+			err.GPUJobDiagnostic = GPUJobDetails(wire.FailureReason, wire.NewHourly, wire.NewMaxCost)
+		}
 		err.Message = "quote expired or changed, request a new quote and review the price"
 	case "quote_type_mismatch":
-		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote"
+		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote. Use --continuous only with a continuous quote"
 	case "plan_conflict":
 		err.Message = "plan unavailable or already configured. Check nan gpu jobs plan show ROOT_ID and verify the original job is running"
 	case "plan_limit":
@@ -228,8 +315,16 @@ func gpuError(resp *http.Response, path string) error {
 		if resp.StatusCode == http.StatusConflict {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
+	case "persistent_consent_required":
+		err.Message = "the recovery policy must match the quote. Review paid replacements with no total cap before authorizing --persistent-recovery"
+	case "continuous_consent_required":
+		err.Message = "review automatic renewals and replacements before authorizing --continuous with both spending limits and no total cap"
 	case "spend_limit_required":
-		err.Message = "quote exceeds --max-eur or allows renewal, request a capped quote within your approved budget"
+		if route == "/jobs/isolated/start" {
+			err.Message = "match the quoted mode and recovery policy (--recover and --persistent-recovery only if approved). Check --max-micros for fixed runs or --max-hourly-micros and --max-first-window-micros for --continuous"
+			break
+		}
+		err.Message = "check --max-eur for a fixed duration or both --max-hourly-eur and --max-first-window-eur for --continuous. Request a quote within your approved budget"
 	case "insufficient_balance":
 		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"
 	case "compatibility_consent_required":
@@ -313,17 +408,26 @@ func (c *Client) GPUArtifact(ctx context.Context, id string, size int64, dst io.
 	return nil
 }
 
-func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, want int64) error {
+func (c *Client) openGPUPart(ctx context.Context, path string) (io.ReadCloser, error) {
 	resp, err := c.gpuRequest(ctx, http.MethodGet, path, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/octet-stream" || resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, errors.New("expected a binary response")
+	}
+	return resp.Body, nil
+}
+
+func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, want int64) error {
+	body, err := c.openGPUPart(ctx, path)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || media != "application/octet-stream" || resp.StatusCode != http.StatusOK {
-		return errors.New("expected a binary response")
-	}
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, want+1))
+	defer func() { _ = body.Close() }()
+	n, err := io.Copy(dst, io.LimitReader(body, want+1))
 	if err != nil {
 		return err
 	}
@@ -331,4 +435,140 @@ func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, wa
 		return errors.New("unexpected size")
 	}
 	return nil
+}
+
+// MachineReadTransient identifies retryable failures of read-only operations.
+// A failed write may have taken effect and must never use this policy.
+func MachineReadTransient(err error) bool {
+	var remote *Error
+	if errors.As(err, &remote) {
+		return remote.Status == http.StatusTooManyRequests || remote.Status >= 500 && remote.Status < 600
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		// macOS can report a lost connection as a missing DNS record.
+		return dns.IsTimeout || dns.IsTemporary || dns.IsNotFound
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// The API wraps all HTTP transport errors as unreachable, including
+	// certificate and protocol failures. Retry only timeouts and socket I/O.
+	var transport net.Error
+	var socket *net.OpError
+	if errors.As(err, &transport) {
+		return transport.Timeout() || errors.As(err, &socket)
+	}
+	return errors.Is(err, ErrUnreachable)
+}
+
+// GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
+// silently replace the one selected at the start of this download.
+func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int64, dst io.Writer) error {
+	if size <= 0 || size > 512<<20 {
+		return ErrInvalidGPUResponse
+	}
+	// Scope the longer timeout to each file part. Preserve the shared
+	// transport, redirect policy, caller deadline and ordinary JSON timeouts.
+	downloader := *c
+	client := *c.http
+	client.Timeout = 2 * time.Minute
+	downloader.http = &client
+
+	// Hold one complete chunk plus an overrun sentinel. A partial response
+	// must not reach the destination or its digest before a successful retry.
+	buf := make([]byte, min(size, GPUChunkSize)+1)
+	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
+	for part := 0; size > 0; part++ {
+		want := min(size, GPUChunkSize)
+		if err := downloader.machinePart(ctx, prefix+strconv.Itoa(part), buf[:want+1]); err != nil {
+			return err
+		}
+		n, err := dst.Write(buf[:want])
+		if err != nil {
+			return err
+		}
+		if int64(n) != want {
+			return io.ErrShortWrite
+		}
+		size -= want
+	}
+	return nil
+}
+
+func (c *Client) machinePart(ctx context.Context, path string, buf []byte) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := c.readMachinePart(ctx, path, buf)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || attempt >= 2 || !MachineReadTransient(err) {
+			return err
+		}
+		delay := time.Second << attempt
+		var remote *Error
+		if errors.As(err, &remote) && remote.retryAfter != "" {
+			delay = max(delay, machineRetryAfter(remote.retryAfter, c.now()))
+			// Don't let an untrusted header keep a transfer waiting indefinitely
+			// or resend a request sooner than the server permits.
+			if delay > c.http.Timeout {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.after(delay):
+		}
+	}
+}
+
+func machineRetryAfter(header string, now time.Time) time.Duration {
+	// Saturate at uint32 seconds to avoid overflowing a time.Duration.
+	if seconds, err := strconv.ParseUint(header, 10, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return at.Sub(now)
+	}
+	return 0
+}
+
+func (c *Client) readMachinePart(ctx context.Context, path string, buf []byte) error {
+	body, err := c.openGPUPart(ctx, path)
+	if err != nil {
+		var remote *Error
+		if errors.As(err, &remote) && (remote.Status == http.StatusNotFound || remote.Status == http.StatusGone) {
+			remote.Message = "machine file unavailable. It may have expired or a newer checkpoint replaced it. Check nan gpu machines get MACHINE_ID before downloading again"
+		}
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	// Require clean EOF after the expected bytes. ReadFull into the entire
+	// buffer would conflate a missing trailer with a clean end of payload.
+	for len(buf) > 0 {
+		n, readErr := body.Read(buf)
+		buf = buf[n:]
+		if len(buf) == 0 {
+			return ErrInvalidGPUResponse
+		}
+		if readErr == io.EOF {
+			if len(buf) == 1 {
+				return nil
+			}
+			return io.ErrUnexpectedEOF
+		}
+		if readErr != nil {
+			// A reset after valid response headers interrupts the part even
+			// when the transport's stream error has no public Go type.
+			return fmt.Errorf("%w: %w", io.ErrUnexpectedEOF, readErr)
+		}
+	}
+	return ErrInvalidGPUResponse
 }

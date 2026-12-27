@@ -88,7 +88,7 @@ func (g gpuCommands) tensorQuote() *cobra.Command {
 	var q gpuQuote
 	var seed int
 	cmd := g.command("tensor MAIN.py", "Upload a validated PyTorch calculation and get prices without renting", cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
-		if q.Minutes < 5 || q.Minutes > 120 || seed < 0 || seed > 2147483647 {
+		if *q.Minutes < 5 || *q.Minutes > 120 || seed < 0 || seed > 2147483647 {
 			return gpuInvalid("choose 5 to 120 minutes and a seed from 0 to 2147483647")
 		}
 		plan, err := compileTensor(c.Context(), args[0])
@@ -119,7 +119,7 @@ Python execution are unavailable. Download report.json in the result tar.
 Review the quote, then run nan gpu jobs launch separately with --max-eur.`
 	cmd.Example = "  nan gpu jobs tensor main.py --minutes 5 --spot --json"
 	q.flags(cmd)
-	q.Minutes = 5
+	*q.Minutes = 5
 	cmd.Flags().Lookup("minutes").DefValue = "5"
 	cmd.Flags().Lookup("minutes").Usage = "maximum service time in minutes (5 to 120)"
 	cmd.Flags().IntVar(&seed, "seed", 0, "random seed (0 to 2147483647)")

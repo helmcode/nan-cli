@@ -14,7 +14,9 @@ import (
 // person, so the message is passed on as it came; only an answer without one
 // is described by its status.
 type Error struct {
+	GPUJobDiagnostic
 	GPUCode       string
+	GPUMinMinutes int
 	GPUModelIssue string
 	// Untrusted candidates. Match against the original request before suggesting a retry.
 	GPUBaseCandidate    string
@@ -23,6 +25,7 @@ type Error struct {
 	GPUAlternatives     []GPUAlternative
 	Status              int
 	Message             string
+	retryAfter          string // Untrusted HTTP hint, only for bounded read retries.
 }
 
 func (e *Error) Error() string {
