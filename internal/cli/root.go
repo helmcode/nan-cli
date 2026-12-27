@@ -145,6 +145,8 @@ func NewRootCmd() *cobra.Command {
 		newSetupCmd(get),
 		newConfigCmd(get),
 		newGPUCmd(get),
+		newAppsCmd(get),
+		newDeployCmd(get),
 		newUpdateCmd(update.Run),
 		runCmd,
 		runsCmd,

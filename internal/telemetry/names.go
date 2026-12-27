@@ -7,6 +7,8 @@ package telemetry
 // this list.
 var Commands = []string{
 	"root",
+	"apps", "apps ls", "apps show", "apps builds", "apps logs", "apps restart", "apps rm",
+	"apps env", "apps env list", "apps env set", "apps env rm", "deploy",
 	"approvals", "approvals ls", "approvals show",
 	"auth", "auth login", "auth logout", "auth status",
 	"automations", "automations create", "automations deliveries",
