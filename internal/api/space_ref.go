@@ -60,7 +60,7 @@ func (c *Client) ResolveSpace(ctx context.Context, ref string) (SpaceRef, error)
 		found = space
 	}
 	if found.ID == 0 {
-		return SpaceRef{}, errors.New("Space not found, check its slug or numeric ID and your signed-in account")
+		return SpaceRef{}, errors.New("space not found, check its slug or numeric ID and your signed-in account")
 	}
 	return found, nil
 }
