@@ -10,7 +10,19 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 )
+
+// Provisioning can take two minutes. Keep the normal timeout for reads,
+// and preserve redirects policy and context cancellation on writes.
+func (c *Client) cloudHTTP(method string) *http.Client {
+	if method == http.MethodGet {
+		return c.http
+	}
+	h := *c.http
+	h.Timeout = 150 * time.Second
+	return &h
+}
 
 // CloudJSON uses the signed-in session only. Resource commands project replies
 // onto their public fields before rendering them, including in JSON mode.
@@ -43,10 +55,13 @@ func (c *Client) CloudJSON(ctx context.Context, method, endpoint string, body, o
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.cloudHTTP(method).Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if method != http.MethodGet {
+			return fmt.Errorf("%w, check the resource before repeating the request", ErrUnreachable)
 		}
 		return ErrUnreachable
 	}
