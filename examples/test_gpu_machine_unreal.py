@@ -108,6 +108,8 @@ class Unreal(unittest.TestCase):
             start.return_value.__enter__.side_effect = write_partial
             output.write(b"engine started")
             output.seek(0)
+            # macOS can return EPERM for the last signal to an exiting child.
+            kill.side_effect = [None, PermissionError()]
             proc.stdout = output
             proc.poll.side_effect = [None, 0, 0]
             pause.side_effect = lambda _: fresh.write_bytes(png())

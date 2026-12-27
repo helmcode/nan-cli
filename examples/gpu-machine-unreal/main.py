@@ -117,7 +117,7 @@ def render(args, root, log, profile):
         def stop_group(sig):
             try:
                 os.killpg(proc.pid, sig)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
 
         deadline = time.monotonic() + 180
