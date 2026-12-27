@@ -147,6 +147,7 @@ func NewRootCmd() *cobra.Command {
 		approvalsCmd,
 		secretsCmd,
 		notificationsCmd,
+		newWorkspacesCmd(get),
 	)
 	return root
 }
@@ -186,11 +187,9 @@ func checksForUpdate(cmd *cobra.Command) bool {
 		if cmd.Flags().Changed("tool") {
 			return false
 		}
-		if dry, err := cmd.Flags().GetBool("dry-run"); err == nil && dry {
-			return false
-		}
 	}
-	return true
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	return !dry
 }
 
 // ExitCode is how a failed command ends. `nan run` and `nan runs` have a
