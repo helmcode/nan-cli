@@ -62,6 +62,13 @@ func (c *Client) CloudJSON(ctx context.Context, method, endpoint string, body, o
 		return cloudRefusal(resp.StatusCode, data)
 	}
 	if out == nil {
+		want := http.StatusNoContent
+		if method == http.MethodPost {
+			want = http.StatusAccepted
+		}
+		if resp.StatusCode != want || len(data) != 0 {
+			return errors.New("unexpected acknowledgement, check the resource before retrying")
+		}
 		return nil
 	}
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
@@ -100,6 +107,21 @@ func cloudRefusal(status int, data []byte) error {
 }
 
 var cloudHints = map[string]string{
+	"free_exists":                 "your free workspace is already in use",
+	"entitlement_required":        "check your plan or available slots in the portal",
+	"no_free_slot":                "no workspace slot available, check your slots in the portal",
+	"slot_capacity_race":          "slot availability changed, preview the request again",
+	"no_capacity":                 "no workspace capacity available, try again later",
+	"slot_check_unavailable":      "could not check workspace availability, try again later",
+	"restore_in_progress":         "wait for the restore to finish",
+	"software_update_in_progress": "wait for the software update to finish",
+	"free Basic already claimed":  "you already claimed your free Basic Space",
+	"size_change_in_progress":     "a size change is already in progress, check the Space before retrying",
+	"space_moving":                "this Space is moving, check the current status and billing before retrying",
+	"space_not_active":            "this Space must be active",
+	"space_tier_mismatch":         "reactivate this Space on its current tier before resizing",
+	"your new size is billed but not applied yet; it will be applied automatically": "your new size is already billed and will be applied automatically",
+	"you already have a Space with that slug":                                       "you already have a Space with that slug",
 	"quota_exceeded":  "quota exceeded, check the available resources",
 	"tier_restricted": "your plan does not include this action",
 	"rate_limited":    "too many requests, try again later",
