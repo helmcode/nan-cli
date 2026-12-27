@@ -118,7 +118,7 @@ func TestCloudMutationAcknowledgments(t *testing.T) {
 }
 
 func TestCloudActionableRefusals(t *testing.T) {
-	for _, code := range []string{"quota_exceeded", "size_change_in_progress", "space_tier_mismatch", "no_free_slot", "free_exists", "space_moving", "free Basic already claimed", "space_not_active"} {
+	for _, code := range []string{"currency_migration_required", "hostname_unavailable", "hostname_not_published", "public_database_unavailable", "quota_exceeded", "size_change_in_progress", "space_tier_mismatch", "no_free_slot", "free_exists", "space_moving", "free Basic already claimed", "space_not_active"} {
 		err := cloudRefusal(409, []byte(`{"error":"`+code+`","message":"untrusted"}`))
 		if strings.Contains(err.Error(), "untrusted") || strings.Contains(err.Error(), "resource conflict") {
 			t.Errorf("%s: %v", code, err)
