@@ -92,6 +92,8 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		"--sha256 REVIEWED_SHA256 --accept-external", "complete=true",
 		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
 		"--resume MACHINE_ID", "checkpoint_sha256",
+		"--storage large-v1", "large_storage.runtimes", "--runtime unreal-linux-v1",
+		"packaged Linux build", "6,516 seconds", "1,908 seconds", "--storage medium-v1", "medium_storage.runtimes", "4 GiB", "1 GiB", "16 GiB",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("GPU Machines guide does not mention %q", want)

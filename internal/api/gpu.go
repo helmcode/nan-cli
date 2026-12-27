@@ -50,6 +50,9 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("User-Agent", userAgent())
 	req.Header.Set("Accept", "application/json")
+	if path == "/machines" || strings.HasPrefix(path, "/machines/") {
+		req.Header.Set("X-NaN-Machine-Storage", "1")
+	}
 	if binary {
 		req.Header.Set("Accept", "application/octet-stream")
 	}
@@ -312,7 +315,9 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.Message = "check dataset and checkpoint ownership, format and expiry (more than three hours must remain)"
 	case "job_storage_unavailable":
 		err.Message = "job storage unavailable, try again later"
-		if resp.StatusCode == http.StatusConflict {
+		if resp.StatusCode == http.StatusConflict && method == http.MethodPost && route == "/machines/projects" {
+			err.Message = "project storage unavailable. Up to three unexpired projects over 512 MiB can coexist. Use upload --resume PROJECT_ID for interrupted uploads or wait for files to expire"
+		} else if resp.StatusCode == http.StatusConflict {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
 	case "persistent_consent_required":
@@ -369,6 +374,15 @@ func gpuError(resp *http.Response, method, path string) error {
 }
 
 func (c *Client) GPU(ctx context.Context, method, path string, body, out any) error {
+	// Project parts are immutable at a given offset. Retry only the
+	// identical bytes. Never replay a create, quote, start, stop or finish.
+	if part, ok := body.([]byte); ok && method == http.MethodPut && machineProjectPart.MatchString(path) {
+		return c.retryMachinePart(ctx, func() error { return c.gpuJSON(ctx, method, path, part, out) })
+	}
+	return c.gpuJSON(ctx, method, path, body, out)
+}
+
+func (c *Client) gpuJSON(ctx context.Context, method, path string, body, out any) error {
 	resp, err := c.gpuRequest(ctx, method, path, body, false)
 	if err != nil {
 		return err
@@ -437,8 +451,8 @@ func (c *Client) copyGPUPart(ctx context.Context, path string, dst io.Writer, wa
 	return nil
 }
 
-// MachineReadTransient identifies retryable failures of read-only operations.
-// A failed write may have taken effect and must never use this policy.
+// MachineReadTransient identifies transient failures for reads and immutable
+// project parts. Never retry a non-idempotent request using this policy.
 func MachineReadTransient(err error) bool {
 	var remote *Error
 	if errors.As(err, &remote) {
@@ -465,10 +479,14 @@ func MachineReadTransient(err error) bool {
 	return errors.Is(err, ErrUnreachable)
 }
 
+// GPUMachineLargeBytes is the largest supported Machine project or output.
+// Callers enforce the selected storage profile before starting the transfer.
+const GPUMachineLargeBytes int64 = 4 << 30
+
 // GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
 // silently replace the one selected at the start of this download.
 func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int64, dst io.Writer) error {
-	if size <= 0 || size > 512<<20 {
+	if size <= 0 || size > GPUMachineLargeBytes {
 		return ErrInvalidGPUResponse
 	}
 	// Scope the longer timeout to each file part. Preserve the shared
@@ -484,7 +502,7 @@ func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int
 	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
 	for part := 0; size > 0; part++ {
 		want := min(size, GPUChunkSize)
-		if err := downloader.machinePart(ctx, prefix+strconv.Itoa(part), buf[:want+1]); err != nil {
+		if err := downloader.retryMachinePart(ctx, func() error { return downloader.readMachinePart(ctx, prefix+strconv.Itoa(part), buf[:want+1]) }); err != nil {
 			return err
 		}
 		n, err := dst.Write(buf[:want])
@@ -499,12 +517,12 @@ func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int
 	return nil
 }
 
-func (c *Client) machinePart(ctx context.Context, path string, buf []byte) error {
+func (c *Client) retryMachinePart(ctx context.Context, transfer func() error) error {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := c.readMachinePart(ctx, path, buf)
+		err := transfer()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
