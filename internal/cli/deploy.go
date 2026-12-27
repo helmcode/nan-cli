@@ -18,6 +18,8 @@ import (
 	"github.com/helmcode/nan-cli/internal/runs"
 )
 
+const appNameWarning = "Use a fresh name. Reusing an app name in a Space may inherit environment variables from an earlier deployment."
+
 func newDeployCmd(get func() *app) *cobra.Command {
 	var change appChange
 	var spec api.AppCreate
@@ -31,6 +33,8 @@ Create with nan deploy --space SLUG inside a GitHub checkout. This reads the
 origin and current branch, then builds the pushed source from GitHub. Local
 changes are never uploaded. Alternatively, specify --repo OWNER/REPO and
 optionally --branch (default main). Apps are public unless you pass --worker.
+Use a fresh name to avoid inheriting variables from a deleted app.
+Automatic deployments require the exact GitHub repository and branch names.
 
 To rebuild an existing app from its saved settings, pass its name or ID
 instead of creation flags. A successful request does not mean the build
@@ -86,7 +90,7 @@ has finished. Check nan apps builds APP and nan apps show APP.`,
 	f.StringVar(&spec.Memory, "memory", "", "Memory per replica, for example 512Mi or 1Gi")
 	f.StringVar(&spec.PersistSize, "storage", "", "Enable a persistent disk at /data, for example 1Gi")
 	f.BoolVar(&worker, "worker", false, "Run without a public endpoint")
-	f.BoolVar(&spec.AutoDeploy, "auto-deploy", false, "Deploy GitHub pushes automatically")
+	f.BoolVar(&spec.AutoDeploy, "auto-deploy", false, "Deploy pushes to this branch (exact GitHub names required, no tags)")
 	change.flags(cmd)
 	return guardCloudFlags(cmd)
 }
@@ -130,6 +134,8 @@ func prepareDeploy(cmd *cobra.Command, spec *api.AppCreate) error {
 	switch {
 	case !api.ValidAppName(spec.Name):
 		return usageErrorf("use --name with 1 to 40 lowercase letters, digits or hyphens, starting with a letter and ending with a letter or digit")
+	case strings.HasSuffix(spec.Name, "-build"):
+		return usageErrorf("the suffix -build is reserved, choose another --name")
 	case changed("installation-id") && spec.InstallationID <= 0:
 		return usageErrorf("provide a positive --installation-id")
 	case !validAppBranch(spec.Branch):
@@ -195,6 +201,11 @@ func (ch appChange) create(ctx context.Context, a *app, space string, spec api.A
 			return usageErrorf("that app already exists in this Space, use nan deploy %d to rebuild it or choose another --name", existing.ID)
 		}
 	}
+	if spec.AutoDeploy {
+		if err := a.client.CheckAutoDeploy(ctx, spec); err != nil {
+			return err
+		}
+	}
 
 	// A failed first build can still leave an app registered. Check that the
 	// linked installation can read the pushed ref before creating anything.
@@ -211,15 +222,20 @@ func (ch appChange) create(ctx context.Context, a *app, space string, spec api.A
 		mode = "private worker"
 	}
 	description := fmt.Sprintf("create %s %s in Space %s (ID %d) from %s at %s", mode, spec.Name, target.Slug, target.ID, spec.RepoFullName, spec.Branch)
+	if spec.AutoDeploy {
+		description += " and automatically deploy pushes to this exact branch"
+	}
 	if ch.dryRun && a.p.JSONMode() {
 		return a.p.JSON(struct {
 			Action  string        `json:"action"`
 			DryRun  bool          `json:"dry_run"`
 			Request api.AppCreate `json:"request"`
-		}{"create", true, spec})
+			Warning string        `json:"warning"`
+		}{"create", true, spec, appNameWarning})
 	}
 	if ch.dryRun || (!ch.yes && !a.p.JSONMode() && a.p.Interactive()) {
 		a.p.Line("Would " + description + ".")
+		a.p.Line(appNameWarning)
 		a.p.Line(fmt.Sprintf("Context %s, Dockerfile %s, port %d, replicas %d, automatic deploys %t", spec.BuildContext, spec.DockerfilePath, spec.ContainerPort, spec.Replicas, spec.AutoDeploy))
 		if spec.CPU != "" {
 			a.p.Line("CPU per replica " + spec.CPU)

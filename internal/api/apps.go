@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -134,7 +135,8 @@ func (c *Client) AppAddress(ctx context.Context, app App) (string, error) {
 	}
 	suffix, ok := strings.CutPrefix(space.Namespace, "space-")
 	owner, hasSlug := strings.CutSuffix(suffix, "-"+space.Slug)
-	label := app.Name + "-" + suffix
+	owner = strings.Trim(owner, "-")
+	label := app.Name + "-" + owner + "-" + space.Slug
 	if space.ID != app.SpaceID || !ok || !hasSlug || owner == "" || !ValidSpaceSlug(space.Slug) || !appHostLabel.MatchString(label) {
 		return "", errors.New("could not verify the app address for this Space")
 	}
@@ -165,13 +167,50 @@ func (c *Client) AppInstallation(ctx context.Context, repo string, requested int
 	return match, nil
 }
 
+// CheckAutoDeploy requires the exact repository name and branch used on push.
+// Being able to fetch a Dockerfile by tag or case-insensitive name is insufficient.
+func (c *Client) CheckAutoDeploy(ctx context.Context, request AppCreate) error {
+	root := fmt.Sprintf("/api/github/installations/%d/repos", request.InstallationID)
+	type repo struct {
+		Name string `json:"full_name"`
+	}
+	var repos []repo
+	if err := c.CloudJSON(ctx, http.MethodGet, root, nil, &repos); err != nil {
+		return fmt.Errorf("check repository access for --auto-deploy: %w", err)
+	}
+	if !slices.Contains(repos, repo{request.RepoFullName}) {
+		return errors.New("could not verify --repo among the first 100 repositories, match the exact GitHub spelling or omit --auto-deploy")
+	}
+	type ref struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	var refs []ref
+	if err := c.CloudJSON(ctx, http.MethodGet, root+"/"+request.RepoFullName+"/refs", nil, &refs); err != nil {
+		return fmt.Errorf("check branch access for --auto-deploy: %w", err)
+	}
+	if !slices.Contains(refs, ref{"branch", request.Branch}) {
+		return errors.New("could not verify --branch among the first 100 branches, choose an exact branch name or omit --auto-deploy")
+	}
+	return nil
+}
+
 func (c *Client) CreateApp(ctx context.Context, request AppCreate) (App, error) {
-	var app App
-	if err := c.CloudJSON(ctx, http.MethodPost, "/api/apps", request, &app); err != nil {
+	// A missing field must never count as confirmation of a private worker.
+	var reply struct {
+		App
+		Exposure *bool `json:"exposed"`
+	}
+	if err := c.CloudJSON(ctx, http.MethodPost, "/api/apps", request, &reply); err != nil {
 		return App{}, fmt.Errorf("check nan apps ls before retrying creation: %w", err)
 	}
+	app := reply.App
 	if !app.matchesSpace(request.SpaceID) || app.Name != request.Name || app.Status == "" {
 		return App{}, errors.New("unexpected app after creation, check nan apps ls before retrying")
 	}
+	if reply.Exposure == nil || *reply.Exposure != request.Exposed {
+		return App{}, errors.New("could not confirm app visibility, the app may be public. Check nan apps ls and nan apps show before retrying")
+	}
+	app.Exposed = *reply.Exposure
 	return app, nil
 }

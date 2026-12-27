@@ -14,6 +14,8 @@ import (
 	"github.com/helmcode/nan-cli/internal/ui"
 )
 
+const appDeleteWarning = "Environment variables may survive deletion and be reused by an app with the same name. Remove runtime and build variables with nan apps env rm before deleting."
+
 type appChange struct {
 	dryRun, yes bool
 }
@@ -160,6 +162,9 @@ Use --json for JSON Lines. Log content may include sensitive application output.
 			}
 			return ch.apply(cmd.Context(), a, item, spec.action)
 		}}
+		if spec.action == "delete" {
+			op.Long = spec.short + ".\n" + appDeleteWarning
+		}
 		ch.flags(op)
 		cmd.AddCommand(op)
 	}
@@ -221,11 +226,15 @@ type appAction struct {
 	DeletesPersistentData bool   `json:"deletes_persistent_data,omitempty"`
 	RepoFullName          string `json:"repoFullName,omitempty"`
 	Branch                string `json:"branch,omitempty"`
+	Warning               string `json:"warning,omitempty"`
 }
 
 func (op appAction) result(a *app, description string) error {
 	if a.p.JSONMode() {
 		return a.p.JSON(op)
+	}
+	if op.Warning != "" {
+		a.p.Line(op.Warning)
 	}
 	if op.DryRun {
 		a.p.Line("Would " + description + ". No changes made.")
@@ -242,8 +251,9 @@ func (ch appChange) apply(ctx context.Context, a *app, item api.App, action stri
 	switch action {
 	case "delete":
 		method = http.MethodDelete
-		op.DeletesPersistentData = item.Persistent
-		description += " and permanently remove its persistent data"
+		op.DeletesPersistentData = true
+		op.Warning = appDeleteWarning
+		description += " and permanently remove any persistent disk"
 	case "restart":
 		path += "/restart"
 	case "redeploy":
@@ -254,11 +264,15 @@ func (ch appChange) apply(ctx context.Context, a *app, item api.App, action stri
 		return errors.New("unknown app change")
 	}
 	if !ch.dryRun {
-		if err := cloudConfirm(a, ch.yes, description+"?"); err != nil {
+		question := description + "?"
+		if op.Warning != "" {
+			question = op.Warning + " " + question
+		}
+		if err := cloudConfirm(a, ch.yes, question); err != nil {
 			return err
 		}
 		if err := a.client.CloudJSON(ctx, method, path, nil, nil); err != nil {
-			return err
+			return fmt.Errorf("check nan apps ls and any recent builds before retrying: %w", err)
 		}
 	}
 	return op.result(a, description)

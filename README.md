@@ -1439,7 +1439,10 @@ that a purchase was prevented from a missing response.
 Sign in with `nan auth login`, connect GitHub in the NaN portal, then run
 `nan deploy --space demo --dry-run` in a GitHub checkout. Review the
 repository, branch and visibility before creating a public app. Use
-`nan apps ls` to find an existing app.
+`nan apps ls` to find an existing app. Automatic deployments require a
+branch and exact GitHub names. Choose a fresh app name. Removing an app
+deletes its disk but can leave environment variables behind. Remove both
+runtime and build variables before deleting the app.
 
 See [Deploying and managing apps](docs/apps.md) for workers, builds, logs,
 environment variables and confirmation flags.

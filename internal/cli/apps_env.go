@@ -125,6 +125,9 @@ func listAppEnv(ctx context.Context, a *app, item api.App, scope string) error {
 func changeAppEnv(ctx context.Context, a *app, item api.App, op appAction, yes bool, file string, stdin bool) error {
 	description := fmt.Sprintf("%s %s variable %s for %s (ID %d, Space %d)", op.Action, op.Scope, op.Variable, item.Name, item.ID, item.SpaceID)
 	if op.Action == "set" {
+		if op.Scope == "runtime" && strings.HasSuffix(item.Name, "-build") {
+			return usageErrorf("cannot safely set runtime variables on a name ending in -build, choose an app with a different name")
+		}
 		description += " (overwrites any current value)"
 	}
 	if op.DryRun {

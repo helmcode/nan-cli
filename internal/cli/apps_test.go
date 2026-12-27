@@ -125,6 +125,15 @@ func TestAppsWorkerHasNoURL(t *testing.T) {
 	assertNoLeak(t, out, "https://")
 }
 
+func TestAppsAddressTrimsOwner(t *testing.T) {
+	owner := strings.Repeat("a", 29)
+	space := strings.Replace(appSpaceFixture, "builder", owner+"-", 1)
+	appServer(t, appGET("/api/apps/11", appFixture), appGET("/api/spaces/7", space))
+	if out := appOutput(t, "apps", "show", "11"); !strings.Contains(out, "https://web-"+owner+"-demo.apps.nan.builders") {
+		t.Fatalf("wrong address: %s", out)
+	}
+}
+
 func TestAppsWrite(t *testing.T) {
 	for _, tc := range []struct {
 		command, action string
@@ -155,6 +164,9 @@ func TestAppsWrite(t *testing.T) {
 				}
 				out := appOutput(t, args...)
 				assertOneJSONDocument(t, out)
+				if tc.action == "delete" && (!strings.Contains(out, "variables") || !strings.Contains(out, "warning")) {
+					t.Errorf("missing variable retention warning: %s", out)
+				}
 				if !strings.Contains(out, tc.action) || strings.Contains(out, `"dry_run": true`) != (flag == "--dry-run") {
 					t.Errorf("wrong action: %s", out)
 				}
@@ -186,6 +198,8 @@ func TestAppsRefuseAmbiguousAndUnsafeTargets(t *testing.T) {
 		{"deploy --space demo --repo --dry-run --repo example/web --yes", nil},
 		{"apps env set 11 MODE --scope invalid --value-stdin --yes", nil},
 		{"apps env set 11 MODE --yes", nil},
+		{"apps env set 11 MODE --dry-run", []appRequest{appGET("/api/apps/11", strings.Replace(appFixture, "web", "web-build", 1))}},
+		{"apps env set 11 MODE --yes --value-stdin", []appRequest{appGET("/api/apps/11", strings.Replace(appFixture, "web", "web-build", 1))}},
 		{"apps env set 11 MODE --value-stdin --value-file path --yes", nil},
 		{"apps unknown", nil},
 		{"deploy --yes", nil},
@@ -208,6 +222,7 @@ func TestAppsRefuseAmbiguousAndUnsafeTargets(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			appServer(t, tc.requests...)
+			swap(t, &writeStdin, io.Reader(strings.NewReader("hidden-value\n")))
 			code, msg, out := runCaptured(t, strings.Fields(tc.command+" --json")...)
 			if code == 0 || out != "" {
 				t.Fatalf("exit %d: %q %q", code, msg, out)
@@ -271,12 +286,16 @@ func TestDeployFromGitHub(t *testing.T) {
 				ref := "main"
 				if tc.flags != "" {
 					ref = "feature%2Fa"
+					expected = append(expected,
+						appGET("/api/github/installations/8/repos", `[{"full_name":"example/web"}]`),
+						appGET("/api/github/installations/8/repos/example/web/refs", `[{"type":"branch","name":"feature/a"}]`))
 				}
 				expected = append(expected, appGET("/api/github/installations/8/repos/example/web/dockerfiles?ref="+ref, `["Dockerfile"]`))
 				if flag == "--yes" {
-					created := `{"id":11,"name":"web","status":"pending","spaceId":7,"ownerEmail":"hidden-owner"}`
+					created := `{"id":11,"name":"web","status":"pending","spaceId":7,"exposed":true,"ownerEmail":"hidden-owner"}`
 					if tc.flags != "" {
 						created = strings.Replace(created, "web", "api", 1)
+						created = strings.Replace(created, `"exposed":true`, `"exposed":false`, 1)
 					}
 					expected = append(expected, appRequest{"POST /api/apps", tc.request, 201, created})
 				}
@@ -290,7 +309,7 @@ func TestDeployFromGitHub(t *testing.T) {
 				}
 				out := appOutput(t, args...)
 				assertOneJSONDocument(t, out)
-				if flag == "--dry-run" && (!strings.Contains(out, `"dry_run": true`) || !strings.Contains(out, "example/web")) {
+				if flag == "--dry-run" && (!strings.Contains(out, `"dry_run": true`) || !strings.Contains(out, "example/web") || !strings.Contains(out, "variables")) {
 					t.Errorf("incomplete preview: %s", out)
 				}
 				if flag == "--yes" && !strings.Contains(out, "pending") {
@@ -298,6 +317,37 @@ func TestDeployFromGitHub(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDeployAutoNeedsExactBranchAndRepository(t *testing.T) {
+	const root = "/api/github/installations/8/repos"
+	for _, checks := range [][]appRequest{
+		{appGET(root, `[{"full_name":"Example/web"}]`)},
+		{appGET(root, `[{"full_name":"example/web"}]`), appGET(root+"/example/web/refs", `[{"type":"tag","name":"main"},{"type":"branch","name":"Main"}]`)},
+	} {
+		t.Run("refused", func(t *testing.T) {
+			steps := []appRequest{appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/github/installations", appInstalls), appGET("/api/spaces/7/apps", "[]")}
+			appServer(t, append(steps, checks...)...)
+			code, msg, out := runCaptured(t, "deploy", "--space", "demo", "--repo", "example/web", "--auto-deploy", "--yes", "--json")
+			if code == 0 || !strings.Contains(msg, "--auto-deploy") || out != "" {
+				t.Fatalf("exit %d: %s, %s", code, msg, out)
+			}
+		})
+	}
+}
+
+func TestDeployWorkerNeedsConfirmedVisibility(t *testing.T) {
+	const body = `{"spaceId":7,"name":"web","repoFullName":"example/web","branch":"main","dockerfilePath":"Dockerfile","buildContext":".","installationId":8,"containerPort":3000,"replicas":1,"autoDeploy":false,"persistent":false,"exposed":false}`
+	for _, reply := range []string{appFixture, strings.Replace(appFixture, `"exposed":true,`, "", 1)} {
+		t.Run("refused", func(t *testing.T) {
+			appServer(t, appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/github/installations", appInstalls), appGET("/api/spaces/7/apps", "[]"),
+				appGET("/api/github/installations/8/repos/example/web/dockerfiles?ref=main", `["Dockerfile"]`), appRequest{"POST /api/apps", body, 201, reply})
+			code, msg, out := runCaptured(t, "deploy", "--space", "demo", "--repo", "example/web", "--worker", "--yes", "--json")
+			if code == 0 || !strings.Contains(msg, "visibility") || !strings.Contains(msg, "nan apps ls") || out != "" {
+				t.Fatalf("exit %d: %s, %s", code, msg, out)
+			}
+		})
 	}
 }
 
@@ -320,7 +370,7 @@ func TestDeployReadsGitOriginLocally(t *testing.T) {
 }
 
 func TestDeployRejectsUnsafeInput(t *testing.T) {
-	for _, flags := range []string{"--repo https://hidden-user@github.com/example/web", "--repo example/..", "--repo ../web", "--branch ../main", "--installation-id 0", "--branch foo.lock", "--name -invalid", "--name=", "--dockerfile ../Dockerfile", "--context /", "--port 65536", "--replicas 4", "--storage 0Gi", "--cpu 1Ki", "--memory 100m", "--branch --yes"} {
+	for _, flags := range []string{"--repo https://hidden-user@github.com/example/web", "--repo example/..", "--repo ../web", "--branch ../main", "--installation-id 0", "--branch foo.lock", "--name -invalid", "--name job-build", "--name=", "--dockerfile ../Dockerfile", "--context /", "--port 65536", "--replicas 4", "--storage 0Gi", "--cpu 1Ki", "--memory 100m", "--branch --yes"} {
 		t.Run(flags, func(t *testing.T) {
 			appServer(t)
 			code, msg, out := runCaptured(t, strings.Fields("deploy --space demo --repo example/web --yes "+flags)...)
@@ -390,6 +440,7 @@ func TestAppsTargetedPreview(t *testing.T) {
 	for _, tc := range []struct{ command, want string }{
 		{"apps rm web --space demo --dry-run --json", `"deletes_persistent_data": true`},
 		{"apps rm web --space 7 --dry-run", "permanently remove"},
+		{"apps rm web --space 7 --dry-run", "variables"},
 		{"deploy web --space 7 --dry-run --json", `"repoFullName": "example/web"`},
 		{"apps env set web MODE --space demo --dry-run", "overwrites"},
 	} {
@@ -444,7 +495,8 @@ func TestDeployPublicPreviewAndOutcome(t *testing.T) {
 		reply  string
 		want   []string
 	}{
-		{"--dry-run", 0, "", []string{"public app", "example/web", "250m", "512Mi", "1Gi"}},
+		{"--dry-run", 0, "", []string{"public app", "example/web", "250m", "512Mi", "1Gi", "variables"}},
+		{"--yes", 201, `{"id":11,"spaceId":7,"name":"web","status":"pending","exposed":false}`, nil},
 		{"--yes", 201, appFixture, []string{"Created web", "nan apps builds 11", "nan apps show 11"}},
 		{"--yes", 201, `{"id":11,"spaceId":8,"name":"web","status":"pending"}`, nil},
 		{"--yes", 500, `{"error":"hidden-error"}`, nil},
