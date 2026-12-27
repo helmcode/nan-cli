@@ -1551,6 +1551,19 @@ until release. If a change times out or returns `plan_outcome_unknown`,
 check `nan gpu jobs plan show ROOT_ID --json` before retrying. Never infer
 that a purchase was prevented from a missing response.
 
+## Deploy apps from GitHub
+
+Sign in with `nan auth login`, connect GitHub in the NaN portal, then run
+`nan deploy --space demo --dry-run` in a GitHub checkout. Review the
+repository, branch and visibility before creating a public app. Use
+`nan apps ls` to find an existing app. Automatic deployments require a
+branch and exact GitHub names. Choose a fresh app name. Removing an app
+deletes its disk but can leave environment variables behind. Remove both
+runtime and build variables before deleting the app.
+
+See [Deploying and managing apps](docs/apps.md) for workers, builds, logs,
+environment variables and confirmation flags.
+
 ## Agent runs
 
 `nan run` starts an agent (Pi, Pi + Gentle Shell or Hermes) in one of your
