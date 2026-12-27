@@ -142,6 +142,7 @@ func NewRootCmd() *cobra.Command {
 		authCmd,
 		meCmd,
 		metricsCmd,
+		newSpacesCmd(get),
 		newSetupCmd(get),
 		newConfigCmd(get),
 		newGPUCmd(get),

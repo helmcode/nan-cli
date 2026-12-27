@@ -200,6 +200,13 @@ from the saved one is refused, since the other tools share it. `--tool` and
 the key with the cluster and shows what would be written, without changing
 any file. Never pass the key itself as an argument.
 
+## Spaces
+
+[Manage Spaces](docs/spaces.md) for your apps and services with a signed-in
+session. Start with `nan spaces ls` and `nan spaces catalog`. Preview a free
+Basic claim with `nan spaces create demo --free --dry-run`. Using `--tier`
+starts paid checkout when confirmed.
+
 ## Dedicated GPUs
 
 To run a PyTorch or Blender project after you disconnect, see
