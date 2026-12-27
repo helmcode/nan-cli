@@ -147,6 +147,7 @@ func NewRootCmd() *cobra.Command {
 		approvalsCmd,
 		secretsCmd,
 		notificationsCmd,
+		newWorkspacesCmd(get),
 	)
 	return root
 }

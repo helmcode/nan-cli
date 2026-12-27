@@ -38,6 +38,7 @@ var Commands = []string{
 	"secrets", "secrets edit", "secrets ls", "secrets rm", "secrets set", "secrets show",
 	"setup", "setup remove", "setup status",
 	"update",
+	"workspaces", "workspaces ls", "workspaces show", "workspaces logs", "workspaces ssh", "workspaces exec", "workspaces restart", "workspaces create", "workspaces rm",
 }
 
 // ErrorKinds is every kind error_shown may carry. Anything else is "other".

@@ -165,6 +165,21 @@ nan me                  # your email, plan and membership end
 nan metrics usage       # tokens per period, per model and per day, as JSON
 ```
 
+### Workspaces
+
+Sign in with `nan auth login`, choose a model available on your plan
+and preview which workspace slot you would use.
+
+```bash
+nan workspaces ls
+nan workspaces create dev --ssh-key ~/.ssh/id_ed25519.pub --model MODEL_ID --dry-run
+nan workspaces show dev
+nan workspaces ssh dev
+```
+
+See [Manage workspaces](docs/workspaces.md) for creation, agents, access
+from scripts, logs, restarts and permanent removal.
+
 ### Setting up your tools
 
 `e` in the dashboard, or `nan setup` on the command line, configures the AI

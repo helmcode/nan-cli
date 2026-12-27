@@ -214,9 +214,18 @@ type StateChange struct {
 
 // Workspace is the part of GET /api/workspaces this CLI reads.
 type Workspace struct {
-	ID     string `json:"workspace_uuid"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID                string   `json:"workspace_uuid"`
+	Name              string   `json:"name"`
+	Status            string   `json:"status"`
+	Tier              string   `json:"tier"`
+	Agents            []string `json:"agent_selection"`
+	RunAgents         []string `json:"run_agents"`
+	VCPUs             int      `json:"vcpus"`
+	MemoryMiB         int      `json:"memory_mib"`
+	DiskGiB           int      `json:"disk_gib"`
+	Reason            string   `json:"state_reason,omitempty"`
+	GraceUntil        string   `json:"grace_until,omitempty"`
+	InferenceAttached bool     `json:"inference_attached"`
 }
 
 // APIError is a refusal from the platform, in the OpenAI envelope /v1/runs
