@@ -147,6 +147,7 @@ func NewRootCmd() *cobra.Command {
 		runCmd,
 		runsCmd,
 		automationsCmd,
+		newMarketplaceCmd(get),
 		approvalsCmd,
 		secretsCmd,
 		notificationsCmd,

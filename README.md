@@ -1934,6 +1934,13 @@ could not be checked and 4 a pin that could not be read. `nan me` and
 `nan metrics` exit 1, and `nan gpu --json` prints `account_mismatch`,
 `account_unverified` or `account_pin_unreadable`.
 
+## Marketplace
+
+Use `nan marketplace ls` to browse the current catalog. Preview a private
+PostgreSQL service with `nan marketplace install postgres --space demo --dry-run`.
+See [Marketplace services](docs/marketplace.md) for sizing, installation,
+access settings and status checks.
+
 ## Settings
 
 Every command takes `--json` (the platform's answer instead of a rendering of
