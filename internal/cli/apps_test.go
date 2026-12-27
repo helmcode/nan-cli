@@ -388,16 +388,35 @@ func TestDeployReadsGitOriginLocally(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(repo, ".git"))
 	t.Setenv("GIT_COMMON_DIR", filepath.Join(repo, ".git"))
 	t.Setenv("GIT_WORK_TREE", repo)
-	for _, args := range [][]string{{"init", "-b", "feature/worker"}, {"remote", "add", "origin", "git@github.com:example/web.git"}} {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(repo, "empty"))
+	git := func(args ...string) {
+		t.Helper()
 		if err := exec.CommandContext(t.Context(), "git", args...).Run(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	git("init", "-b", "feature/worker")
+	git("remote", "add", "origin", "git@github.com:example/web.git")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture")
+	// A tag with the same name must not change the selected branch.
+	git("update-ref", "refs/tags/feature/worker", "HEAD")
 	appServer(t, appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/github/installations", appInstalls), appGET("/api/spaces/7/apps", "[]"), appGET("/api/github/installations/8/repos/example/web/dockerfiles?ref=feature%2Fworker", `["Dockerfile"]`))
 	out := appOutput(t, "deploy", "--space", "demo", "--dry-run", "--json")
 	if !strings.Contains(out, "feature/worker") || !strings.Contains(out, "example/web") {
 		t.Fatalf("wrong source: %s", out)
 	}
+	git("checkout", "--detach", "HEAD")
+	code, msg, out := runCaptured(t, "deploy", "--space", "demo", "--yes")
+	if code == 0 || !strings.Contains(msg, "--branch") || out != "" {
+		t.Fatalf("detached HEAD: %d %q %q", code, msg, out)
+	}
+	git("remote", "set-url", "origin", "https://hidden-user@github.com/example/web.git")
+	code, msg, out = runCaptured(t, "deploy", "--space", "demo", "--branch", "main", "--yes")
+	if code == 0 || !strings.Contains(msg, "--repo") || out != "" {
+		t.Fatalf("invalid origin: %d %q %q", code, msg, out)
+	}
+	assertNoLeak(t, msg, "hidden-")
 }
 
 func TestDeployRejectsUnsafeInput(t *testing.T) {

@@ -124,11 +124,13 @@ func prepareDeploy(cmd *cobra.Command, spec *api.AppCreate) error {
 	if !changed("branch") {
 		spec.Branch = "main"
 		if !changed("repo") {
-			branch, err := exec.CommandContext(cmd.Context(), "git", "symbolic-ref", "--quiet", "--short", "HEAD").Output()
-			if err != nil {
+			// --short can return heads/main when a tag is also called main.
+			ref, err := exec.CommandContext(cmd.Context(), "git", "symbolic-ref", "--quiet", "HEAD").Output()
+			branch, local := strings.CutPrefix(strings.TrimRight(string(ref), "\r\n"), "refs/heads/")
+			if err != nil || !local {
 				return usageErrorf("could not determine the current branch, use --branch")
 			}
-			spec.Branch = strings.TrimRight(string(branch), "\r\n")
+			spec.Branch = branch
 		}
 	}
 	switch {
