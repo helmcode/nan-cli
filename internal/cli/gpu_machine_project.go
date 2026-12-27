@@ -48,7 +48,7 @@ func machineProjectError() error {
 var (
 	// Compressed assets may contain a bare marker. Match a substantial
 	// prefix of a GPU key even when it follows another binary byte.
-	machineCredential = regexp.MustCompile(gpuCredentialBase + `|ngpu_[a-f0-9]{16,}`)
+	machineCredential = regexp.MustCompile(gpuRedactionPattern + `|ngpu_[a-f0-9]{16,}`)
 	machineName       = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 	machineSecretName = regexp.MustCompile(`(?i)^(id_(rsa|dsa|ecdsa|ed25519)|credentials|secrets?|tokens?|passwords?|service[_-]?account|kubeconfig)([.\-_]|$)|[.](pem|key|p12|pfx|env|kdbx)$`)
 	machineSecretText = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}`)

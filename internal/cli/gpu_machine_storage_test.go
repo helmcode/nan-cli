@@ -23,8 +23,14 @@ var largeCapsJSON = `{"medium_storage":` + mediumProfileJSON + `,"large_storage"
 
 func TestGPUMachineLargeCapabilities(t *testing.T) {
 	for _, tc := range []struct{ from, to string }{
-		{"4294967296", "4294967297"}, {"1073741824", "1073741825"}, {"17179869184", "42"}, {"6516", "1"}, {"6516", "7000"},
-		{"unreal-linux-v1", "other"}, {"unreal-linux-v1", "pytorch-v1"}, {`["pytorch-v1","blender-4.5-v1","unreal-linux-v1"]`, `[]`},
+		{"4294967296", "4294967297"},
+		{"1073741824", "1073741825"},
+		{"17179869184", "42"},
+		{"6516", "1"},
+		{"6516", "7000"},
+		{"unreal-linux-v1", "other"},
+		{"unreal-linux-v1", "pytorch-v1"},
+		{`["pytorch-v1","blender-4.5-v1","unreal-linux-v1"]`, `[]`},
 	} {
 		body := strings.Replace(largeCapsJSON, largeProfileJSON, strings.Replace(largeProfileJSON, tc.from, tc.to, 1), 1)
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }, "machines", "capabilities", "--json")
@@ -78,7 +84,7 @@ func TestGPUMachineLargeQuote(t *testing.T) {
 			t.Errorf("accepted %v", args)
 		}
 	}
-	for _, caps := range []string{machineCapsJSON, strings.Replace(largeCapsJSON, `,"unreal-linux-v1"`, "", -1), strings.Replace(largeCapsJSON, "true", "false", 1)} {
+	for _, caps := range []string{machineCapsJSON, strings.ReplaceAll(largeCapsJSON, `,"unreal-linux-v1"`, ""), strings.Replace(largeCapsJSON, "true", "false", 1)} {
 		_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != machineAPI+"/capabilities" {
 				t.Error("unavailable large quote requested")

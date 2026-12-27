@@ -650,9 +650,9 @@ func gpuPublicField(field string) bool {
 
 // Also reject recognizable credentials embedded in a public string. Short
 // Hugging Face names and status codes such as hf_access_lost are public.
-const gpuCredentialBase = `(?i)(?:^|[^a-z0-9])(?:bearer[[:space:]]+|nan_session=|nan_pat_|hf_[a-z0-9]{20,}|sk-[a-z0-9_-]{8,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.)`
+const gpuRedactionPattern = `(?i)(?:^|[^a-z0-9])(?:bearer[[:space:]]+|nan_session=|nan_pat_|hf_[a-z0-9]{20,}|sk-[a-z0-9_-]{8,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.)`
 
-var gpuCredential = regexp.MustCompile(gpuCredentialBase + `|(?:^|[^a-z0-9])ngpu_`)
+var gpuCredential = regexp.MustCompile(gpuRedactionPattern + `|(?:^|[^a-z0-9])ngpu_`)
 
 // A repository name can start with sk- or ngpu_. Check for full key
 // formats there so a classifier named sk-classifier-v2 remains visible.
