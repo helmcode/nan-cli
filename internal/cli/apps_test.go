@@ -148,6 +148,9 @@ func TestAppsWrite(t *testing.T) {
 		for _, flag := range []string{"--yes", "--dry-run", ""} {
 			t.Run(tc.command+"/"+flag, func(t *testing.T) {
 				requests := []appRequest{appGET("/api/apps/11", appFixture)}
+				if tc.action == "redeploy" || strings.Contains(tc.command, "--scope build") {
+					requests = append(requests, appGET("/api/spaces/7/apps", "["+appFixture+"]"))
+				}
 				if flag == "--yes" {
 					requests = append(requests, tc.write)
 				}
@@ -176,11 +179,39 @@ func TestAppsWrite(t *testing.T) {
 }
 
 func TestAppsEnvSetFile(t *testing.T) {
-	appServer(t, appGET("/api/apps/11", appFixture), appRequest{"PUT /api/apps/11/env?scope=build", `{"name":"PUBLIC_MODE","value":"example"}`, 204, ""})
+	appServer(t, appGET("/api/apps/11", appFixture), appGET("/api/spaces/7/apps", "["+appFixture+"]"), appRequest{"PUT /api/apps/11/env?scope=build", `{"name":"PUBLIC_MODE","value":"example"}`, 204, ""})
 	out := appOutput(t, "apps", "env", "set", "11", "PUBLIC_MODE", "--scope", "build", "--public", "--yes", "--value-file", writeValueFile(t, "example\r\n"))
 	if !strings.Contains(out, "nan deploy 11") {
 		t.Fatalf("no rebuild hint: %s", out)
 	}
+}
+
+func TestAppsProtectLegacyPairs(t *testing.T) {
+	const legacy = `{"id":12,"spaceId":7,"name":"web-build"}`
+	for _, action := range []string{"deploy 11 --yes", "deploy 11 --dry-run", "apps env set 11 MODE --scope build --public --value-stdin --yes", "apps env rm 11 MODE --scope build --yes"} {
+		t.Run(action, func(t *testing.T) {
+			appServer(t, appGET("/api/apps/11", appFixture), appGET("/api/spaces/7/apps", "["+appFixture+","+legacy+"]"))
+			swap(t, &writeStdin, io.Reader(strings.NewReader("hidden-value\n")))
+			code, msg, out := runCaptured(t, strings.Fields(action+" --json")...)
+			if code == 0 || !strings.Contains(msg, "legacy") || out != "" {
+				t.Fatalf("exit %d: %s %s", code, msg, out)
+			}
+			assertNoLeak(t, msg, "hidden-")
+		})
+	}
+	t.Run("create", func(t *testing.T) {
+		appServer(t, appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/github/installations", appInstalls), appGET("/api/spaces/7/apps", "["+legacy+"]"))
+		code, msg, out := runCaptured(t, "deploy", "--space", "demo", "--repo", "example/web", "--yes")
+		if code == 0 || !strings.Contains(msg, "legacy") || out != "" {
+			t.Fatalf("exit %d: %q %q", code, msg, out)
+		}
+	})
+	t.Run("remove runtime variable with warning", func(t *testing.T) {
+		appServer(t, appGET("/api/apps/12", legacy), appRequest{"DELETE /api/apps/12/env/MODE?scope=runtime", "", 204, ""})
+		if out := appOutput(t, "apps", "env", "rm", "12", "MODE", "--yes", "--json"); !strings.Contains(out, "warning") {
+			t.Errorf("missing legacy warning: %s", out)
+		}
+	})
 }
 
 func TestAppsRefuseAmbiguousAndUnsafeTargets(t *testing.T) {
@@ -445,7 +476,11 @@ func TestAppsTargetedPreview(t *testing.T) {
 		{"apps env set web MODE --space demo --dry-run", "overwrites"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			appServer(t, appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/spaces/7/apps", "["+appFixture+"]"))
+			req := []appRequest{appGET("/api/spaces", "["+appSpaceFixture+"]"), appGET("/api/spaces/7/apps", "["+appFixture+"]")}
+			if strings.HasPrefix(tc.command, "deploy ") {
+				req = append(req, appGET("/api/spaces/7/apps", "["+appFixture+"]"))
+			}
+			appServer(t, req...)
 			out := appOutput(t, strings.Fields(tc.command)...)
 			if !strings.Contains(out, tc.want) {
 				t.Fatalf("missing preview: %q", out)

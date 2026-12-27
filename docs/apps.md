@@ -108,6 +108,10 @@ Read values from a private file or pipe. The CLI accepts up to 16 KiB
 of nonempty UTF-8 text and removes one trailing newline. A preview skips
 reading the value. Restart the app to apply runtime changes.
 The CLI refuses to set runtime variables on legacy names ending in `-build`.
+It also checks for conflicting legacy names before deployments or changes
+to build variables. If a conflict is reported, contact support before
+reusing a name or changing variables. Automatic builds triggered outside
+the CLI do not run these checks.
 
 Build variables can appear in the built image. Use **only public values**,
 acknowledge this with `--public` when setting one, then rebuild the app.

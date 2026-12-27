@@ -229,6 +229,13 @@ type appAction struct {
 	Warning               string `json:"warning,omitempty"`
 }
 
+func (op appAction) confirm(a *app, yes bool, description string) error {
+	if op.Warning != "" {
+		description = op.Warning + " " + description
+	}
+	return cloudConfirm(a, yes, description+"?")
+}
+
 func (op appAction) result(a *app, description string) error {
 	if a.p.JSONMode() {
 		return a.p.JSON(op)
@@ -257,6 +264,9 @@ func (ch appChange) apply(ctx context.Context, a *app, item api.App, action stri
 	case "restart":
 		path += "/restart"
 	case "redeploy":
+		if err := checkAppBuild(ctx, a, item.SpaceID, item.ID, item.Name); err != nil {
+			return err
+		}
 		path += "/deploy"
 		op.RepoFullName, op.Branch = item.RepoFullName, item.Branch
 		description += " from " + runs.SanitizeLine(item.RepoFullName) + " at " + runs.SanitizeLine(item.Branch)
@@ -264,15 +274,14 @@ func (ch appChange) apply(ctx context.Context, a *app, item api.App, action stri
 		return errors.New("unknown app change")
 	}
 	if !ch.dryRun {
-		question := description + "?"
-		if op.Warning != "" {
-			question = op.Warning + " " + question
-		}
-		if err := cloudConfirm(a, ch.yes, question); err != nil {
+		if err := op.confirm(a, ch.yes, description); err != nil {
 			return err
 		}
 		if err := a.client.CloudJSON(ctx, method, path, nil, nil); err != nil {
 			return fmt.Errorf("check nan apps ls and any recent builds before retrying: %w", err)
+		}
+		if action == "delete" {
+			op.Warning = "Environment variables may remain after deletion. Use a fresh name for the next app."
 		}
 	}
 	return op.result(a, description)

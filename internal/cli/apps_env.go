@@ -123,17 +123,24 @@ func listAppEnv(ctx context.Context, a *app, item api.App, scope string) error {
 }
 
 func changeAppEnv(ctx context.Context, a *app, item api.App, op appAction, yes bool, file string, stdin bool) error {
-	description := fmt.Sprintf("%s %s variable %s for %s (ID %d, Space %d)", op.Action, op.Scope, op.Variable, item.Name, item.ID, item.SpaceID)
-	if op.Action == "set" {
-		if op.Scope == "runtime" && strings.HasSuffix(item.Name, "-build") {
+	if op.Scope == "build" {
+		if err := checkAppBuild(ctx, a, item.SpaceID, item.ID, item.Name); err != nil {
+			return err
+		}
+	} else if strings.HasSuffix(item.Name, "-build") {
+		if op.Action == "set" {
 			return usageErrorf("cannot safely set runtime variables on a name ending in -build, choose an app with a different name")
 		}
+		op.Warning = "Removing a variable from this legacy app may affect another app in this Space."
+	}
+	description := fmt.Sprintf("%s %s variable %s for %s (ID %d, Space %d)", op.Action, op.Scope, op.Variable, item.Name, item.ID, item.SpaceID)
+	if op.Action == "set" {
 		description += " (overwrites any current value)"
 	}
 	if op.DryRun {
 		return op.result(a, description)
 	}
-	if err := cloudConfirm(a, yes, description+"?"); err != nil {
+	if err := op.confirm(a, yes, description); err != nil {
 		return err
 	}
 	path, method := item.Path()+"/env", http.MethodDelete

@@ -179,6 +179,34 @@ func validBuildPath(s string) bool {
 	return true
 }
 
+// Check the target and any conflicting legacy name before a build or a
+// change to its inputs. An ID of zero is a request to create a new app.
+func checkAppBuild(ctx context.Context, a *app, spaceID, id int64, name string) error {
+	apps, err := a.client.ListApps(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, existing := range apps {
+		if existing.Name == name+"-build" {
+			return usageErrorf("this name conflicts with a legacy app in this Space, choose a fresh name or contact support")
+		}
+		if existing.Name == name {
+			if id == 0 {
+				return usageErrorf("that app already exists in this Space, use nan deploy %d to rebuild it or choose another --name", existing.ID)
+			}
+			if existing.ID != id {
+				return usageErrorf("the app has changed, check nan apps ls before retrying")
+			}
+			found = true
+		}
+	}
+	if id != 0 && !found {
+		return usageErrorf("the app is no longer listed in this Space, check nan apps ls")
+	}
+	return nil
+}
+
 func (ch appChange) create(ctx context.Context, a *app, space string, spec api.AppCreate, explicitDockerfile bool) error {
 	target, err := a.client.ResolveSpace(ctx, space)
 	if err != nil {
@@ -192,14 +220,8 @@ func (ch appChange) create(ctx context.Context, a *app, space string, spec api.A
 	if err != nil {
 		return err
 	}
-	apps, err := a.client.ListApps(ctx, target.ID)
-	if err != nil {
+	if err := checkAppBuild(ctx, a, target.ID, 0, spec.Name); err != nil {
 		return err
-	}
-	for _, existing := range apps {
-		if existing.Name == spec.Name {
-			return usageErrorf("that app already exists in this Space, use nan deploy %d to rebuild it or choose another --name", existing.ID)
-		}
 	}
 	if spec.AutoDeploy {
 		if err := a.client.CheckAutoDeploy(ctx, spec); err != nil {
