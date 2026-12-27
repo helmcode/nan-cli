@@ -91,11 +91,6 @@ func NewRootCmd() *cobra.Command {
 				a = &app{p: NewPrinter(asJSON, noColor)}
 				return nil
 			}
-			if cmd.Flags().Lookup("dry-run") != nil && cmd.Flags().Lookup("yes") != nil {
-				if err := cloudFlagValues(cmd); err != nil {
-					return err
-				}
-			}
 			a = newApp(asJSON, noColor)
 			activeApp.Store(&get)
 			return nil

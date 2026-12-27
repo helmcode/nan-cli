@@ -45,10 +45,32 @@ func TestCloudDryRunFlags(t *testing.T) {
 	c := &cobra.Command{Use: "change"}
 	c.Flags().Bool("dry-run", false, "")
 	c.Flags().String("name", "", "")
+	guardCloudFlags(c)
 	if err := c.ParseFlags([]string{"--dry-run"}); err != nil || checksForUpdate(c) {
 		t.Fatalf("update check for preview: %v", err)
 	}
-	if err := c.ParseFlags([]string{"--name", "--dry-run"}); err != nil || cloudFlagValues(c) == nil {
+	if err := c.ParseFlags([]string{"--name", "--dry-run"}); err == nil {
 		t.Errorf("swallowed dry run flag: %v", err)
+	}
+}
+
+func TestCloudRejectsAmbiguousOptionsBeforeRun(t *testing.T) {
+	for _, args := range [][]string{
+		{"--name", "--dry-run", "--name", "other", "--yes"},
+		{"--space", "--dry-run", "--space", "other", "--yes"},
+		{"--name", "--json", "--name", "other", "--yes"},
+		{"--dry-run", "--dry-run=false", "--yes"},
+	} {
+		c := &cobra.Command{Use: "resource", SilenceErrors: true, SilenceUsage: true}
+		c.PersistentFlags().String("space", "", "")
+		op := &cobra.Command{Use: "change", Run: func(*cobra.Command, []string) { t.Errorf("ran despite ambiguous flags: %v", args) }}
+		op.Flags().Bool("dry-run", false, "")
+		op.Flags().Bool("yes", false, "")
+		op.Flags().String("name", "", "")
+		c.AddCommand(op)
+		c.SetArgs(append([]string{"change"}, args...))
+		if err := guardCloudFlags(c).ExecuteContext(t.Context()); err == nil {
+			t.Errorf("accepted %v", args)
+		}
 	}
 }
