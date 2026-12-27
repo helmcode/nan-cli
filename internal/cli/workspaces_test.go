@@ -223,6 +223,9 @@ func TestWorkspacesCreate(t *testing.T) {
 func TestWorkspacesFreeAllocationAndInvalidInputs(t *testing.T) {
 	wsPlatform(t, wsReply{"GET /api/workspaces/create-preview", 200, `{"tier":"free","source":"free","slot_id":null}`})
 	file, key := testWorkspaceKey(t)
+	if err := os.WriteFile(file, []byte(key+" portátil hidden-value\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out := wsCommand(t, true, "create", "lab", "--model", "model-1", "--ssh-key", file, "--dry-run", "--yes")
 	if !strings.Contains(out, "free") || !strings.Contains(out, "SHA256:") || strings.Contains(out, key) {
 		t.Errorf("bad preview: %q", out)
@@ -309,7 +312,15 @@ func TestWorkspacesListWithScopedCredential(t *testing.T) {
 // pflag remembers the location of -- on a reused tree. Construct each
 // parser like a fresh binary invocation, including the missing-separator case.
 func TestWorkspaceExecRequiresSeparator(t *testing.T) {
-	for _, args := range [][]string{{"dev", "git", "status", "--yes"}, {"dev", "--"}, {"dev", "--", " "}, {"--", "dev", "pwd"}} {
+	for _, args := range [][]string{
+		{"dev", "git", "status", "--yes"},
+		{"dev", "--"},
+		{"dev", "--", " "},
+		{"--", "dev", "pwd"},
+		{"dev", "--", "-v"},
+		{"dev", "--", "--help"},
+		{"dev", "--", "-oConnectTimeout=5"},
+	} {
 		c := workspaceConnect(func() *app { t.Fatal("unexpected SSH invocation"); return nil }, true)
 		c.SilenceUsage, c.SilenceErrors = true, true
 		c.SetArgs(args)

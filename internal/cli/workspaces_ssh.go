@@ -30,7 +30,8 @@ or --dry-run, print connection details without starting SSH.`,
 	if execute {
 		c.Use = "exec NAME|UUID -- COMMAND [ARG...]"
 		c.Short = "Run a remote command using OpenSSH"
-		c.Long = `Put CLI flags before --. One string after -- is remote shell code.
+		c.Long = `Put CLI flags before --. One string after -- is remote shell code
+and cannot start with a hyphen.
 Multiple arguments are quoted individually for the remote shell.
 Requires a known host and a key usable without prompting. Run nan workspaces
 ssh first to establish trust. Standard input is closed. Capture up to 4 MiB
@@ -40,6 +41,11 @@ each of stdout and stderr. With --json, include both and the SSH exit code.`
 		c.Args = func(cmd *cobra.Command, args []string) error {
 			if cmd.ArgsLenAtDash() != 1 || len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 				return usageErrorf("use nan workspaces exec NAME [--yes] -- COMMAND [ARG...]")
+			}
+			// Some SSH clients parse options after the destination. A single
+			// command is the only argument sent without surrounding quotes.
+			if len(args) == 2 && strings.HasPrefix(args[1], "-") {
+				return usageErrorf("the remote command cannot start with a hyphen")
 			}
 			return nil
 		}

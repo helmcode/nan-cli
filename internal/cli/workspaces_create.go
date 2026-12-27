@@ -104,7 +104,7 @@ func (o workspaceCreateOptions) run(ctx context.Context, a *app, name string) er
 }
 
 var (
-	workspaceKeyLine     = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ([A-Za-z0-9+/]+={0,2})( [[:print:]]*)?$`)
+	workspaceKeyLine     = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ([A-Za-z0-9+/]+={0,2})( [^\x00-\x1f\x7f]*)?$`)
 	workspaceFingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 )
 

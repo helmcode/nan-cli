@@ -59,7 +59,8 @@ command prints connection details and opens no connection. SSH uses
 `ssh.nan.builders` on port 30222. Agent, X11 and port forwarding are disabled.
 
 For `exec`, put CLI options before `--`. One argument after it is shell code
-on the workspace. Multiple arguments are quoted individually. Never pass
+on the workspace and cannot start with a hyphen. Multiple arguments
+are quoted individually. Never pass
 secrets in a command line. A preview identifies the destination without
 printing the supplied command. Execution requires a trusted host and a key
 that works without prompting. Standard input is closed.
