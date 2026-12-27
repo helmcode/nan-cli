@@ -1,11 +1,12 @@
 """Offline launcher checks. Never execute archive contents on the host."""
 
 import binascii
-import io
 import importlib.util
 import json
 from pathlib import Path
 import stat
+import sys
+import time
 import struct
 import tempfile
 import unittest
@@ -100,16 +101,38 @@ class Unreal(unittest.TestCase):
         with (
             patch.object(ue.subprocess, "Popen") as start,
             patch.object(ue.time, "sleep") as pause,
+            patch.object(ue.os, "killpg") as kill,
+            tempfile.TemporaryFile() as output,
         ):
             proc = start.return_value.__enter__.return_value
             start.return_value.__enter__.side_effect = write_partial
-            proc.stdout = io.BytesIO(b"engine started")
+            output.write(b"engine started")
+            output.seek(0)
+            proc.stdout = output
             proc.poll.side_effect = [None, 0, 0]
             pause.side_effect = lambda _: fresh.write_bytes(png())
             self.assertEqual(ue.render(["build"], self.dest, log, profile), png())
             pause.assert_called_once()
+            self.assertTrue(start.call_args.kwargs["start_new_session"])
+            kill.assert_called_with(proc.pid, ue.signal.SIGKILL)
             self.assertIn("-UserDir=" + str(profile), start.call_args.args[0])
             self.assertEqual(log, [b"engine started"])
+
+    def test_crash_reporter_cannot_hold_stdout_open(self):
+        # This local fixture is independent of the build archive. Its process
+        # exits immediately, leaving a child that inherits the same pipe.
+        child = "import time; time.sleep(8)"
+        parent = (
+            "import subprocess,sys;"
+            f"subprocess.Popen([sys.executable,'-c',{child!r}]);"
+            "print('crash report',flush=True);sys.exit(1)"
+        )
+        log = []
+        start = time.monotonic()
+        with self.assertRaises(RuntimeError):
+            ue.render([sys.executable, "-c", parent], self.dest, log, self.root)
+        self.assertIn(b"crash report", b"".join(log))
+        self.assertLess(time.monotonic() - start, 6)
 
     def test_incomplete_or_stale_image_cannot_pass(self):
         self.assertFalse(ue.complete_png(png()[:-1]))

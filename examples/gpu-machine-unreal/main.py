@@ -9,7 +9,7 @@ import shutil
 import stat
 import struct
 import subprocess
-import threading
+import signal
 import tempfile
 import time
 import zipfile
@@ -99,21 +99,33 @@ def render(args, root, log, profile):
     with subprocess.Popen(
         args,
         cwd=root,
+        start_new_session=True,
+        bufsize=0,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     ) as proc:
-
+        # Never wait for EOF. A crash reporter can inherit the pipe after
+        # the engine exits. Limit each pass even when a child floods stdout.
         def drain():
-            while chunk := proc.stdout.read1(4096):
+            for _ in range(32):
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
                 log.append(chunk)
 
-        reader = threading.Thread(target=drain, daemon=True)
-        reader.start()
+        def stop_group(sig):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass
+
         deadline = time.monotonic() + 180
         try:
+            os.set_blocking(proc.stdout.fileno(), False)
             while time.monotonic() < deadline:
                 ended = proc.poll() is not None
+                drain()
                 for path in (
                     p for folder in (root, profile) for p in folder.rglob("*.png")
                 ):
@@ -127,17 +139,19 @@ def render(args, root, log, profile):
                         return frame
                 if ended:
                     raise RuntimeError("exited without a frame")
-                time.sleep(1)
+                time.sleep(0.1)
             raise TimeoutError("no screenshot")
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-            reader.join(2)
+            stop_group(signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                # The leader may already have exited while helpers remain.
+                stop_group(signal.SIGKILL)
+                proc.wait()
+                drain()
 
 
 def run(archive, dest, output):

@@ -3,7 +3,8 @@
 This diagnostic example targets an offline Linux x86-64 build with Vulkan and
 the Unreal console screenshot command enabled. It does not install an editor
 or compile a source project. Compatibility depends on your build, its native
-dependencies and the available GPU. Start with a small scene that opens
+dependencies and the available GPU. This profile does not provide hardware
+ray tracing. Start with a small scene that opens
 without prompts. Use a project you have permission to share with an external
 host. Keep credentials, private settings and signing keys out of the build.
 
