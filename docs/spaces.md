@@ -20,7 +20,7 @@ the Space limits.
 ## Create a Space
 
 Choose a slug of 1–20 lowercase letters, digits or dashes, beginning with
-a letter. Choose one of the following options.
+a letter and ending with a letter or digit. Choose one of the following options.
 
 - `--free` claims the included Basic subscription if eligible. The platform
   checks eligibility when the claim is submitted. The CLI never switches a

@@ -162,6 +162,7 @@ func TestSpacesPreviewAndConsent(t *testing.T) {
 
 func TestSpacesNoUnsafeRequests(t *testing.T) {
 	for _, args := range []string{
+		"create demo- --free --yes", "create next --tier --dry-run --tier medium --yes", "resize demo --tier --dry-run --tier medium --yes --json",
 		"create missing", "create demo --tier=", "create demo --free --tier basic", "create demo --free --tier=", "create demo --tier --dry-run --yes",
 		"create Demo --free", "create abcdefghijklmnopqrstu --free", "create 123 --tier basic",
 		"create bad_slug --free", "create a --tier pro", "create a --tier --json",
@@ -220,6 +221,14 @@ func TestSpacesRefusals(t *testing.T) {
 				t.Error("expected refusal")
 			}
 		})
+	}
+}
+
+func TestSpacesPendingCheckout(t *testing.T) {
+	pending := spaceList
+	pending.answer = strings.ReplaceAll(pending.answer, "active", "pending")
+	if _, err := runSpaces(t, "session", "create demo --tier basic --yes", pending); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Errorf("pending: %v", err)
 	}
 }
 

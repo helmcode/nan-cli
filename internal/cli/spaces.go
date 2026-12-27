@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -37,9 +38,6 @@ terminal and require --yes in scripts or with --json.`,
 	}
 	command := func(use, short string, validate cobra.PositionalArgs, run func(context.Context, *app, string) error) *cobra.Command {
 		cmd := &cobra.Command{Use: use, Short: short, Args: validate, RunE: func(cmd *cobra.Command, args []string) error {
-			if err := cloudFlagValues(cmd); err != nil {
-				return err
-			}
 			a := get()
 			if err := cloudSession(a); err != nil {
 				return err
@@ -65,7 +63,7 @@ including --tier basic, starts a paid Stripe checkout. Finish payment in
 your browser. Keep the checkout link private, including in JSON output.
 A canceled Space can be reactivated on its current paid tier.
 
-A slug is 1 to 20 lowercase letters, digits or dashes, starting with a letter.`
+A slug is 1 to 20 lowercase letters, digits or dashes, starting with a letter and ending with a letter or digit.`
 	claim.Example = `  nan spaces create demo --free
   nan spaces create staging --tier medium --dry-run`
 	create.bind(claim)
@@ -86,7 +84,7 @@ Check nan spaces usage and nan spaces catalog before confirming.`
 To keep it until the paid period ends, cancel in the portal under Settings > Billing.`
 	drop.Example = "  nan spaces rm demo --dry-run"
 	remove.bind(drop)
-	return group
+	return guardCloudFlags(group)
 }
 
 func listSpaces(ctx context.Context, a *app, _ string) error {
@@ -253,8 +251,8 @@ func spacePrice(ctx context.Context, c *api.Client, tier string) (string, error)
 }
 
 func (f *spaceFlags) create(ctx context.Context, a *app, slug string) error {
-	if !api.ValidSpaceSlug(slug) {
-		return usageErrorf("use 1 to 20 lowercase letters, digits or dashes, starting with a letter")
+	if !api.ValidSpaceSlug(slug) || strings.HasSuffix(slug, "-") {
+		return usageErrorf("use 1 to 20 lowercase letters, digits or dashes, starting with a letter and ending with a letter or digit")
 	}
 	if f.free {
 		plan := spacePlan{
@@ -281,6 +279,9 @@ func (f *spaceFlags) create(ctx context.Context, a *app, slug string) error {
 	for _, s := range list {
 		if s.Slug != slug {
 			continue
+		}
+		if s.Status == "pending" {
+			return errors.New("this Space is pending, check nan spaces show and the original checkout before trying again")
 		}
 		if s.Status != "canceled" || plan.ID != 0 {
 			return errors.New("this Space slug is already in use, check nan spaces ls")
