@@ -201,3 +201,21 @@ func TestGPUMachineFileRetryAfter(t *testing.T) {
 		})
 	}
 }
+
+func TestGPUMachineFileLargeBound(t *testing.T) {
+	c := New("session")
+	calls := 0
+	c.http.Transport = partTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if !strings.HasSuffix(r.URL.Path, "/parts/0") {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		return partReply(http.StatusNotFound, ""), nil
+	})
+	if err := c.GPUMachineFile(t.Context(), "m", "f", 4<<30+1, io.Discard); !errors.Is(err, ErrInvalidGPUResponse) || calls != 0 {
+		t.Errorf("oversize: %v, %d calls", err, calls)
+	}
+	if err := c.GPUMachineFile(t.Context(), "m", "f", 4<<30, io.Discard); err == nil || calls != 1 {
+		t.Errorf("4 GiB: %v, %d calls", err, calls)
+	}
+}
