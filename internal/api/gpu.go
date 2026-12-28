@@ -143,9 +143,10 @@ var machineHints = map[string]string{
 	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
 }
 
-// GPUJobDiagnostic contains public placement details, never a launchable quote.
+// GPUJobDiagnostic contains public placement or upload details, never a launchable quote.
 type GPUJobDiagnostic struct {
 	FailureReason    string `json:"failure_reason,omitempty"`
+	NextExpiryAt     string `json:"next_expiry_at,omitempty"`
 	NewHourlyMicros  int64  `json:"new_hourly_micros,omitempty"`
 	NewMaxCostMicros int64  `json:"new_max_cost_micros,omitempty"`
 }
@@ -171,11 +172,39 @@ func GPUJobDetails(reason, hourly, maximum any) GPUJobDiagnostic {
 	return d
 }
 
+var gpuUploadLimits = map[string]string{
+	"dataset_limit": "upload limit reached (24 unexpired inputs, including program packages). Wait for an input to expire. For training, reuse --data-id for an identical dataset if more than three hours remain",
+	"upload_limit":  "upload limit reached (8 incomplete uploads). Wait for an upload to finish or expire",
+	"file_limit":    "job file limit reached. Wait for stored files to expire before uploading",
+	"storage_limit": "job storage is limited to 128 GiB and 128 files, including reservations. Wait for jobs to finish or stored files to expire",
+}
+
+var gpuUTCExpiry = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)$`)
+
+// An expiry is a hint, not a reservation or an instruction to resend data.
+func gpuUploadConflict(err *Error, reason, expiry any) {
+	code, _ := reason.(string)
+	hint, ok := gpuUploadLimits[code]
+	if !ok {
+		return
+	}
+	err.FailureReason, err.Message = code, hint
+	raw, _ := expiry.(string)
+	if !gpuUTCExpiry.MatchString(raw) {
+		return
+	}
+	if at, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil && !at.IsZero() {
+		err.NextExpiryAt = at.UTC().Format(time.RFC3339Nano)
+		err.Message += ". Next expiry " + err.NextExpiryAt + " (space is not guaranteed)"
+	}
+}
+
 func gpuError(resp *http.Response, method, path string) error {
 	// Neither diagnostics nor unrecognised error strings may echo uploaded data.
 	var wire struct {
 		Error         string
 		FailureReason any    `json:"failure_reason"`
+		NextExpiryAt  any    `json:"next_expiry_at"`
 		NewHourly     any    `json:"new_hourly_micros"`
 		NewMaxCost    any    `json:"new_max_cost_micros"`
 		MinMinutes    any    `json:"min_minutes"`
@@ -321,9 +350,20 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.Message = "check dataset and checkpoint ownership, format and expiry (more than three hours must remain)"
 	case "job_storage_unavailable":
 		err.Message = "job storage unavailable, try again later"
-		if resp.StatusCode == http.StatusConflict && method == http.MethodPost && route == "/machines/projects" {
+		switch {
+		case method == http.MethodPost && route == "/jobs/data":
+			switch err.Status {
+			case http.StatusConflict:
+				err.Message = "job storage unavailable for this upload. Check existing uploads and wait for space before trying again"
+				if decodeErr == nil {
+					gpuUploadConflict(err, wire.FailureReason, wire.NextExpiryAt)
+				}
+			case http.StatusServiceUnavailable:
+				err.Message = "job storage unavailable for this upload. A quota or a temporary outage may be blocking it. Avoid automatic retries and check existing uploads first"
+			}
+		case resp.StatusCode == http.StatusConflict && method == http.MethodPost && route == "/machines/projects":
 			err.Message = "project storage unavailable. Up to three unexpired projects over 512 MiB can coexist. Use upload --resume PROJECT_ID for interrupted uploads or wait for files to expire"
-		} else if resp.StatusCode == http.StatusConflict {
+		case resp.StatusCode == http.StatusConflict:
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
 	case "persistent_consent_required":
