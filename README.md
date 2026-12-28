@@ -480,7 +480,9 @@ to plan Movie Render Queue jobs with a local licensed editor or pack a
 trusted packaged Linux build with Vulkan support offline on Linux or macOS. Only upload content
 you can share with the external host. The hosted `unreal-linux-v1` runtime
 requires `medium-v1` or `large-v1` and runs compiled applications offline.
-The editor and source compilation remain local.
+For local editor runs on macOS, check `~/Library/Logs/PROJECT/PROJECT.log`
+or `~/Library/Logs/Unreal Engine/PROJECTEditor/PROJECT.log` if the project
+has no `Saved/Logs`. Replace `PROJECT` with the project name.
 
 ```bash
 nan gpu machines unreal pack Studio.zip --out project.tar --json
@@ -492,6 +494,78 @@ with a project implementing the frame contract. Keep each batch, verify it
 with `nan gpu machines unreal verify capture.zip --plan PLAN_SHA256 --json`
 using the plan digest from pack, and check continuity before paying for the
 next rental. A stopped rental can contain diagnostics without any frames.
+
+#### Render an editable Unreal 5.9 project remotely
+
+Remote Movie Render Queue requires a private installation of your licensed
+Unreal Engine 5.9 for Linux x86-64, preconfigured by an operator for your
+account. The CLI does not distribute the editor. Run
+`nan gpu machines capabilities --json` and check `unreal_editor` before
+uploading. Stop if it is missing or its `sha256` differs from the SHA-256
+of your original ZIP. The editor runs headlessly on an external host that
+can read both the editor and your project. Confirm permission to share both
+before proceeding. This workflow excludes desktop access and C++ builds.
+
+On Linux or macOS, prepare a trusted asset-only project with
+`MovieRenderPipeline` explicitly enabled. Set your map, camera cuts,
+sequence and preset in Unreal. Choose one 8-bit PNG sequence in
+`{project_dir}/Saved/Renders`, for example `Signal.{frame_number}`,
+starting at zero. Set the frame rate, range and resolution in Unreal.
+The CLI checks frame count and dimensions. FPS is declared, not measured.
+
+```bash
+umask 077
+nan gpu machines unreal editor-pack SignalLab/SignalLab.uproject \
+  --map /Game/Hall --sequence /Game/Signal.Signal --preset /Game/Film.Film \
+  --frames 60 --width 1280 --height 720 --fps 24 --timeout 45m \
+  --out hall.tar --json > hall-plan.json
+```
+
+This offline command packages the selected descriptor, UTF-8 Config INIs,
+Content maps, assets and bulk data, plus a generated launcher and plan.
+It skips regular Finder `.DS_Store` files.
+Remove project Plugins, Source and embedded credentials, including Android
+File Server tokens. Common credential scans can miss sensitive data.
+Allow local space for a private snapshot and the archive. Check the
+`files` list, assets and generated code before approving any upload.
+The project and result each have a 4 GiB limit. Leave room in the 16 GiB
+workspace for the project, caches, PNGs and result ZIP.
+
+Keep `hall-plan.json` privately. Use its `sha256` for the project upload
+below. Quote the resulting project with the separate Linux editor ZIP
+digest and check `editor_sha256` in the quote before approving any charge.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 240 --storage large-v1 \
+  --runtime unreal-editor-linux-v1 --editor-sha256 EDITOR_ZIP_SHA256 --json
+```
+
+The engine download uses the 45-minute startup allowance. The 240-minute
+example covers project staging, engine extraction, rendering and collection.
+The minimum depends on input size and ranges from 173 to 258 minutes.
+The separate `editor-pack --timeout` timer starts when the
+editor launches and includes shader compilation. It defaults to 45 minutes.
+For long renders set it explicitly, up to `6h` in whole seconds. A timeout
+stops the editor process group. It cannot extend the rental. Reserve time
+for transfers and collection because the rental deadline can stop the job
+sooner, even before a diagnostic ZIP is saved.
+
+After the run, download the output as `capture.zip`. Use the `plan` field
+of `hall-plan.json` for `PLAN_SHA256`. To recover a lost plan, repeat
+`editor-pack` with the same CLI and unchanged inputs to a new archive
+and confirm its SHA-256 matches the original project.
+
+```bash
+nan gpu machines unreal verify capture.zip --plan PLAN_SHA256 --distinct --json
+```
+
+Use `--distinct` to reject repeated decoded pixels within this batch even
+when PNG metadata differs. Check `verified`, `complete` and the images
+themselves. The launcher expects distinct frames in one pass. A successful
+rental can return a diagnostic ZIP with `captured: false` and a short
+`engine.log` instead of frames. On failure the launcher checks the last
+64 KiB of console output for known issues and returns only predefined
+hints. It discards the raw output. Review the diagnostic before retrying.
 
 #### Upload and price the project
 
