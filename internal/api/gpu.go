@@ -173,7 +173,7 @@ func GPUJobDetails(reason, hourly, maximum any) GPUJobDiagnostic {
 }
 
 var gpuUploadLimits = map[string]string{
-	"dataset_limit": "upload limit reached (24 unexpired inputs, including program packages). Wait for an input to expire. For training, reuse --data-id for an identical dataset if more than three hours remain",
+	"dataset_limit": "this upload would exceed 24 shared slots of 512 MiB or 64 unexpired inputs. Each dataset or program uses one slot. Machine projects count at their declared size up to one slot each. Wait for inputs to expire. For training, reuse --data-id for an identical dataset if more than three hours remain",
 	"upload_limit":  "upload limit reached (8 incomplete uploads). Wait for an upload to finish or expire",
 	"file_limit":    "job file limit reached. Wait for stored files to expire before uploading",
 	"storage_limit": "job storage is limited to 128 GiB and 128 files, including reservations. Wait for jobs to finish or stored files to expire",
