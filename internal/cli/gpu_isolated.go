@@ -478,7 +478,10 @@ spending limit in EUR micros. It runs on one external disposable VM with one
 on-demand GPU in an isolated namespace. Without --mode the one-shot terms
 apply. ` + gpuIsolatedPriceDisclosure + `
 The one-shot job runs for at most 70 seconds with no network or SSH.
-Replaying the same quote is safe and does not start another paid job.
+If the outcome is uncertain, check nan gpu jobs isolated list and the
+program budget before taking any action. Do not retry the purchase.
+The same quote cannot create two jobs, but another start can buy a job
+if the first request never reached the server.
 Failed one-shot attempts never retry automatically.
 
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
