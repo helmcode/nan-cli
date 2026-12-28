@@ -186,6 +186,10 @@ func TestUnrealEditorPackInvalid(t *testing.T) {
 				t.Fatal("local path disclosed")
 			}
 			switch tc.name {
+			case "linked finder metadata":
+				if !strings.Contains(res+err.Error(), "regular files without links") {
+					t.Fatal("unclear Finder metadata requirement", err)
+				}
 			case "linked", "aliased", "credential", "unsafe script", "UTF16", "engine", "empty preset":
 				if !strings.Contains(res+err.Error(), tc.file) {
 					t.Fatal("missing relative filename", err)
@@ -212,12 +216,15 @@ if case=="timeout":
     subprocess.Popen([sys.executable,"-c","import fcntl,time; f=open('locked','w'); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(5)"])
     time.sleep(5)
 if case=="verbose":
-    assert {"-stdout","-FullStdOutLogOutput","-NoLog"}.issubset(sys.argv)
+    assert {"-stdout","-FullStdOutLogOutput","-NODEFAULTLOG"}.issubset(sys.argv) and "-NoLog" not in sys.argv
     print("LogShaderCompilers: Error: discarded", flush=True)
     for i in range(128):
         sys.stdout.buffer.write(b"!"*65536)
     sys.stdout.flush()
     print("LogVulkanRHI: Error: VK_ERROR_DEVICE_LOST EXAMPLE_PRIVATE_VALUE",file=sys.stderr)
+    sys.exit(3)
+if case=="output":
+    print("LogMovieRenderPipelineIO: Error: Failed to create directory /EXAMPLE_PRIVATE_VALUE")
     sys.exit(3)
 if case=="exit":
     sys.exit(7)
@@ -256,7 +263,7 @@ func TestUnrealEditorPackLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []string{"ok", "missing", "size", "same", "metadata", "gap", "crc", "exit", "verbose", "timeout"} {
+	for _, tc := range []string{"ok", "missing", "size", "same", "metadata", "gap", "crc", "exit", "verbose", "output", "timeout"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			project := filepath.Join(dir, "project")
@@ -331,7 +338,10 @@ if exe.name=="timeout":
 			if tc == "timeout" && !bytes.Contains(logs, []byte("timed out")) {
 				t.Fatal("expected timeout", string(logs))
 			}
-			if tc == "verbose" || tc == "timeout" {
+			if tc == "output" && !bytes.Contains(logs, []byte("Movie Render Queue output failed")) {
+				t.Fatal("missing MRQ output diagnostic", string(logs))
+			}
+			if tc == "verbose" || tc == "timeout" || tc == "output" {
 				data, err := fs.ReadFile(&z.Reader, "result.json")
 				if err != nil || len(data) > 1024 || bytes.Contains(data, []byte("EXAMPLE_PRIVATE_VALUE")) {
 					t.Fatal("unsafe diagnostic manifest")

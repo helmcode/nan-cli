@@ -497,7 +497,7 @@ next rental. A stopped rental can contain diagnostics without any frames.
 
 #### Render an editable Unreal 5.9 project remotely
 
-Remote Movie Render Queue requires a private installation of your licensed
+Use CLI 0.2.47 or later. Remote Movie Render Queue requires a private installation of your licensed
 Unreal Engine 5.9 for Linux x86-64, preconfigured by an operator for your
 account. The CLI does not distribute the editor. Run
 `nan gpu machines capabilities --json` and check `unreal_editor` before
