@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/helmcode/nan-cli/internal/api"
 	"github.com/spf13/cobra"
+
+	"github.com/helmcode/nan-cli/internal/api"
 )
 
 func TestPlanDownload(t *testing.T) {
