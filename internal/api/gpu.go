@@ -18,8 +18,9 @@ import (
 	"time"
 )
 
+// Project, volume and dataset parts are immutable at a given offset.
 var (
-	machineUploadPart = regexp.MustCompile(`^/machines/(projects|volumes)/[^/]+/parts/[0-9]+$`)
+	machineUploadPart = regexp.MustCompile(`^/machines/(projects|volumes|datasets)/[^/]+/parts/[0-9]+$`)
 	machineStagePart  = regexp.MustCompile(`^/machines/volumes/[^/]+/projects/[^/]+/parts/[0-9]+$`)
 )
 
@@ -160,6 +161,7 @@ var machineHints = map[string]string{
 	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
 	"invalid_part":          "check the project ID and uploaded byte count",
 	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
+	"machine_not_ready":     "the machine is no longer ready. Logs are final and the rental has finished or stopped",
 }
 
 // GPUJobDiagnostic contains public placement or upload details, never a launchable quote.
@@ -515,7 +517,7 @@ func gpuError(resp *http.Response, method, path string) error {
 }
 
 func (c *Client) GPU(ctx context.Context, method, path string, body, out any) error {
-	// Project and volume parts are immutable at a given offset. Retry only the
+	// Project, volume and dataset parts are immutable at a given offset. Retry only the
 	// identical bytes. Never replay a create, quote, start, stop or finish.
 	if _, binary := body.([]byte); method == http.MethodPut && (binary && machineUploadPart.MatchString(path) || body == nil && machineStagePart.MatchString(path)) {
 		return c.retryMachinePart(ctx, func() error { return c.gpuJSON(ctx, method, path, body, out) })
@@ -623,6 +625,9 @@ func MachineReadTransient(err error) bool {
 // GPUMachineLargeBytes is the largest supported Machine project or output.
 // Callers enforce the selected storage profile before starting the transfer.
 const GPUMachineLargeBytes int64 = 4 << 30
+
+// GPUMachineDatasetBytes is the largest reusable dataset a Machine can stage.
+const GPUMachineDatasetBytes int64 = 8 << 30
 
 // GPUMachineFile streams an immutable file ID so a newer checkpoint cannot
 // silently replace the one selected at the start of this download.

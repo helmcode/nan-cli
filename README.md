@@ -654,13 +654,23 @@ checkpoints. Use `--storage medium-v1` or `--storage large-v1` on both
 Packing is offline and grants no access. Check the current limits in
 `capabilities`. The archive size includes headers and padding.
 
-| Per rental | Default | `medium-v1` | `large-v1` |
-| --- | --- | --- | --- |
-| Packed project | 512 MiB | 4 GiB | 4 GiB |
-| Output | 512 MiB | 1 GiB | 4 GiB |
-| Each checkpoint | 128 MiB | 256 MiB | 1 GiB |
-| All checkpoint transfers combined | 2 GiB | 4 GiB | 16 GiB |
-| Temporary workspace shared by inputs, work files and results | 3 GiB | 16 GiB | 16 GiB |
+The `xlarge-v1` profile adds reusable datasets, a compile cache, up to four
+GPUs and a preferred GPU model. Read `xlarge_storage` in `capabilities`
+before using any of them. Without that section the account cannot request
+this profile yet.
+
+| Per rental | Default | `medium-v1` | `large-v1` | `xlarge-v1` |
+| --- | --- | --- | --- | --- |
+| Packed project | 512 MiB | 4 GiB | 4 GiB | 4 GiB |
+| Output | 512 MiB | 1 GiB | 4 GiB | 4 GiB |
+| Each checkpoint | 128 MiB | 256 MiB | 1 GiB | 2 GiB |
+| All checkpoint transfers combined | 2 GiB | 4 GiB | 16 GiB | 32 GiB |
+| Temporary workspace shared by inputs, work files and results | 3 GiB | 16 GiB | 16 GiB | 32 GiB |
+| Reusable dataset staged per rental | - | - | - | 8 GiB |
+
+The `xlarge-v1` collection allowance is 8,564 seconds, so quotes need a
+longer window than the other profiles. Check `collection_seconds` in the
+quote instead of assuming it.
 
 Allow room for filesystem overhead and for old and new saves to coexist.
 Temporary storage disappears with the machine. Only collected files can
@@ -837,6 +847,52 @@ Only that exact project-relative cache location is supported. Use a
 regular file without links. The CLI skips caches by default. It neither
 creates the pack nor checks engine compatibility. Its contents can expose
 private assets to the host and count toward the 4 GiB project limit.
+
+#### Reusable datasets, multi-GPU and live logs
+
+A dataset is immutable once finished and kept for seven days. Stage it with
+`--dataset` instead of packing the same inputs into every project. Pack a
+directory offline without `main.py`, or upload any single file such as a
+parquet, npy or tar archive. Uploads are hashed locally and sent in 8 MiB
+parts. Dataset contents are not scanned for credentials, so review them
+before sharing.
+
+```bash
+nan gpu machines datasets pack ./data --out data.tar --json
+nan gpu machines datasets upload data.tar --sha256 REVIEWED_SHA256 --accept-external --json
+nan gpu machines datasets ls --json
+nan gpu machines datasets get DATASET_ID --json
+nan gpu machines datasets rm DATASET_ID --json
+```
+
+The `--sha256` is the digest printed by `pack` or `shasum -a 256`. The CLI
+rejects a mismatch before sending anything. Use the returned `id` as
+`DATASET_ID`.
+
+Request an `xlarge-v1` quote with the optional dataset, compile cache,
+GPU count and preferred model. `--gpus` accepts 1, 2 or 4 and `--gpu`
+names a model from `xlarge_storage.gpu_models`. Availability is not
+guaranteed even when `--gpu` is accepted.
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 480 --storage xlarge-v1 --dataset DATASET_ID --compile-cache --gpus 2 --gpu "RTX 4090" --json
+```
+
+Datasets, compile cache and more than one GPU require `--storage xlarge-v1`.
+The quote echoes `dataset_sha256`, `compile_cache` and `gpu_count`. Check
+them before approving a start.
+
+Recent stdout is available while the machine is ready. Without `--out` the
+CLI sanitizes control sequences and prints the bytes. With `--out` it saves
+the raw verified bytes to a new private file. `--follow` polls every
+`--interval` seconds (at least 2) and prints only new bytes, with a
+`[... N bytes skipped ...]` marker when the ring buffer discards data.
+Follow stops cleanly when the machine leaves `ready`.
+
+```bash
+nan gpu machines logs MACHINE_ID --follow
+nan gpu machines logs MACHINE_ID --out logs.untrusted --json
+```
 
 #### Upload and price the project
 

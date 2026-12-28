@@ -86,13 +86,35 @@ func machineHasSecret(data []byte) bool {
 // Pack and verify uploads using the exact same canonical USTAR encoding.
 // Fixed metadata also keeps local usernames, timestamps and modes private.
 func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error {
-	if !machinePathSafe(name) || size < 0 || size > api.GPUMachineLargeBytes || name == "main.py" && size == 0 {
+	if name == "main.py" && size == 0 {
 		return machineProjectError()
+	}
+	return machineTarEntry(tw, name, size, api.GPUMachineLargeBytes, src, machineProjectError(), true)
+}
+
+// machineTarEntry writes one canonical USTAR record. Projects are scanned for
+// recognizable credentials; reusable datasets may hold arbitrary binary data.
+func machineTarEntry(tw *tar.Writer, name string, size, limit int64, src io.Reader, invalid error, scan bool) error {
+	if !machinePathSafe(name) || size < 0 || size > limit {
+		return invalid
 	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR, Size: size}); err != nil {
-		return machineProjectError()
+		return invalid
+	}
+	if !scan {
+		return copyMachineEntry(tw, size, src, invalid)
 	}
 	return scanMachineEntry(tw, name, size, src, machineHasSecret)
+}
+
+func copyMachineEntry(dst io.Writer, size int64, src io.Reader, invalid error) error {
+	if n, err := io.CopyN(dst, src, size); err != nil || n != size {
+		return invalid
+	}
+	if n, err := src.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		return invalid
+	}
+	return nil
 }
 
 const (
@@ -151,35 +173,48 @@ func scanMachineEntry(dst io.Writer, name string, size int64, src io.Reader, has
 	return nil
 }
 
+// machinePackOptions selects what an archive must contain and whether its
+// contents are scanned. Datasets hold raw data and never require main.py.
+type machinePackOptions struct {
+	invalid error
+	limit   int64
+	main    bool
+	scan    bool
+}
+
 func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error) {
+	return packMachineTree(root, f, machinePackOptions{invalid: machineProjectError(), limit: limit, main: true, scan: true})
+}
+
+func packMachineTree(root *os.Root, f *os.File, o machinePackOptions) (machineManifest, error) {
 	var result machineManifest
 	var total int64 = 1024
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return machineProjectError()
+			return o.invalid
 		}
 		if name == "." {
 			return nil
 		}
 		if !machinePathSafe(name) {
-			return machineProjectError()
+			return o.invalid
 		}
 		if d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > limit || len(result.Files) >= maxMachineFiles {
-			return machineProjectError()
+		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > o.limit || len(result.Files) >= maxMachineFiles {
+			return o.invalid
 		}
 		total += 512 + (info.Size()+511)/512*512
-		if total > limit {
-			return machineProjectError()
+		if total > o.limit {
+			return o.invalid
 		}
 		result.Files = append(result.Files, name)
 		return nil
 	})
-	if err != nil || !slices.Contains(result.Files, "main.py") {
-		return result, machineProjectError()
+	if err != nil || len(result.Files) == 0 || o.main && !slices.Contains(result.Files, "main.py") {
+		return result, o.invalid
 	}
 	slices.Sort(result.Files)
 	h := sha256.New()
@@ -188,30 +223,31 @@ func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error
 	for _, name := range result.Files {
 		info, err := root.Lstat(filepath.FromSlash(name))
 		if err != nil || !info.Mode().IsRegular() {
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		src, err := root.Open(filepath.FromSlash(name))
 		if err != nil {
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		opened, err := src.Stat()
-		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) || opened.Size() > remaining-512 {
+		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) || opened.Size() > remaining-512 ||
+			o.main && name == "main.py" && opened.Size() == 0 {
 			_ = src.Close()
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		remaining -= 512 + (opened.Size()+511)/512*512
-		err = machineEntry(tw, name, opened.Size(), src)
+		err = machineTarEntry(tw, name, opened.Size(), o.limit, src, o.invalid, o.scan)
 		_ = src.Close()
 		if err != nil {
 			return result, err
 		}
 	}
 	if err := tw.Close(); err != nil {
-		return result, machineProjectError()
+		return result, o.invalid
 	}
 	info, err := f.Stat()
 	if err != nil || info.Size() != total {
-		return result, machineProjectError()
+		return result, o.invalid
 	}
 	result.LocalOnly = true
 	result.Bytes = total
@@ -408,7 +444,7 @@ func transferMachine(ctx context.Context, a *app, size int64, digest, resume, co
 
 func (caps machineCapabilities) projectLimit() int64 {
 	limit := int64(machineMaxBytes)
-	for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage} {
+	for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage, caps.XLargeStorage} {
 		if profile != nil {
 			limit = max(limit, profile.ProjectBytes)
 		}
@@ -455,9 +491,14 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 		a.p.Success("Uploaded %d bytes, SHA-256 %s", project.Bytes, project.SHA256)
 		storageFlag := ""
 		if project.Bytes > machineMaxBytes {
-			if caps.MediumStorage != nil && project.Bytes <= caps.MediumStorage.ProjectBytes {
+			switch {
+			case caps.MediumStorage != nil && project.Bytes <= caps.MediumStorage.ProjectBytes:
 				storageFlag = " --storage medium-v1"
-			} else {
+			case caps.LargeStorage != nil && project.Bytes <= caps.LargeStorage.ProjectBytes:
+				storageFlag = " --storage large-v1"
+			case caps.XLargeStorage != nil:
+				storageFlag = " --storage xlarge-v1"
+			default:
 				storageFlag = " --storage large-v1"
 			}
 		}

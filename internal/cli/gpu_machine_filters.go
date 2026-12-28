@@ -34,14 +34,21 @@ func (f *machineQuoteFilters) flags(cmd *cobra.Command) {
 // A manual quote must never silently drop an explicit filter. Reuse this
 // preflight for storage profiles, keeping legacy quotes free of extra calls.
 func (f machineQuoteFilters) capabilities(c *cobra.Command, a *app, storage bool) (machineCapabilities, error) {
-	if c.Flags().Changed("gpu") && !machineGPU(f.GPU) {
+	if storage {
+		return f.capabilitiesForStorage(c, a, "storage")
+	}
+	return f.capabilitiesForStorage(c, a, "")
+}
+
+func (f machineQuoteFilters) capabilitiesForStorage(c *cobra.Command, a *app, storage string) (machineCapabilities, error) {
+	if c.Flags().Changed("gpu") && storage != machineXLargeStorage && !machineGPU(f.GPU) {
 		return machineCapabilities{}, gpuInvalid("use --gpu with RTX 3090 or RTX 4090")
 	}
 	if c.Flags().Changed("region") && !machineRegion(f.Region) {
 		return machineCapabilities{}, gpuInvalid("use --region with Africa, Asia, Europe, Latam, North America or Oceania")
 	}
 	filtered := f.GPU != "" || f.Region != ""
-	if !filtered && !storage {
+	if !filtered && storage == "" {
 		return machineCapabilities{}, nil
 	}
 	caps, err := gpuMachineCaps(c.Context(), a)
@@ -51,7 +58,7 @@ func (f machineQuoteFilters) capabilities(c *cobra.Command, a *app, storage bool
 	if filtered && !*caps.Available {
 		return machineCapabilities{}, gpuProblem("machines_unavailable", "GPU Machines unavailable. Check nan gpu machines capabilities", nil)
 	}
-	if filtered && !caps.QuoteFilters {
+	if (f.Region != "" || (f.GPU != "" && storage != machineXLargeStorage)) && !caps.QuoteFilters {
 		return machineCapabilities{}, gpuProblem("quote_filters_unavailable", "this server does not support filtered quotes. Check nan gpu machines capabilities", nil)
 	}
 	return caps, nil
