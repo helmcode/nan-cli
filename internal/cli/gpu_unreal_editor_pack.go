@@ -174,7 +174,7 @@ func packMRQ(project string, opts editorOptions, s unrealSettings, dst *os.File)
 	s.Launcher = fmt.Sprintf("%x", sha256.Sum256([]byte(mrqLauncher)))
 	result.Settings = mrqPlan{
 		Project: base, Runtime: machineEditorRuntime, unrealSettings: s, TimeoutSeconds: plan.TimeoutSeconds,
-		Arguments: append(plan.Argv[2:], "-vulkan", "-nosound", "-DDC=(ProjectPak,InstalledEnginePak,Local)", "-stdout", "-FullStdOutLogOutput", "-NoLog"),
+		Arguments: append(plan.Argv[2:], "-vulkan", "-nosound", "-DDC=(ProjectPak,InstalledEnginePak,Local)", "-stdout", "-FullStdOutLogOutput", "-NODEFAULTLOG"),
 	}
 	data, err := json.Marshal(result.Settings)
 	if err != nil {
@@ -254,7 +254,7 @@ func snapshotMRQ(src, stage *os.Root, base string, required map[string]bool) (st
 			if err == nil && info.Mode().IsRegular() && machineSingleLink(info) {
 				return nil
 			}
-			return gpuInvalid("only regular, unlinked Finder metadata files can be skipped")
+			return gpuInvalid("only .DS_Store entries that are regular files without links can be skipped")
 		}
 		if !machinePathSafe(name) {
 			return gpuInvalid("use safe ASCII paths up to 100 bytes without hidden files or credential names")

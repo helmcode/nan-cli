@@ -107,6 +107,7 @@ def diagnostic(tail):
         ("Derived data cache unavailable", (b"logderiveddatacache: error", b"no writable nodes")),
         ("Plugin failed to load", (b"logpluginmanager: error", b"failed to load plugin")),
         ("Missing project asset", (b"can't find file", b"failed to load package", b"couldn't find file")),
+        ("Movie Render Queue output failed", (b"logmovierenderpipelineio: error",)),
         ("Check sequence and preset", (b"logmovierenderpipeline: error", b"logmoviepipeline: error")),
     )
     return "".join(" " + label + "." for label, keys in markers if any(key in data for key in keys))
