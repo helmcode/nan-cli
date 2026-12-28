@@ -92,6 +92,10 @@ func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error 
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR, Size: size}); err != nil {
 		return machineProjectError()
 	}
+	return scanMachineEntry(tw, name, size, src, machineHasSecret)
+}
+
+func scanMachineEntry(dst io.Writer, name string, size int64, src io.Reader, hasSecret func([]byte) bool) error {
 	buf := make([]byte, 64<<10)
 	const overlap = 256
 	scan := make([]byte, 0, len(buf)+overlap)
@@ -101,11 +105,11 @@ func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error 
 			return machineProjectError()
 		}
 		scan = append(scan, block...)
-		if machineHasSecret(scan) {
+		if hasSecret(scan) {
 			return gpuProblem("possible_secret", "possible credentials in "+name+". Remove secrets and review all files before packing or uploading", nil)
 		}
 		scan = append(scan[:0], scan[max(0, len(scan)-overlap):]...)
-		if _, err := tw.Write(block); err != nil {
+		if _, err := dst.Write(block); err != nil {
 			return machineProjectError()
 		}
 		size -= int64(len(block))

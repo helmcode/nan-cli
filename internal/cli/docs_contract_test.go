@@ -93,6 +93,7 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
 		"--resume MACHINE_ID", "checkpoint_sha256",
 		"--storage large-v1", "large_storage.runtimes", "--runtime unreal-linux-v1",
+		"nan gpu machines unreal pack", "nan gpu machines unreal verify", "PLAN_SHA256", "--mode movie", "--mode sequence",
 		"packaged Linux build", "6,516 seconds", "1,908 seconds", "--storage medium-v1", "medium_storage.runtimes", "4 GiB", "1 GiB", "16 GiB",
 	} {
 		if !strings.Contains(section, want) {

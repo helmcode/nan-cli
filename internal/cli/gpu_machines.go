@@ -350,7 +350,7 @@ without an interactive editor.
 		}
 		return nil
 	})
-	cmd.AddCommand(caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	cmd.AddCommand(g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
 	return cmd
 }
 

@@ -125,6 +125,8 @@ jobs:
 
       - name: Test offline image verification
         run: python3 -I -S -B internal/cli/image_profile_test.py
+      - name: Test Unreal capture and batch recovery
+        run: python3 -B -m unittest discover -s examples -p '*unreal*.py'
 
       # -race and -shuffle because the suite shares package state (the cobra
       # tree, swappable package vars, time.Local) and both a race on it and a

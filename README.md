@@ -475,11 +475,23 @@ be downloaded after release.
 nan gpu machines pack ./project --storage medium-v1 --out project.tar --json
 ```
 
-For Unreal, supply your own packaged Linux build and a reviewed `main.py`.
-See the [Unreal project example](examples/gpu-machine-unreal). Only use builds and content you can share with
-the external host. The optional `unreal-linux-v1` runtime requires `medium-v1`
-or `large-v1`. It runs a packaged application offline. It does not include an
-interactive Unreal Editor or turn a source project into an executable.
+With CLI 0.2.46 or later, use the [Unreal guide](examples/gpu-machine-unreal)
+to plan Movie Render Queue jobs with a local licensed editor or pack a
+trusted packaged Linux build with Vulkan support offline on Linux or macOS. Only upload content
+you can share with the external host. The hosted `unreal-linux-v1` runtime
+requires `medium-v1` or `large-v1` and runs compiled applications offline.
+The editor and source compilation remain local.
+
+```bash
+nan gpu machines unreal pack Studio.zip --out project.tar --json
+```
+
+Use `--mode movie --frames 96 --fps 24` for a single pass in a build with
+`-dumpmovie` support. For longer jobs use `--mode sequence --frames 240 --batch-frames 24`
+with a project implementing the frame contract. Keep each batch, verify it
+with `nan gpu machines unreal verify capture.zip --plan PLAN_SHA256 --json`
+using the plan digest from pack, and check continuity before paying for the
+next rental. A stopped rental can contain diagnostics without any frames.
 
 #### Upload and price the project
 
