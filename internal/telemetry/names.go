@@ -28,7 +28,7 @@ var Commands = []string{
 	"gpu machines", "gpu machines capabilities", "gpu machines pack", "gpu machines upload",
 	"gpu machines quote", "gpu machines start", "gpu machines list", "gpu machines get",
 	"gpu machines wait", "gpu machines stop", "gpu machines output", "gpu machines checkpoint",
-	"gpu machines unreal", "gpu machines unreal editor", "gpu machines unreal editor-pack", "gpu machines unreal pack", "gpu machines unreal verify",
+	"gpu machines unreal", "gpu machines unreal editor", "gpu machines unreal editor-cache", "gpu machines unreal editor-pack", "gpu machines unreal pack", "gpu machines unreal verify",
 	"marketplace", "marketplace ls", "marketplace installed", "marketplace install",
 	"me",
 	"metrics", "metrics usage",
