@@ -731,8 +731,14 @@ nan gpu jobs isolated quote --python job.json --mode background --minutes 120 --
 nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
 ```
 
-**Continuous operation has no total cap by default.** After start you can
-[limit total spending](#limit-total-spending-on-a-continuous-service).
+**Continuous operation has no total cap by default.** For a lifetime limit
+from the first reservation, pass `--max-total-micros` on start. This is
+optional for both continuous modes. Enter a positive integer in EUR micros
+at least as large as `--max-first-window-micros` and at most 1000000000000.
+The limit covers the entire chain, including billable startups even when
+they fail, renewals, replacements and release. **You cannot raise or remove
+the limit.** After start you can [set or lower it](#limit-total-spending-on-a-continuous-service).
+
 A continuous quote has
 `minutes: 0`, `continuous: true` and `timeout_seconds: 0`. Approve the hourly
 rate from `hourly_micros` and the initial reservation from `max_micros`
@@ -743,15 +749,26 @@ automatic top-up settings before starting. Omit `--max-micros`.
 ```bash
 nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --mode http --continuous --json
 nan gpu jobs isolated start QUOTE_ID --mode http --continuous \
-  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD \
+  --max-total-micros APPROVED_TOTAL --json
 nan gpu jobs isolated get JOB_ID --json
+nan gpu budget show PROGRAM_ID --json
 ```
+
+When requested, `max_total_micros` in the start receipt confirms the
+effective limit. Reusing the same quote can return a lower limit if the
+budget was tightened. An earlier purchase with no limit or a higher limit
+returns `budget_conflict`. Reusing the quote does not change that budget.
+If the receipt cannot confirm the requested protection, the CLI reports
+`start_outcome_unknown` and billing may continue without the requested cap.
+**Do not retry the purchase** after either error. Check `nan gpu jobs isolated list`
+and `nan gpu budget show PROGRAM_ID` using the root `program_id` or the original
+job ID if absent.
 
 For running programs, `max_micros` reports the current hold and
 `first_window_micros` reports the initial reservation. Check `funded_until`
-when present. If start returns `start_outcome_unknown`, check
-`nan gpu jobs isolated list` before another purchase. Automatic replacement
-is off by default. NaN does not replay requests.
+when present. Automatic replacement is off by default. NaN does not replay
+requests.
 
 #### Recover a continuous program from a checkpoint
 
@@ -1132,6 +1149,35 @@ requests. Check the outcome before resubmitting them.
 Use the stable `endpoint_id` from status to stop renewals and replacements,
 including during recovery. Use `--if-idle` to protect pending requests.
 Check status until release is confirmed.
+
+### Route dedicated chat traffic and recover responses
+
+With a dedicated account key, send a chat completion to
+`POST /dedicated/v1/chat/completions`. Replace A and B below with the
+lowercase stable IDs of two separately funded, compatible endpoints.
+Both bill while idle. Use the same public model, pinned revision, region
+and effective engine settings.
+
+| Model selector | Behavior when both endpoints are healthy |
+| --- | --- |
+| `dedicated/A+B` | Prefer A and keep B as standby. |
+| `dedicated/A+B@balanced` | Prefer the endpoint with fewer active requests. |
+| `dedicated/A+B@canary-10` | Send each request to B with 10% probability. |
+
+Use an integer from 0 to 100 for the canary percentage. Either endpoint
+can take all traffic on failure. Before stopping A, switch all callers to
+B directly or to a new pair with B first. Stopping A disables the old pair.
+Use `nan gpu stop A --if-idle` to protect in-flight requests.
+
+For an optional recoverable, non-streaming request, add `nan_request_id`
+to the JSON body. Use a fresh lowercase UUIDv7 within one minute of its
+creation and keep the request at or below 256 KiB. If disconnected, repeat
+the identical bytes with the same account key and ID within ten minutes of
+the UUID timestamp. Once admitted, generation can continue after disconnect.
+A successful response up to 360 KiB can be retrieved if saved. On
+`request_pending`, wait at least a second. If the outcome is unknown or
+expired, do not automatically submit a new ID. An interrupted generation
+or lost stream cannot be resumed.
 
 ### Limit total spending on a continuous service
 
