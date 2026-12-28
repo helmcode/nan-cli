@@ -36,6 +36,9 @@ type planView struct {
 	Reason      string          `json:"reason,omitempty"`
 	Budget      int64           `json:"budget_micros"`
 	Spent       *int64          `json:"spent_micros"`
+	Held        *int64          `json:"held_micros,omitempty"`
+	Furthest    *int            `json:"furthest_step,omitempty"`
+	Total       *int            `json:"total_steps,omitempty"`
 	Until       time.Time       `json:"until"`
 	Segments    int             `json:"segments"`
 	MaxSegments int             `json:"max_segments"`
@@ -146,6 +149,15 @@ func (v planView) valid(root string) bool {
 	} else if v.LongRunning != nil || v.RetainInput != nil {
 		return false
 	}
+	// Older servers omit the whole summary. Never present an incomplete
+	// receipt as a zero hold or count replayed steps as additional work.
+	if v.Held != nil || v.Furthest != nil || v.Total != nil {
+		if v.MaxSegments <= planStandardSegments || v.Held == nil || v.Furthest == nil || v.Total == nil ||
+			*v.Total < 1 || *v.Total > 10000 || *v.Furthest < 0 || *v.Furthest > *v.Total ||
+			v.Spent == nil || *v.Held < 0 || *v.Held > v.Budget-*v.Spent {
+			return false
+		}
+	}
 	return validGPUID(v.Root) && strings.EqualFold(v.Root, root) && validGPUID(v.Current) &&
 		slices.Contains([]string{"active", "cancelled", "blocked", "completed"}, v.State) &&
 		v.Budget > 0 && v.Budget <= planBudgetLimit && v.Spent != nil && *v.Spent >= 0 && *v.Spent <= v.Budget &&
@@ -252,6 +264,9 @@ func (v planView) print(p *Printer) {
 	p.Line(fmt.Sprintf("  %s   %s   %s   %d min", v.GPU, v.Region, mode, v.Minutes))
 	p.Line(fmt.Sprintf("  %s settled of %s   %d/%d segments including root   until %s", gpuEUR(*v.Spent), gpuEUR(v.Budget), v.Segments, v.MaxSegments, v.Until.Format(time.RFC3339Nano)))
 	if v.MaxSegments > planStandardSegments {
+		if v.Held != nil {
+			p.Line(fmt.Sprintf("  highest reported step %d/%d across all segments   %s held", *v.Furthest, *v.Total, gpuEUR(*v.Held)))
+		}
 		switch v.State {
 		case "active":
 			p.Note("Enrollment and each confirmed purchase can keep encrypted input for up to 24 hours, capped at 3 hours past the deadline. A later existing expiry is preserved.")
@@ -269,5 +284,33 @@ func (v planView) print(p *Printer) {
 	if v.State == "cancelled" {
 		p.Warn("Cancelled future purchases only. A running job can still incur charges.")
 		p.Note("Check nan gpu jobs show %s. To stop it separately, run nan gpu jobs stop %s", v.Current, v.Current)
+	}
+}
+
+// completedPlanJob never enrolls, resumes or purchases. A failed read
+// stops the collector. Only a verified terminal receipt selects a job.
+func completedPlanJob(a *app, c *cobra.Command, root string, wait bool, interval time.Duration) (string, error) {
+	for {
+		var result struct {
+			Plan planView `json:"plan"`
+		}
+		if err := a.client.GPU(c.Context(), http.MethodGet, "/jobs/"+root+"/plan", nil, &result); err != nil {
+			return "", err
+		}
+		v := result.Plan
+		if !v.valid(root) {
+			return "", gpuProblem("invalid_plan", "could not verify plan details. Check nan gpu jobs plan show "+root, nil)
+		}
+		if v.State == "completed" {
+			return v.Current, nil
+		}
+		if !wait || v.State != "active" || time.Now().After(v.Until.Add(time.Hour)) {
+			return "", gpuProblem("plan_not_completed", "no completed plan to collect. Check nan gpu jobs plan show "+root, nil)
+		}
+		select {
+		case <-c.Context().Done():
+			return "", c.Context().Err()
+		case <-time.After(interval):
+		}
 	}
 }

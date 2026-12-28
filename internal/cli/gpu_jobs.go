@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -73,29 +74,49 @@ func (g gpuCommands) jobs() *cobra.Command {
 For abliterate use 128 to 512 distinct {"positive":"...","negative":"..."}
 pairs. For assistant-only LoRA use the output of prepare-chat. Only upload data you have permission to share with the rented GPU.`
 	var out string
+	var plan, wait bool
 	download := g.command("download JOB_ID", "Save the artifact as a private tar archive without extracting it", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
-		var result struct{ Job gpuViewData }
-		err := gpuSave(out, func(f *os.File) error {
-			if err := a.client.GPU(c.Context(), http.MethodGet, "/jobs/"+args[0], nil, &result); err != nil {
+		id := args[0]
+		if wait && !plan {
+			return gpuInvalid("--wait requires --plan")
+		}
+		if plan {
+			if out == "" || out == "-" {
+				return gpuInvalid("--out must name a new file")
+			}
+			if _, err := os.Lstat(out); !os.IsNotExist(err) {
+				return gpuInvalid("--out already exists or is inaccessible")
+			}
+			var err error
+			id, err = completedPlanJob(a, c, id, wait, time.Minute)
+			if err != nil {
 				return err
 			}
-			if !strings.EqualFold(result.Job.ID, args[0]) {
+		}
+		var result struct{ Job gpuViewData }
+		err := gpuSave(out, func(f *os.File) error {
+			if err := a.client.GPU(c.Context(), http.MethodGet, "/jobs/"+id, nil, &result); err != nil {
+				return err
+			}
+			if !strings.EqualFold(result.Job.ID, id) {
 				return errors.New("job ID mismatch")
 			}
 			if result.Job.JobState != "done" {
-				return gpuProblem("artifact_not_ready", "artifact not ready, check nan gpu jobs show "+args[0], nil)
+				return gpuProblem("artifact_not_ready", "artifact not ready, check nan gpu jobs show "+id, nil)
 			}
-			return a.client.GPUArtifact(c.Context(), args[0], result.Job.Bytes, f)
+			return a.client.GPUArtifact(c.Context(), id, result.Job.Bytes, f)
 		})
 		if err != nil {
 			return err
 		}
 		if a.p.JSONMode() {
-			return a.p.JSON(map[string]any{"id": args[0], "artifact_bytes": result.Job.Bytes})
+			return a.p.JSON(map[string]any{"id": id, "artifact_bytes": result.Job.Bytes})
 		}
 		a.p.Success("Saved %d bytes to the requested file", result.Job.Bytes)
 		return nil
 	})
+	download.Flags().BoolVar(&plan, "plan", false, "use the root job ID and collect only the completed plan's final artifact")
+	download.Flags().BoolVar(&wait, "wait", false, "with --plan, check once a minute while active (interrupting this command does not cancel the plan)")
 	download.Flags().StringVar(&out, "out", "", "required new file for the tar archive")
 	jobs.AddCommand(g.prepareChat(), list, show, upload, g.jobImportHF(), g.jobCheck(), g.jobQuote(), g.launch(true), g.stop(true), download, g.jobPublish(), g.jobCapabilities(), g.imageCheck(), g.pullImage(nil), g.jobPreparePython(), g.jobPrepareHF(nil), g.jobPlan(), g.tensorCheck(), g.tensorQuote(), g.jobIsolated())
 	return jobs

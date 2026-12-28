@@ -140,3 +140,29 @@ func TestGPUBudgetFailureGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUBudgetPeriods(t *testing.T) {
+	for _, period := range []string{"daily", "monthly"} {
+		for _, args := range []string{budgetShow, budgetSet} {
+			reply := strings.Replace(strings.Replace(budgetReceipt, "2100000", "0", 1), "{", `{"period":"`+period+`",`, 1)
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/gpu/budgets/"+gpuID+"/"+period {
+					t.Error(r.URL.Path)
+				}
+				_, _ = io.WriteString(w, reply)
+			}
+			out, err := runGPU(t, "session", serve, strings.Fields(args+" --period "+period)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAll(t, period, out, period, "UTC", "41,000001 €")
+			reply = budgetReceipt
+			if _, err = runGPU(t, "session", serve, strings.Fields(args+" --period "+period)...); err == nil {
+				t.Fatal("accepted lifetime receipt")
+			}
+		}
+	}
+	if _, err := runGPU(t, "session", func(http.ResponseWriter, *http.Request) { t.Fatal("sent invalid request") }, strings.Fields(budgetSet+" --period hourly")...); err == nil {
+		t.Fatal("invalid period")
+	}
+}

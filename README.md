@@ -1157,6 +1157,20 @@ would exceed the limit. A budget does not guarantee runtime or cancel an
 active reservation. If a change returns `budget_outcome_unknown`, billing
 may continue. Run `nan gpu budget show ENDPOINT_ID` before retrying.
 
+### Limit daily or monthly reservations
+
+Use the same stable ID and add `--period daily` or `--period monthly`
+to either command. For example, inspect the daily limit with
+`nan gpu budget show ENDPOINT_ID --period daily --json`. Set or lower it with
+`nan gpu budget set ENDPOINT_ID --period daily --max-eur 20 --confirm`.
+
+The limit covers gross reservations created within the UTC calendar day
+or month, including holds from before enrollment. In period receipts
+`period` identifies the window, `held_micros` contains that cumulative
+amount and `spent_micros` is zero. Releases do not replenish headroom
+until the next period. All three limits apply independently. A rollover
+does not restart a stopped service. Omit the flag for lifetime accounting.
+
 ### Compare a LoRA with its base on one GPU
 
 Use one **ready** single-GPU vLLM LoRA endpoint with prefix caching disabled.
@@ -1479,6 +1493,15 @@ stale or unverified save, and never lowers an explicit minimum. If the
 server reports `checkpoint_already_resumed`, reconcile with
 `nan gpu jobs ls` before considering another purchase.
 Completed uploads, checkpoints and artifacts normally expire after 24 hours.
+To collect a plan's final archive automatically on a connected machine,
+run `nan gpu jobs download ROOT_ID --plan --wait --out result.tar`.
+Keep the command running in a trusted directory. It checks the root once
+a minute while active, stops on a failed read or one hour past the plan deadline and never purchases or
+cancels a rental. Interrupting the command leaves the plan running. Run
+it again after a disconnect. Without `--wait` it checks once. Only a
+completed plan with a finished final job is downloaded. The private file
+must be new. It is never extracted. Server retention remains 24 hours.
+
 Long plans can extend encrypted input retention with consent and retire
 a replaced checkpoint early after verifying the restore and new progress.
 Job inputs need more than three hours remaining at quote and launch.
