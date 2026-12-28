@@ -70,7 +70,7 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 	if err != nil {
 		return nil, unreachable(err)
 	}
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated && !strings.HasPrefix(path, "/storage/") {
 		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -188,7 +188,7 @@ func gpuUploadConflict(err *Error, reason, expiry any) {
 	if !ok {
 		return
 	}
-	err.FailureReason, err.Message = code, hint
+	err.FailureReason, err.Message = code, hint+". Check nan gpu storage status and nan gpu storage ls"
 	raw, _ := expiry.(string)
 	if !gpuUTCExpiry.MatchString(raw) {
 		return
@@ -223,6 +223,22 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.retryAfter = resp.Header.Get("Retry-After")
 	}
 	route, _, _ := strings.Cut(path, "?")
+	if decodeErr == nil && (route == "/storage/rm" || route == "/storage/clean") && method == http.MethodPost {
+		switch {
+		case err.Status == http.StatusConflict && wire.Error == "storage_file_protected":
+			err.Message = "file protected. Check nan gpu storage ls for the reason"
+			return err
+		case err.Status == http.StatusConflict && wire.Error == "storage_selection_changed":
+			err.Message = "the selection changed. Review a new preview before confirming"
+			return err
+		case err.Status == http.StatusBadRequest && wire.Error == "invalid_storage_request":
+			err.Message = "invalid storage request. Check the file ID and preview again without --confirm"
+			return err
+		case err.Status == http.StatusNotFound && wire.Error == "not_found":
+			err.Message = "file unavailable. Check nan gpu storage ls for current file IDs"
+			return err
+		}
+	}
 	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
 		number, _ := wire.MinMinutes.(json.Number)
 		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {

@@ -50,6 +50,9 @@ func TestGPUUploadDiagnostics(t *testing.T) {
 			if strings.Contains(diag, "new_hourly") || strings.Contains(diag, "new_max") || tc.next == "" && strings.Contains(human, "2026-") {
 				t.Errorf("unexpected details in %s", diag)
 			}
+			if tc.reason != "" {
+				wantAll(t, "quota guidance", human, "nan gpu storage status", "nan gpu storage ls")
+			}
 			if tc.reason == "dataset_limit" {
 				wantAll(t, "input limits", human, "24 shared slots of 512 MiB or 64 unexpired inputs",
 					"dataset or program uses one slot", "Machine projects", "declared size", "up to one slot",

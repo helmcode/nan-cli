@@ -1565,6 +1565,21 @@ nan gpu jobs quote finetune owner/model --revision COMMIT_SHA \
 `--revision` applies only to new `finetune` jobs. On `revision_mismatch`,
 stop and check the commit. Resume keeps the original revision.
 
+### Reclaim GPU storage
+
+Use CLI 0.2.51 or newer to inspect shared job and Machine storage. These commands show metadata or preview a selection without deleting anything.
+
+```sh
+nan gpu storage status
+nan gpu storage ls --json
+nan gpu storage rm FILE_ID --dry-run
+nan gpu storage clean --dry-run --json
+```
+
+Check available bytes, reserved results, input slots and file limits separately. Use the file ID from `ls`. A job ID identifies a rental and can have several files. Bulk cleanup selects eligible results and inputs used by finished jobs across the account. It skips checkpoints and unused uploads. Active workloads, unexpired unused quotes, active plans, recovery dependencies and incomplete uploads protect files.
+
+Save anything you need first. Removing a checkpoint individually can prevent recovery. After reviewing the exact files and total bytes, repeat the same `rm FILE_ID` or `clean` command with `--confirm TOKEN` using the preview's `confirmation` value in place of `TOKEN`. Omit `--dry-run` when confirming. Deletion is irreversible. It frees quota immediately and purges the stored objects in the background. Job history stays available. If the selection changes, preview again. If the outcome is uncertain, check `ls` before taking any further action and never retry automatically.
+
 ### Managed jobs
 
 ```bash
