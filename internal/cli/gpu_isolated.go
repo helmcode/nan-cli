@@ -36,6 +36,7 @@ const (
 	gpuIsolatedDisclosure        = "Upload only non-sensitive inputs. Infrastructure may be inferred; NaN enforces cleanup but cannot guarantee physical sanitization. There is no physical erasure guarantee."
 	gpuIsolatedPriceDisclosure   = "The maximum covers startup (up to 45 min), the 5 min service window and up to 120 s for release. Billing is metered until release is confirmed."
 	gpuIsolatedReleaseDisclosure = "A status of stopped or failed means release is verified and billing has ended."
+	gpuIsolatedBudgetHint        = "Do not repeat the purchase. Check nan gpu jobs isolated list and nan gpu budget show PROGRAM_ID using the root program_id or the original job ID."
 	gpuIsolatedStartHint         = "start outcome unknown. Check nan gpu jobs isolated list before retrying or requesting a new quote"
 )
 
@@ -92,6 +93,7 @@ type gpuIsolatedJob struct {
 	ReplacementID     string  `json:"replacement_id,omitempty"`
 	HourlyMicros      int64   `json:"hourly_micros,omitempty"`
 	FirstWindowMicros int64   `json:"first_window_micros,omitempty"`
+	MaxTotalMicros    int64   `json:"max_total_micros,omitempty"`
 	FundedUntil       string  `json:"funded_until,omitempty"`
 	ID                string  `json:"id"`
 	QuoteID           string  `json:"quote_id"`
@@ -126,8 +128,12 @@ func gpuIsolatedError(err error) error {
 	return err
 }
 
-func gpuIsolatedStartUnknown(err error) error {
-	return gpuProblem("start_outcome_unknown", gpuIsolatedStartHint, fmt.Errorf("%s. %w", gpuIsolatedStartHint, err))
+func (req gpuIsolatedStartRequest) unknown(err error) error {
+	hint := gpuIsolatedStartHint
+	if req.MaxTotal > 0 {
+		hint = "start outcome unknown. Billing may continue without the requested cap. " + gpuIsolatedBudgetHint
+	}
+	return gpuProblem("start_outcome_unknown", hint, fmt.Errorf("%s. %w", hint, err))
 }
 
 func (g gpuCommands) jobIsolated() *cobra.Command {
@@ -432,20 +438,31 @@ func (g gpuCommands) isolatedStart() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var job gpuIsolatedJob
-		err = a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedStartPath, request, &job)
+		var raw json.RawMessage
+		err = a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedStartPath, request, &raw)
 		if err != nil {
 			if errors.Is(err, api.ErrInvalidGPUResponse) || gpuOutcomeUnknown(err) {
-				return gpuIsolatedStartUnknown(err)
+				return request.unknown(err)
+			}
+			var remote *api.Error
+			if request.MaxTotal > 0 && errors.As(err, &remote) && remote.Status == http.StatusConflict && remote.GPUCode == "budget_conflict" {
+				return &api.Error{
+					Status: remote.Status, GPUCode: remote.GPUCode,
+					Message: "the requested cap conflicts with the original reservation or existing budget. " + gpuIsolatedBudgetHint,
+				}
 			}
 			return gpuIsolatedError(err)
 		}
+		var job gpuIsolatedJob
+		if !decodeGPUJSON(raw, &job, true, false) {
+			return request.unknown(api.ErrInvalidGPUResponse)
+		}
 		job, err = validateIsolatedJob(job)
 		if err != nil {
-			return gpuIsolatedStartUnknown(err)
+			return request.unknown(err)
 		}
 		if !request.confirmed(job) {
-			return gpuIsolatedStartUnknown(errors.New("start response does not match the quote or approved spending limits"))
+			return request.unknown(errors.New("start response does not match the quote or approved spending limits"))
 		}
 		if a.p.JSONMode() {
 			return a.p.JSON(job)
@@ -461,13 +478,16 @@ spending limit in EUR micros. It runs on one external disposable VM with one
 on-demand GPU in an isolated namespace. Without --mode the one-shot terms
 apply. ` + gpuIsolatedPriceDisclosure + `
 The one-shot job runs for at most 70 seconds with no network or SSH.
-Replaying the same quote is safe and does not start another paid job.
+If the outcome is uncertain, check nan gpu jobs isolated list and the
+program budget before taking any action. Do not retry the purchase.
+The same quote cannot create two jobs, but another start can buy a job
+if the first request never reached the server.
 Failed one-shot attempts never retry automatically.
 
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated start QUOTE_ID --max-micros APPROVED_MICROS --json
   nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
-  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --persistent-recovery --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD`
+  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --persistent-recovery --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD --max-total-micros APPROVED_TOTAL`
 	return cmd
 }
 
@@ -504,15 +524,29 @@ func isolatedJobLine(job gpuIsolatedJob) string {
 }
 
 func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
+	root := ""
+	switch {
+	case job.ProgramID != nil:
+		root = *job.ProgramID
+	case job.PreviousID == "":
+		root = job.ID
+	}
+	active := job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping"
+	if job.MaxTotalMicros > 0 {
+		p.Note("The lifetime cap includes startup, renewals, replacements and release. It cannot be raised or removed.")
+	}
+	if (active || job.MaxTotalMicros > 0) && job.FailureCode != "budget_limit" {
+		if root != "" {
+			p.Note("Check total spending with nan gpu budget show %s.", root)
+		} else {
+			p.Note("Check total spending with nan gpu budget show using the original job ID.")
+		}
+	}
 	if job.ReplacementID != "" {
 		p.Note("This rental has a replacement. Follow nan gpu jobs isolated get %s through the last job to check charges and release.", job.ReplacementID)
 		return
 	}
 	if job.FailureCode == "budget_limit" {
-		root := job.ID
-		if job.ProgramID != nil {
-			root = *job.ProgramID
-		}
 		budgetFailureNote(p, root)
 		return
 	}
@@ -535,15 +569,11 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		job.interruptedProgramNote(p)
 		return
 	}
-	if job.renews() && job.Status != "stopped" && job.Status != "failed" && job.Status != "stopping" {
-		p.Note("Renews every 15 minutes while credit lasts, with no total cap by default. End with nan gpu jobs isolated stop %s.", job.ID)
-		switch {
-		case job.ProgramID != nil:
-			p.Note("Check total spending with nan gpu budget show %s.", *job.ProgramID)
-		case job.PreviousID == "":
-			p.Note("Check total spending with nan gpu budget show %s.", job.ID)
-		default:
-			p.Note("Check total spending with nan gpu budget show using the original job ID.")
+	if active {
+		if job.MaxTotalMicros > 0 {
+			p.Note("Renews every 15 minutes while credit and the lifetime cap allow. End with nan gpu jobs isolated stop %s.", job.ID)
+		} else {
+			p.Note("Renews every 15 minutes while credit lasts, with no total cap by default. End with nan gpu jobs isolated stop %s.", job.ID)
 		}
 		switch {
 		case job.PersistentRecovery:

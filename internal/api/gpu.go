@@ -302,9 +302,9 @@ func gpuError(resp *http.Response, method, path string) error {
 	case "quote_type_mismatch":
 		err.Message = "use nan gpu jobs launch for a job quote or nan gpu launch for an inference quote. Use --continuous only with a continuous quote"
 	case "budget_conflict":
-		err.Message = "a limit must cover all charges and holds. It can only be set or lowered on a renewable service. Check nan gpu budget show ENDPOINT_ID"
+		err.Message = "a limit must cover charges and holds for lifetime limits or gross reservations for the selected UTC period. It can only be set or lowered on a renewable service. Check nan gpu budget show ENDPOINT_ID and the daily and monthly limits with --period"
 	case "budget_limit":
-		err.Message = "this reservation would exceed the service spending limit. Check nan gpu budget show ENDPOINT_ID"
+		err.Message = "this reservation would exceed the service spending limit. Check nan gpu budget show ENDPOINT_ID and the daily and monthly limits with --period"
 	case "invalid_budget":
 		err.Message = "check the service ID and use --max-eur between 0.000001 and 1000000 with --confirm"
 	case "plan_conflict":

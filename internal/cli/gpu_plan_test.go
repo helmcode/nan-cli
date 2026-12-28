@@ -343,3 +343,34 @@ func TestGPUPlanMissingJobSpec(t *testing.T) {
 		t.Errorf("missing job spec %q %v", out, err)
 	}
 }
+
+func TestGPUPlanProgressReceipt(t *testing.T) {
+	_, _, base := planFixture()
+	extended := strings.Replace(base, `"max_segments":3`, `"max_segments":11,"long_running":true,"retain_input":true`, 1)
+	const progress = `"furthest_step":7,"total_steps":20,"held_micros":300000`
+	inject := func(body, fields string) string { return strings.Replace(body, `"plan":{`, `"plan":{`+fields+",", 1) }
+	response := inject(extended, progress)
+	serve := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) }
+	out, err := runGPU(t, "session", serve, "jobs", "plan", "show", gpuID, "--json")
+	if err != nil || !sameGPUJSON(out, response) {
+		t.Fatal(out, err)
+	}
+	out, err = runGPU(t, "session", serve, "jobs", "plan", "show", gpuID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "plan progress", out, "7/20", "reported", "0,3 €", "held", "checkpoint")
+	for _, bad := range []string{
+		inject(base, progress),
+		inject(extended, `"held_micros":5`),
+		inject(extended, strings.Replace(progress, "300000", "-1", 1)),
+		inject(extended, strings.Replace(progress, "300000", "40000000", 1)),
+		inject(extended, strings.Replace(progress, "7", "21", 1)),
+		inject(extended, strings.Replace(progress, "7", "-1", 1)),
+		inject(extended, strings.Replace(progress, "20", "0", 1)),
+		inject(extended, strings.Replace(progress, "20", "10001", 1)),
+	} {
+		_, d := gpuRefusal(t, "jobs plan show "+gpuID, 200, bad)
+		wantAll(t, "invalid progress", d, "invalid_plan")
+	}
+}
