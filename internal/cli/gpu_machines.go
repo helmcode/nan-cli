@@ -25,9 +25,12 @@ const (
 	machineRuntime        = "pytorch-v1"
 	machineBlenderRuntime = "blender-4.5-v1"
 	machineUnrealRuntime  = "unreal-linux-v1"
+	machineEditorRuntime  = "unreal-editor-linux-v1"
 	machineLargeStorage   = "large-v1"
 	machineMediumStorage  = "medium-v1"
 	machineExtraReserve   = 180 + 30 + 60
+	editorExtraReserve    = 180 + 30 + 3600
+	editorMinMinutes      = (6516 + 8 + editorExtraReserve + 59) / 60
 	machineMaxBytes       = 512 << 20
 	machineMaxCheckpoint  = 128 << 20
 	machineWarning        = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
@@ -87,7 +90,17 @@ func (s *machineStorageProfile) valid(maxMinutes int) bool {
 	return true
 }
 
+// Keep the editor out of the v1 runtime arrays. Older clients cap them at
+// three entries and would reject even ordinary Machine operations.
+type machineEditorProfile struct {
+	Runtime string `json:"runtime"`
+	Storage string `json:"storage"`
+	SHA256  string `json:"sha256"`
+	Bytes   int64  `json:"bytes"`
+}
+
 type machineCapabilities struct {
+	Editor           *machineEditorProfile  `json:"unreal_editor,omitempty"`
 	MaxActiveRentals *int                   `json:"max_active_rentals,omitempty"`
 	MediumStorage    *machineStorageProfile `json:"medium_storage,omitempty"`
 	LargeStorage     *machineStorageProfile `json:"large_storage,omitempty"`
@@ -133,6 +146,7 @@ type machineRun struct {
 }
 
 type machineQuote struct {
+	EditorSHA256      string `json:"editor_sha256,omitempty"`
 	Storage           string `json:"storage,omitempty"`
 	QuoteID           string `json:"quote_id"`
 	Runtime           string `json:"runtime"`
@@ -268,6 +282,9 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 			return caps, machineInvalid()
 		}
 	}
+	if e := caps.Editor; e != nil && (!*caps.Available || caps.MaxMinutes < editorMinMinutes || e.Runtime != machineEditorRuntime || e.Storage != machineLargeStorage || !gpuIsolatedSHA.MatchString(e.SHA256) || e.Bytes <= 0 || e.Bytes > 48<<30 || caps.LargeStorage == nil || !slices.Contains(caps.LargeStorage.Runtimes, machineUnrealRuntime)) {
+		return caps, machineInvalid()
+	}
 	return caps, nil
 }
 
@@ -321,6 +338,10 @@ without an interactive editor.
 				a.p.Note("unreal-linux-v1 requires an explicit storage profile and your own packaged Linux build. No interactive editor.")
 			}
 		}
+		if e := v.Editor; e != nil {
+			a.p.Line(fmt.Sprintf("Private Linux UE 5.9 Editor for offscreen Movie Render Queue (%s). Use --runtime %s --storage %s --editor-sha256 %s", machineBytes(e.Bytes), e.Runtime, e.Storage, e.SHA256))
+			a.p.Note("External GPU hosts can read your licensed engine and project. Only submit material you are authorized to share.")
+		}
 		a.p.Note("Availability does not guarantee capacity. %s", machineWarning)
 		return nil
 	})
@@ -367,11 +388,12 @@ func (q machineQuote) validHold() bool {
 func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 	var runtime string
 	var req struct {
-		Storage   string `json:"storage,omitempty"`
-		Runtime   string `json:"runtime,omitempty"`
-		ProjectID string `json:"project_id"`
-		Minutes   int    `json:"minutes"`
-		ResumeID  string `json:"resume_id,omitempty"`
+		EditorSHA256 string `json:"editor_sha256,omitempty"`
+		Storage      string `json:"storage,omitempty"`
+		Runtime      string `json:"runtime,omitempty"`
+		ProjectID    string `json:"project_id"`
+		Minutes      int    `json:"minutes"`
+		ResumeID     string `json:"resume_id,omitempty"`
 	}
 	cmd := g.command("quote PROJECT_ID", "Price a new rental without reserving funds", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if req.Minutes < 15 || req.Minutes > 480 {
@@ -380,11 +402,21 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		if c.Flags().Changed("resume") && !validGPUID(req.ResumeID) {
 			return gpuInvalid("--resume requires a previous machine ID")
 		}
-		if runtime != machineRuntime && runtime != machineBlenderRuntime && runtime != machineUnrealRuntime {
-			return gpuInvalid("--runtime must be pytorch-v1, blender-4.5-v1 or unreal-linux-v1")
+		if runtime != machineRuntime && runtime != machineBlenderRuntime && runtime != machineUnrealRuntime && runtime != machineEditorRuntime {
+			return gpuInvalid("--runtime must be pytorch-v1, blender-4.5-v1, unreal-linux-v1 or unreal-editor-linux-v1")
 		}
 		if err := validateMachineStorage(c, req.Storage); err != nil {
 			return err
+		}
+		if runtime == machineEditorRuntime {
+			if req.Minutes < editorMinMinutes {
+				return gpuInvalid(fmt.Sprintf("editor jobs need at least --minutes %d including extraction and collection. Larger projects may require more time", editorMinMinutes))
+			}
+			if req.Storage != machineLargeStorage || !gpuIsolatedSHA.MatchString(req.EditorSHA256) {
+				return gpuInvalid("unreal-editor-linux-v1 requires --storage large-v1 and --editor-sha256 with the SHA-256 of your licensed Linux editor ZIP")
+			}
+		} else if c.Flags().Changed("editor-sha256") {
+			return gpuInvalid("--editor-sha256 requires --runtime unreal-editor-linux-v1")
 		}
 		if runtime == machineUnrealRuntime && req.Storage == "" {
 			return gpuInvalid("unreal-linux-v1 requires --storage medium-v1 or --storage large-v1")
@@ -399,7 +431,11 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			if req.Storage == machineMediumStorage {
 				profile = caps.MediumStorage
 			}
-			if !*caps.Available || profile == nil || !slices.Contains(profile.Runtimes, runtime) {
+			if runtime == machineEditorRuntime {
+				if caps.Editor == nil || caps.Editor.SHA256 != req.EditorSHA256 {
+					return gpuProblem("editor_unavailable", "private editor not configured or ZIP digest mismatch. Check nan gpu machines capabilities", nil)
+				}
+			} else if !*caps.Available || profile == nil || !slices.Contains(profile.Runtimes, runtime) {
 				return gpuProblem("storage_unavailable", req.Storage+" is unavailable for this runtime. Check nan gpu machines capabilities", nil)
 			}
 			if req.Minutes > caps.MaxMinutes {
@@ -426,9 +462,13 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			if req.ResumeID != "" {
 				minParts++
 			}
-			collectionOK = q.CollectionSeconds == profile.CollectionSeconds && req.Minutes*60 >= profile.CollectionSeconds+minParts*8+machineExtraReserve
+			reserve := machineExtraReserve
+			if runtime == machineEditorRuntime {
+				reserve = editorExtraReserve
+			}
+			collectionOK = q.CollectionSeconds == profile.CollectionSeconds && req.Minutes*60 >= profile.CollectionSeconds+minParts*8+reserve
 		}
-		if !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		if q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
@@ -440,6 +480,10 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			a.p.Line("Storage: " + q.Storage)
 		}
 		a.p.Line(fmt.Sprintf("Project SHA-256 %s", q.SHA256))
+		if q.EditorSHA256 != "" {
+			a.p.Line("Private UE 5.9 Linux ZIP SHA-256 " + q.EditorSHA256)
+			a.p.Note("The external GPU host can read the engine and the project. Engine download and shader setup consume rental time. Only proceed for a trusted project with the necessary rights.")
+		}
 		if q.CheckpointSHA256 != "" {
 			a.p.Line(fmt.Sprintf("Checkpoint SHA-256 %s", q.CheckpointSHA256))
 		}
@@ -456,7 +500,8 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		return nil
 	})
 	cmd.Flags().StringVar(&req.Storage, "storage", "", "opt into medium-v1 or large-v1 from capabilities. Use the same profile with --resume")
-	cmd.Flags().StringVar(&runtime, "runtime", machineRuntime, "execution environment from capabilities (pytorch-v1, blender-4.5-v1 or unreal-linux-v1). Unreal requires --storage medium-v1 or --storage large-v1. Repeat with --resume")
+	cmd.Flags().StringVar(&req.EditorSHA256, "editor-sha256", "", "SHA-256 of your private UE 5.9 Linux ZIP, required for unreal-editor-linux-v1")
+	cmd.Flags().StringVar(&runtime, "runtime", machineRuntime, "execution environment from capabilities (pytorch-v1, blender-4.5-v1, unreal-linux-v1 or unreal-editor-linux-v1). Packaged Unreal requires medium-v1 or large-v1. Editor requires large-v1. Repeat with --resume")
 	cmd.Flags().IntVar(&req.Minutes, "minutes", 0, "required service window including transfers and collection (15 to 480)")
 	cmd.Flags().StringVar(&req.ResumeID, "resume", "", "use a verified checkpoint from a stopped or failed machine with the same project digest")
 	return cmd

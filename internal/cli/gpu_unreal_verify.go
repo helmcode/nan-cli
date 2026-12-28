@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"image"
+	"image/draw"
 	"image/png"
 	"io"
 	"os"
@@ -125,6 +127,7 @@ type unrealReceipt struct {
 
 func (g gpuCommands) unrealVerify() *cobra.Command {
 	var plan string
+	var distinct bool
 	c := &cobra.Command{
 		Use: "verify CAPTURE.zip", Short: "Check an Unreal render batch offline without extracting files",
 		Long: `Verify the version 1 manifest, frame range, SHA-256 digests and decoded
@@ -139,7 +142,7 @@ intended scene. The CLI never prints project logs or extracts files.`,
 			if c.Flags().Changed("plan") && !gpuIsolatedSHA.MatchString(plan) {
 				return gpuInvalid("use the lowercase 64-character plan digest from unreal pack")
 			}
-			m, err := verifyUnreal(c.Context(), args[0], plan)
+			m, err := verifyUnreal(c.Context(), args[0], plan, distinct)
 			if err != nil {
 				return err
 			}
@@ -160,6 +163,7 @@ intended scene. The CLI never prints project logs or extracts files.`,
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&distinct, "distinct", false, "Reject duplicate decoded RGBA8 frames within this batch")
 	c.Flags().StringVar(&plan, "plan", "", "Expected plan SHA-256 returned by unreal pack")
 	return c
 }
@@ -168,7 +172,7 @@ func invalidUnrealCapture() error {
 	return gpuProblem("invalid_capture", "use a complete version 1 Unreal capture ZIP with matching PNG frames and hashes", nil)
 }
 
-func verifyUnreal(ctx context.Context, path, plan string) (unrealReceipt, error) {
+func verifyUnreal(ctx context.Context, path, plan string, distinct bool) (unrealReceipt, error) {
 	var m unrealReceipt
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
@@ -214,6 +218,7 @@ func verifyUnreal(ctx context.Context, path, plan string) (unrealReceipt, error)
 	if len(files) != len(m.Frames) {
 		return m, invalidUnrealCapture()
 	}
+	seen := make(map[[sha256.Size]byte]bool)
 	for i, want := range m.Frames {
 		if ctx.Err() != nil {
 			return m, ctx.Err()
@@ -231,8 +236,19 @@ func verifyUnreal(ctx context.Context, path, plan string) (unrealReceipt, error)
 			return m, invalidUnrealCapture()
 		}
 		reader := bytes.NewReader(data)
-		if _, e = png.Decode(reader); e != nil || reader.Len() != 0 {
+		frame, e := png.Decode(reader)
+		if e != nil || reader.Len() != 0 {
 			return m, invalidUnrealCapture()
+		}
+		if distinct {
+			// Compare visible pixels independently of PNG metadata and filters.
+			pixels := image.NewRGBA(frame.Bounds())
+			draw.Draw(pixels, pixels.Bounds(), frame, frame.Bounds().Min, draw.Src)
+			digest := sha256.Sum256(pixels.Pix)
+			if seen[digest] {
+				return m, gpuProblem("duplicate_frame", "repeated decoded frame in batch. Omit --distinct for intentional holds", nil)
+			}
+			seen[digest] = true
 		}
 	}
 	return m, nil
