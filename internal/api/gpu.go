@@ -136,7 +136,7 @@ var machineHints = map[string]string{
 	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
 	"capacity_busy":         "isolated GPU capacity is busy. Check existing machines before requesting a fresh quote",
 	"isolation_unavailable": "hosted machines unavailable. Check nan gpu machines capabilities",
-	"endpoint_limit":        "check nan gpu machines list and nan gpu jobs isolated list. Only one isolated rental may be active",
+	"endpoint_limit":        "shared rental limit reached. Check nan gpu machines list, nan gpu jobs isolated list, nan gpu jobs ls and nan gpu status. Wait for a rental to finish before retrying",
 	"job_input_changed":     "verify the project and checkpoint belong to the same project digest and have more than the longer of three hours or the requested duration plus one hour left",
 	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
 	"invalid_part":          "check the project ID and uploaded byte count",

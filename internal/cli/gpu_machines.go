@@ -88,18 +88,19 @@ func (s *machineStorageProfile) valid(maxMinutes int) bool {
 }
 
 type machineCapabilities struct {
-	MediumStorage   *machineStorageProfile `json:"medium_storage,omitempty"`
-	LargeStorage    *machineStorageProfile `json:"large_storage,omitempty"`
-	Version         int                    `json:"version"`
-	Available       *bool                  `json:"available"`
-	Runtime         string                 `json:"runtime"`
-	Runtimes        []string               `json:"runtimes,omitempty"`
-	MinMinutes      int                    `json:"min_minutes"`
-	MaxMinutes      int                    `json:"max_minutes"`
-	PartBytes       int                    `json:"part_bytes"`
-	ProjectBytes    int                    `json:"project_bytes"`
-	OutputBytes     int                    `json:"output_bytes"`
-	CheckpointBytes int                    `json:"checkpoint_bytes"`
+	MaxActiveRentals *int                   `json:"max_active_rentals,omitempty"`
+	MediumStorage    *machineStorageProfile `json:"medium_storage,omitempty"`
+	LargeStorage     *machineStorageProfile `json:"large_storage,omitempty"`
+	Version          int                    `json:"version"`
+	Available        *bool                  `json:"available"`
+	Runtime          string                 `json:"runtime"`
+	Runtimes         []string               `json:"runtimes,omitempty"`
+	MinMinutes       int                    `json:"min_minutes"`
+	MaxMinutes       int                    `json:"max_minutes"`
+	PartBytes        int                    `json:"part_bytes"`
+	ProjectBytes     int                    `json:"project_bytes"`
+	OutputBytes      int                    `json:"output_bytes"`
+	CheckpointBytes  int                    `json:"checkpoint_bytes"`
 }
 
 type machineFile struct {
@@ -253,6 +254,7 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 		caps.LargeStorage = nil
 	}
 	if caps.Version != 1 || caps.Available == nil || caps.Runtime != machineRuntime ||
+		(caps.MaxActiveRentals != nil && *caps.MaxActiveRentals < 1) ||
 		caps.MinMinutes != 15 || (caps.MaxMinutes != 120 && caps.MaxMinutes != 480) ||
 		caps.PartBytes != api.GPUChunkSize || caps.ProjectBytes != machineMaxBytes ||
 		caps.OutputBytes != machineMaxBytes || caps.CheckpointBytes != machineMaxCheckpoint ||
@@ -301,6 +303,9 @@ without an interactive editor.
 			return a.p.JSON(v)
 		}
 		a.p.Line(fmt.Sprintf("GPU Machines available: %t  %s  %d to %d min", *v.Available, v.Runtime, v.MinMinutes, v.MaxMinutes))
+		if *v.Available && v.MaxActiveRentals != nil {
+			a.p.Line(fmt.Sprintf("Active rental limit of %d across machines, endpoints and jobs. Rentals still count while stopping.", *v.MaxActiveRentals))
+		}
 		if *v.Available && len(v.Runtimes) > 1 {
 			a.p.Line("Available runtimes for quote --runtime: " + strings.Join(v.Runtimes, ", "))
 		}

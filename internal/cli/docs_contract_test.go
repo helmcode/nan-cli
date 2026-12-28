@@ -87,7 +87,7 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"any agent", "nan-gpu", "nan gpu machines capabilities --json",
+		"any agent", "nan-gpu", "nan gpu machines capabilities --json", "max_active_rentals", "stopping",
 		"available=true", "available=false", "examples/test_gpu_machine.py",
 		"--sha256 REVIEWED_SHA256 --accept-external", "complete=true",
 		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
