@@ -69,7 +69,11 @@ func pairOptions(t *testing.T) compareOptions {
 }
 
 func pairReply(i int, model string) *http.Response {
-	response := cmpReply(model, "yes", "stop")
+	return pairReplyWithAnswer(i, model, "yes")
+}
+
+func pairReplyWithAnswer(i int, model, answer string) *http.Response {
+	response := cmpReply(model, answer, "stop")
 	h := response.Header
 	h.Set("X-NaN-Model-Revision", pairBaseRevision)
 	h.Set("X-NaN-Engine", "vllm")

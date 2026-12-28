@@ -14,7 +14,10 @@ import (
 )
 
 func TestCompareContinueSingleRental(t *testing.T) {
-	o := pairOptions(t)
+	// A short answer such as "yes" can occur by chance in the Base64 MAC.
+	const answer = "private test answer"
+	o := cmpSetup(t, strings.ReplaceAll(pairCases, `"yes"`, `"`+answer+`"`))
+	o.Base, o.Variant, o.Paired = "", "", cmpBase
 	o.Checkpoint = filepath.Join(t.TempDir(), "state")
 	o.Batch = 1
 	n := 0
@@ -34,7 +37,7 @@ func TestCompareContinueSingleRental(t *testing.T) {
 		if n%2 == 1 {
 			model += ":base"
 		}
-		return pairReply(n, model), nil
+		return pairReplyWithAnswer(n, model, answer), nil
 	}
 	out, err := cmpRun(t, o, rt)
 	var first compareSummary
@@ -47,7 +50,7 @@ func TestCompareContinueSingleRental(t *testing.T) {
 	}
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join(o.Checkpoint, e.Name()))
-		if err != nil || bytes.Contains(raw, []byte("test question")) || bytes.Contains(raw, []byte("ngpu_")) || bytes.Contains(raw, []byte("yes")) {
+		if err != nil || bytes.Contains(raw, []byte("test question")) || bytes.Contains(raw, []byte("ngpu_")) || bytes.Contains(raw, []byte(answer)) {
 			t.Fatal("leak")
 		}
 	}
