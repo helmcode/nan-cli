@@ -22,7 +22,8 @@ func TestGPUUploadDiagnostics(t *testing.T) {
 		sent, date         string
 		reason, next, hint string
 	}{
-		{"datasets", upload, 409, `"dataset_limit"`, `"` + expiry + `"`, "dataset_limit", expiry, "24 unexpired inputs"},
+		{"datasets", upload, 409, `"dataset_limit"`, `"` + expiry + `"`, "dataset_limit", expiry, "24 shared slots"},
+		{"datasets without expiry", upload + " --json", 409, `"dataset_limit"`, `null`, "dataset_limit", "", "64 unexpired inputs"},
 		{"uploads", upload + " --json", 409, `"upload_limit"`, `null`, "upload_limit", "", "8 incomplete uploads"},
 		{"files", upload, 409, `"file_limit"`, `"2026-12-29T19:02:03+00:00"`, "file_limit", "2026-12-29T19:02:03Z", "file limit"},
 		{"bytes", upload, 409, `"storage_limit"`, `"private"`, "storage_limit", "", "128 GiB"},
@@ -48,6 +49,11 @@ func TestGPUUploadDiagnostics(t *testing.T) {
 			}
 			if strings.Contains(diag, "new_hourly") || strings.Contains(diag, "new_max") || tc.next == "" && strings.Contains(human, "2026-") {
 				t.Errorf("unexpected details in %s", diag)
+			}
+			if tc.reason == "dataset_limit" {
+				wantAll(t, "input limits", human, "24 shared slots of 512 MiB or 64 unexpired inputs",
+					"dataset or program uses one slot", "Machine projects", "declared size", "up to one slot",
+					"Wait for inputs to expire", "--data-id", "identical dataset", "more than three hours")
 			}
 			if tc.next != "" {
 				wantAll(t, "expiry hint", human, tc.next, "not guaranteed")
