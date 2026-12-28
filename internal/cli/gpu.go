@@ -44,7 +44,7 @@ results from stdout and errors from stderr. Check the exit code first.`,
 		return gpuQuery(c.Context(), a, "", nil)
 	})
 	status.Long = status.Short + ".\n\n" + continuousHelp
-	cmd.AddCommand(status, g.incidents(), g.budget(), g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines())
+	cmd.AddCommand(status, g.incidents(), g.budget(), g.engines(), g.compare(), g.comparisonCost(), g.keys(), g.model(false), g.model(true), g.launch(false), g.stop(false), g.jobs(), g.machines(), g.storage())
 	return cmd
 }
 
@@ -77,7 +77,7 @@ func (g gpuCommands) command(use, short string, validate cobra.PositionalArgs, r
 		// Let a cancelled download remove its temporary file and an interrupted
 		// launch explain how to check for a billable allocation.
 		switch c.Name() {
-		case "launch", "set", "download", "create", "publish", "enable", "cancel", "start", "output", "logs", "checkpoint", "upload", "wait", "stop", "request":
+		case "rm", "clean", "launch", "set", "download", "create", "publish", "enable", "cancel", "start", "output", "logs", "checkpoint", "upload", "wait", "stop", "request":
 			ctx, cancel := signal.NotifyContext(c.Context(), os.Interrupt)
 			defer cancel()
 			c.SetContext(ctx)

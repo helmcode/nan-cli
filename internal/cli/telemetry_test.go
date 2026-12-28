@@ -53,6 +53,8 @@ func TestCommandNameIsThePathWithoutArguments(t *testing.T) {
 		{[]string{"runs", "show", "https://canary.example/x", "--json"}, "runs show"},
 		{[]string{"gpu", "jobs", "isolated", "logs", gpuID, "--out", "private"}, "gpu jobs isolated logs"},
 		{[]string{"gpu", "incidents", "--json"}, "gpu incidents"},
+		{[]string{"gpu", "storage", "rm", gpuID, "--confirm", storageToken}, "gpu storage rm"},
+		{[]string{"gpu", "storage", "clean", "--confirm", storageToken, "--json"}, "gpu storage clean"},
 		{[]string{"gpu", "budget", "show", gpuID, "--json"}, "gpu budget show"},
 		{[]string{"gpu", "budget", "set", gpuID, "--max-eur", "42", "--confirm"}, "gpu budget set"},
 		{[]string{"gpu", "jobs", "isolated", "request", gpuID, "--method", "GET", "--path", "/private", "--out", "private"}, "gpu jobs isolated request"},

@@ -19,6 +19,7 @@ var Commands = []string{
 	"config", "config get", "config get account", "config inspect", "config inspect account",
 	"config set", "config set account", "config unset", "config unset account",
 	"gpu", "gpu status", "gpu incidents", "gpu budget", "gpu budget show", "gpu budget set", "gpu engines", "gpu compare", "gpu comparison-cost", "gpu check", "gpu quote", "gpu launch", "gpu stop",
+	"gpu storage", "gpu storage status", "gpu storage ls", "gpu storage rm", "gpu storage clean",
 	"gpu keys", "gpu keys ls", "gpu keys create", "gpu keys revoke",
 	"gpu jobs", "gpu jobs capabilities", "gpu jobs check-image", "gpu jobs pull-image", "gpu jobs prepare-chat", "gpu jobs prepare-python", "gpu jobs prepare-hf", "gpu jobs plan", "gpu jobs plan show", "gpu jobs plan enable", "gpu jobs plan cancel", "gpu jobs tensor", "gpu jobs check-tensor", "gpu jobs upload", "gpu jobs import-hf", "gpu jobs check", "gpu jobs quote", "gpu jobs launch",
 	"gpu jobs ls", "gpu jobs show", "gpu jobs stop", "gpu jobs download", "gpu jobs publish",
