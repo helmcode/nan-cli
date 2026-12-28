@@ -27,11 +27,14 @@ import (
 //go:embed gpu_unreal_editor_pack.py
 var mrqLauncher string
 
+const mrqProjectPak = "DerivedDataCache/DDC.ddp"
+
 type mrqPlan struct {
-	TimeoutSeconds int64    `json:"timeout_seconds"`
-	Project        string   `json:"project"`
-	Arguments      []string `json:"arguments"`
-	Runtime        string   `json:"runtime"`
+	TimeoutSeconds int64         `json:"timeout_seconds"`
+	Project        string        `json:"project"`
+	Arguments      []string      `json:"arguments,omitempty"`
+	Shots          []mrqShotPlan `json:"shots,omitempty"`
+	Runtime        string        `json:"runtime"`
 	unrealSettings
 }
 
@@ -42,7 +45,7 @@ type mrqManifest struct {
 }
 
 func (g gpuCommands) unrealEditorPack() *cobra.Command {
-	var out string
+	var out, shotsPath, ddc string
 	var opts editorOptions
 	s := unrealSettings{Mode: "movie", Storage: machineLargeStorage}
 	c := &cobra.Command{
@@ -50,13 +53,24 @@ func (g gpuCommands) unrealEditorPack() *cobra.Command {
 		Long: `Pack a trusted UE 5.9 asset-only project on Linux or macOS. Include a
 descriptor with MovieRenderPipeline enabled, Config INIs and Content assets.
 Keep secrets out of the project. Scanning cannot find every credential.
-The editor, Plugins, C++ modules and caches are excluded. Nothing runs or
+The editor, Plugins and C++ modules are excluded. Caches are skipped by
+default. Use --ddc PATH only for a trusted private Linux ProjectPak at
+DerivedDataCache/DDC.ddp inside the project. Nothing runs or
 uploads here. Remote execution requires large-v1 and a private installation
 of your licensed Linux editor preconfigured by an operator for your account.
 Check unreal_editor in capabilities. The external host can read the engine
 and project and run project code.
 
---timeout limits editor runtime including shader compilation (45m by
+To reuse the installed editor and derived data cache in one rental, replace
+--map, --sequence, --preset and --frames with --shots FILE.json. Use 1-32
+shots, up to 4096 frames in total, with common --width, --height and --fps.
+Example file:
+{"shots":[{"map":"/Game/Hall","sequence":"/Game/Signal.Signal","preset":"/Game/Film.Film","frames":60},{"queue":"/Game/Queue.Queue","frames":12}]}
+Each editor invocation must produce one sequence numbered from zero.
+The result joins them in order. A failure discards the entire capture.
+Use --distinct only when all frames should differ across all shots.
+
+--timeout limits all editor runs together including shader compilation (45m by
 default, up to 6h). A 240-minute rental also covers staging and collection.
 The rental deadline can stop the job sooner. Allow time for both transfers.
 
@@ -71,7 +85,7 @@ To recover plan, rerun editor-pack on identical inputs with the same CLI
 and a fresh --out path. Verify the archive digest still matches.`,
 		Example:     `  nan gpu machines unreal editor-pack Hall.uproject --map /Game/Hall --sequence /Game/Signal.Signal --preset /Game/Film.Film --width 1280 --height 720 --frames 60 --fps 24 --out hall.tar --json`,
 		Annotations: map[string]string{"local-only": "true"}, Args: cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if runtime.GOOS == "windows" {
 				return gpuProblem("unsupported_platform", "pack projects on Linux or macOS", nil)
 			}
@@ -81,7 +95,27 @@ and a fresh --out path. Verify the archive digest still matches.`,
 			if opts.timeout < time.Second || opts.timeout > 6*time.Hour || opts.timeout%time.Second != 0 {
 				return gpuInvalid("use --timeout between 1s and 6h in whole seconds")
 			}
-			if !editorPackage.MatchString(opts.level) || !editorObject(opts.sequence) || !editorObject(opts.preset) {
+			includeDDC := cmd.Flags().Changed("ddc")
+			if includeDDC {
+				expected, err := filepath.Abs(filepath.Join(filepath.Dir(args[0]), mrqProjectPak))
+				path, pathErr := filepath.Abs(ddc)
+				if err != nil || pathErr != nil || path != expected || filepath.Clean(ddc) != ddc {
+					return gpuInvalid("--ddc must point to the project's DerivedDataCache/DDC.ddp")
+				}
+			}
+			var shots []mrqShotInput
+			if cmd.Flags().Changed("shots") {
+				for _, name := range []string{"map", "sequence", "preset", "frames"} {
+					if cmd.Flags().Changed(name) {
+						return gpuInvalid("--shots replaces --map, --sequence, --preset and --frames")
+					}
+				}
+				var err error
+				shots, s.Total, err = readMRQShots(shotsPath)
+				if err != nil {
+					return err
+				}
+			} else if !editorPackage.MatchString(opts.level) || !editorObject(opts.sequence) || !editorObject(opts.preset) {
 				return gpuInvalid("provide --map /Game/Map, --sequence /Game/Sequence.Sequence and --preset /Game/Film.Film")
 			}
 			s.Batch = s.Total
@@ -91,7 +125,7 @@ and a fresh --out path. Verify the archive digest still matches.`,
 			var m mrqManifest
 			if err := gpuSave(out, func(f *os.File) error {
 				var err error
-				m, err = packMRQ(args[0], opts, s, f)
+				m, err = packMRQ(args[0], opts, shots, includeDDC, s, f)
 				return err
 			}); err != nil {
 				return err
@@ -111,6 +145,8 @@ and a fresh --out path. Verify the archive digest still matches.`,
 	}
 	f := c.Flags()
 	f.StringVar(&out, "out", "", "New private tar archive outside the project")
+	f.StringVar(&ddc, "ddc", "", "Include the project's private Linux DerivedDataCache/DDC.ddp file")
+	f.StringVar(&shotsPath, "shots", "", "Ordered JSON shot list, in place of --map, --sequence, --preset and --frames")
 	f.StringVar(&opts.level, "map", "", "Map package such as /Game/Hall")
 	f.StringVar(&opts.sequence, "sequence", "", "Level sequence such as /Game/Signal.Signal")
 	f.StringVar(&opts.preset, "preset", "", "Movie Render Queue preset such as /Game/Film.Film")
@@ -122,7 +158,7 @@ and a fresh --out path. Verify the archive digest still matches.`,
 	return c
 }
 
-func packMRQ(project string, opts editorOptions, s unrealSettings, dst *os.File) (mrqManifest, error) {
+func packMRQ(project string, opts editorOptions, shots []mrqShotInput, includeDDC bool, s unrealSettings, dst *os.File) (mrqManifest, error) {
 	var result mrqManifest
 	dir, base := filepath.Dir(project), filepath.Base(project)
 	if !machinePathSafe(base) || filepath.Ext(base) != ".uproject" || !machineName.MatchString(strings.TrimSuffix(base, ".uproject")) {
@@ -156,25 +192,50 @@ func packMRQ(project string, opts editorOptions, s unrealSettings, dst *os.File)
 	// Resolve package names with exact case even on macOS, where an
 	// ordinary Stat may find an asset that the Linux editor cannot load.
 	required := map[string]bool{base: true}
-	for name, ext := range map[string]string{opts.level: ".umap", opts.sequence: ".uasset", opts.preset: ".uasset"} {
-		pkg, _, _ := strings.Cut(name, ".")
-		required["Content/"+strings.TrimPrefix(pkg, "/Game/")+ext] = true
+	if includeDDC {
+		required[mrqProjectPak] = true
+	}
+	batch := len(shots) > 0
+	if !batch {
+		shots = []mrqShotInput{{options: opts, frames: s.Total}}
+	}
+	for _, shot := range shots {
+		o := shot.options
+		for _, name := range []string{o.level, o.sequence, o.preset, o.queue} {
+			if name == "" {
+				continue
+			}
+			pkg, _, object := strings.Cut(name, ".")
+			ext := ".umap"
+			if object {
+				ext = ".uasset"
+			}
+			required["Content/"+strings.TrimPrefix(pkg, "/Game/")+ext] = true
+		}
 	}
 	s.Build, err = snapshotMRQ(src, stage, base, required)
 	if err != nil {
 		return result, err
 	}
-	// Reuse the local planner's argument validation without probing an editor
-	// on the user's machine or forwarding either of the local paths.
-	opts.editor = filepath.Join(tmp, "UnrealEditor")
-	plan, err := opts.plan(filepath.Join(tmp, base))
-	if err != nil {
-		return result, err
-	}
 	s.Launcher = fmt.Sprintf("%x", sha256.Sum256([]byte(mrqLauncher)))
-	result.Settings = mrqPlan{
-		Project: base, Runtime: machineEditorRuntime, unrealSettings: s, TimeoutSeconds: plan.TimeoutSeconds,
-		Arguments: append(plan.Argv[2:], "-vulkan", "-nosound", "-DDC=(ProjectPak,InstalledEnginePak,Local)", "-stdout", "-FullStdOutLogOutput", "-NODEFAULTLOG"),
+	result.Settings = mrqPlan{Project: base, Runtime: machineEditorRuntime, unrealSettings: s, TimeoutSeconds: int64(opts.timeout / time.Second)}
+	// The local planner sees the same snapshot as the packer. Keep all local
+	// paths out of the hashed plan and translate only validated arguments.
+	for _, shot := range shots {
+		o := shot.options
+		o.timeout = opts.timeout
+		o.editor = filepath.Join(tmp, "UnrealEditor")
+		plan, err := o.plan(filepath.Join(tmp, base))
+		if err != nil {
+			return result, err
+		}
+		args := plan.Argv[2:]
+		args = append(args, "-vulkan", "-nosound", "-DDC=(ProjectPak,InstalledEnginePak,Local)", "-stdout", "-FullStdOutLogOutput", "-NODEFAULTLOG")
+		if batch {
+			result.Settings.Shots = append(result.Settings.Shots, mrqShotPlan{Arguments: args, Frames: shot.frames})
+		} else {
+			result.Settings.Arguments = args
+		}
 	}
 	data, err := json.Marshal(result.Settings)
 	if err != nil {
@@ -226,12 +287,13 @@ func mrqText(name string, data []byte) error {
 	return mrqInputError(name, "enable MovieRenderPipeline explicitly in the project descriptor")
 }
 
-// Copy only the selected descriptor, INIs and UE assets. Reject links and
-// unexpected file types inside the two user-controlled input directories.
+// Copy the descriptor, INIs, UE assets and optionally a single cache pack.
+// Never include other files from the local cache directory.
 func snapshotMRQ(src, stage *os.Root, base string, required map[string]bool) (string, error) {
 	hash := sha256.New()
 	var total int64
 	count := 0
+	includeDDC := required[mrqProjectPak]
 	err := fs.WalkDir(src.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return mrqInputError(name, "cannot read project entry")
@@ -243,7 +305,11 @@ func snapshotMRQ(src, stage *os.Root, base string, required map[string]bool) (st
 		if strings.EqualFold(top, "Plugins") || strings.EqualFold(top, "Source") {
 			return gpuInvalid("use an asset-only project without Source or project Plugins")
 		}
-		if top != base && top != "Content" && top != "Config" {
+		cacheEntry := includeDDC && (name == "DerivedDataCache" || name == mrqProjectPak)
+		if cacheEntry && d.IsDir() != (name == "DerivedDataCache") {
+			return mrqInputError(name, "expected a cache directory containing a regular DDC.ddp")
+		}
+		if top != base && top != "Content" && top != "Config" && !cacheEntry {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -327,7 +393,7 @@ func snapshotMRQ(src, stage *os.Root, base string, required map[string]bool) (st
 		return nil
 	})
 	if err == nil && len(required) != 0 {
-		return "", mrqInputError(slices.Sorted(maps.Keys(required))[0], "missing or empty file, check the exact case of the descriptor, map, sequence and preset")
+		return "", mrqInputError(slices.Sorted(maps.Keys(required))[0], "missing or empty file, check the exact case of the descriptor, map, sequence, preset, queue and optional cache")
 	}
 	return hex.EncodeToString(hash.Sum(nil)), err
 }

@@ -497,14 +497,33 @@ next rental. A stopped rental can contain diagnostics without any frames.
 
 #### Render an editable Unreal 5.9 project remotely
 
-Use CLI 0.2.47 or later. Remote Movie Render Queue requires a private installation of your licensed
+Use CLI 0.2.50 or later for this workflow. Remote Movie Render Queue
+requires a private installation of your licensed
 Unreal Engine 5.9 for Linux x86-64, preconfigured by an operator for your
 account. The CLI does not distribute the editor. Run
 `nan gpu machines capabilities --json` and check `unreal_editor` before
 uploading. Stop if it is missing or its `sha256` differs from the SHA-256
-of your original ZIP. The editor runs headlessly on an external host that
+of the exact ZIP staged for your account (original or reduced). The editor
+runs headlessly on an external host that
 can read both the editor and your project. Confirm permission to share both
 before proceeding. This workflow excludes desktop access and C++ builds.
+
+Optionally prepare a smaller private copy of your own Linux x86-64 UE 5.9
+archive on Linux or macOS. Allow enough disk space for a second ZIP.
+
+```bash
+umask 077
+nan gpu machines unreal editor-cache Linux_Unreal_Engine_5.9.0.zip \
+  --out editor-mrq.zip --json
+```
+
+This offline command copies compressed entries under `Engine/`, skipping
+`.debug` and `.sym` files and `.o` files under `Intermediate/Build`. Keep the
+original for development. The command checks the layout, editor header
+and version. Installation checks the copied files' CRCs. Use the **new**
+SHA-256 and size for private provisioning. This step neither uploads the
+engine nor grants access. Agree on a deletion deadline before staging.
+Reusing a private ZIP saves an upload. Each new VM still installs it.
 
 On Linux or macOS, prepare a trusted asset-only project with
 `MovieRenderPipeline` explicitly enabled. Set your map, camera cuts,
@@ -566,6 +585,56 @@ rental can return a diagnostic ZIP with `captured: false` and a short
 `engine.log` instead of frames. On failure the launcher checks the last
 64 KiB of console output for known issues and returns only predefined
 hints. It discards the raw output. Review the diagnostic before retrying.
+
+#### Render several Unreal shots in one rental
+
+With CLI 0.2.50 or later, use `--shots shots.json` in place of
+`--map`, `--sequence`, `--preset` and `--frames`. List 1–32 shots from the
+same project in playback order. Each entry supplies its expected frame
+count and either a map, sequence and preset or a saved Movie Render Queue.
+For example, save this as `shots.json` (maximum 64 KiB).
+
+```json
+{
+  "shots": [
+    {"map":"/Game/Hall","sequence":"/Game/Signal.Signal","preset":"/Game/Film.Film","frames":60},
+    {"queue":"/Game/Detail.Detail","frames":24}
+  ]
+}
+```
+
+```bash
+umask 077
+nan gpu machines unreal editor-pack SignalLab/SignalLab.uproject \
+  --shots shots.json --width 1280 --height 720 --fps 24 --timeout 90m \
+  --out shots.tar --json > shots-plan.json
+```
+
+Use the same upload, quote and verification steps as for a single shot.
+The plan binds the order, arguments and frame counts. Each entry starts a
+new editor process with the same installed engine and local derived data
+cache (DDC). This can avoid repeating shader compilation within the rental.
+Each invocation must produce one PNG sequence starting at zero under
+`Saved/Renders`, with the same dimensions and frame rate. The launcher
+keeps earlier renders separate and joins the frames into one continuous
+sequence, numbered 0–83 in this example. The entire batch shares the
+timeout, 4,096-frame ceiling and 4 GiB output budget. Use smaller batches
+when retrying all shots would be expensive. A failed shot discards the
+whole capture. A diagnostic ZIP, when available, identifies the shot.
+
+Each shot must contain distinct PNGs. Verification with `--distinct`
+checks decoded pixels across the entire capture. If you deliberately
+repeat a shot, omit that flag and inspect the frames of each shot separately.
+For a successful capture, `engine.log` reports editor runtime per shot and
+installation time when provided by the host. Treat these as diagnostics,
+not billing records.
+
+If you already have a trusted private Linux UE 5.9 ProjectPak, add
+`--ddc SignalLab/DerivedDataCache/DDC.ddp` to either packing command.
+Only that exact project-relative cache location is supported. Use a
+regular file without links. The CLI skips caches by default. It neither
+creates the pack nor checks engine compatibility. Its contents can expose
+private assets to the host and count toward the 4 GiB project limit.
 
 #### Upload and price the project
 

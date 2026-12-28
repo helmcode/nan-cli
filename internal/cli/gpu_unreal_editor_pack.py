@@ -1,4 +1,4 @@
-"""One private Movie Render Queue pass. Run only inside a GPU Machine."""
+"""Private Movie Render Queue shots. Run only inside a GPU Machine."""
 
 import hashlib
 import json
@@ -10,6 +10,7 @@ import signal
 import stat
 import struct
 import subprocess
+import tempfile
 import time
 import zipfile
 import zlib
@@ -56,7 +57,7 @@ def png(data, width, height):
     raise CaptureError(bad)
 
 
-def collect(folder, cfg, plan, target):
+def collect(folder, cfg, count, archive, hashes, budget):
     check(folder.is_dir() and not folder.is_symlink() and not folder.parent.is_symlink(),
           "Missing output. Save PNG frames in {project_dir}/Saved/Renders.")
     files = {}
@@ -67,33 +68,28 @@ def collect(folder, cfg, plan, target):
         index = int(match[2])
         if prefix is None:
             prefix = match[1]
-        check(prefix == match[1] and index < cfg["total"] and index not in files,
+        check(prefix == match[1] and index < count and index not in files,
               "Expected one PNG sequence numbered consecutively from zero.")
         files[index] = path
-    check(len(files) == cfg["total"], "Frame count differs from --frames.")
-    result = {k: cfg[k] for k in ("mode", "width", "height", "fps", "total")}
-    result.update(version=1, captured=True, plan=plan, start=0, next=cfg["total"], frames=[])
+    check(len(files) == count, "Frame count differs from the declared count.")
     unique = set()
-    budget = (4 << 30) - (2 << 20)
-    with zipfile.ZipFile(target, "x") as archive:
-        for index in range(cfg["total"]):
-            path = files[index]
-            info = path.lstat()
-            check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                  and 0 < info.st_size <= min(40 << 20, budget),
-                  "Missing, linked or oversized PNG. Reduce the frame count or resolution.")
-            with path.open("rb") as frame:
-                data = frame.read(info.st_size + 1)
-            check(len(data) == info.st_size, "Frame changed during collection.")
-            budget -= len(data)
-            png(data, cfg["width"], cfg["height"])
-            digest = hashlib.sha256(data).hexdigest()
-            check(digest not in unique, "Repeated frame. Check the sequence and camera cuts.")
-            unique.add(digest)
-            result["frames"].append(digest)
-            archive.writestr(f"frames/{index:08d}.png", data)
-        archive.writestr("engine.log", "Validated PNG frames. FPS comes from the declared plan.\n")
-        archive.writestr("result.json", json.dumps(result))
+    for index in range(count):
+        path = files[index]
+        info = path.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+              and 0 < info.st_size <= min(40 << 20, budget),
+              "Missing, linked or oversized PNG. Reduce the frame count or resolution.")
+        with path.open("rb") as frame:
+            data = frame.read(info.st_size + 1)
+        check(len(data) == info.st_size, "Frame changed during collection.")
+        budget -= len(data)
+        png(data, cfg["width"], cfg["height"])
+        digest = hashlib.sha256(data).hexdigest()
+        check(digest not in unique, "Repeated frame. Check the sequence and camera cuts.")
+        unique.add(digest)
+        archive.writestr(f"frames/{len(hashes):08d}.png", data)
+        hashes.append(digest)
+    return budget
 
 
 def diagnostic(tail):
@@ -113,10 +109,9 @@ def diagnostic(tail):
     return "".join(" " + label + "." for label, keys in markers if any(key in data for key in keys))
 
 
-def launch(args, env, timeout, tail):
+def launch(args, env, deadline, tail):
     """Drain both streams, retaining only the last 64 KiB in memory."""
-    check(type(timeout) is int and 1 <= timeout <= 21600, "Invalid editor timeout.")
-    deadline = time.monotonic() + timeout
+    check(time.monotonic() < deadline, "Editor timed out. Check --timeout and rental duration.")
     with selectors.DefaultSelector() as selector:
         proc = subprocess.Popen(args, cwd=args[0].parent, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -146,11 +141,12 @@ def launch(args, env, timeout, tail):
             check(proc.returncode == 0, "Editor failed. Check the Linux installation and project.")
         finally:
             proc.stdout.close()
+            # A successful editor can leave workers writing into the next shot.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             if proc.returncode is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
                 try:
                     proc.wait(timeout=1)
                 except subprocess.TimeoutExpired:
@@ -163,6 +159,7 @@ def run(editor):
     staging = root.parent/"capture.tmp"
     check(not os.path.lexists(output) and not os.path.lexists(staging), "Output already exists.")
     tail = bytearray()
+    shot_label = ""
     try:
         raw = (root/"render.json").read_bytes()
         plan = hashlib.sha256(raw).hexdigest()
@@ -178,13 +175,39 @@ def run(editor):
                "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "OMP_NUM_THREADS") if k in os.environ}
         env.update(HOME=str(root.parent), TMPDIR=str(root.parent), LANG="C.UTF-8")
         env["UE-LocalDataCachePath"] = str(cache)
-        args = [editor, root/cfg["project"], *cfg["arguments"]]
-        launch(args, env, cfg.get("timeout_seconds"), tail)
-        collect(folder, cfg, plan, staging)
+        shots = cfg.get("shots") or [{"arguments": cfg["arguments"], "frames": cfg["total"]}]
+        timeout = cfg.get("timeout_seconds")
+        check(type(timeout) is int and 1 <= timeout <= 21600, "Invalid editor timeout.")
+        deadline = time.monotonic() + timeout
+        result = {k: cfg[k] for k in ("mode", "width", "height", "fps", "total")}
+        result.update(version=1, captured=True, plan=plan, start=0, next=cfg["total"], frames=[])
+        budget = (4 << 30) - (2 << 20)
+        notes = ["Validated PNG frames. FPS comes from the declared plan."]
+        install = os.environ.get("NAN_EDITOR_INSTALL_MS", "")
+        if re.fullmatch(r"[0-9]{1,8}", install) and int(install) <= 28800000:
+            notes.append(f"Editor installation {int(install)} ms.")
+        with zipfile.ZipFile(staging, "x") as archive:
+            for number, shot in enumerate(shots, 1):
+                shot_label = f"Shot {number} of {len(shots)}. " if "shots" in cfg else ""
+                tail.clear()
+                check(not os.path.lexists(folder), "Expected an empty render destination.")
+                started = time.monotonic()
+                launch([editor, root/cfg["project"], *shot["arguments"]], env, deadline, tail)
+                elapsed = round((time.monotonic() - started) * 1000)
+                budget = collect(folder, cfg, shot["frames"], archive, result["frames"], budget)
+                notes.append(f"{shot_label}Editor runtime {elapsed} ms.")
+                if number < len(shots):
+                    # Preserve every render and let the next preset number from
+                    # zero. Never delete existing project directories.
+                    saved = Path(tempfile.mkdtemp(dir=root.parent, prefix="mrq-"))
+                    folder.rename(saved/"frames")
+            check(len(result["frames"]) == cfg["total"], "Incomplete capture.")
+            archive.writestr("engine.log", "\n".join(notes)+"\n")
+            archive.writestr("result.json", json.dumps(result))
     except (OSError, ValueError, zlib.error, CaptureError) as err:
         # Never publish project logs or exception text from untrusted files.
         message = str(err) if isinstance(err, CaptureError) else "Editor launch or PNG collection failed."
-        message += diagnostic(tail)
+        message = shot_label + message + diagnostic(tail)
         staging.unlink(missing_ok=True)
         with zipfile.ZipFile(staging, "x") as archive:
             archive.writestr("engine.log", message+"\n")
