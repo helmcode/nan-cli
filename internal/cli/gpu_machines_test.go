@@ -890,3 +890,85 @@ func TestGPUMachineRefusesRuntimeFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUMachineStartupTiming(t *testing.T) {
+	const bill = "2030-01-01T10:00:00.25Z"
+	const ready = "2030-01-01T11:01:06.000+01:00"
+	timed := strings.TrimSuffix(machineJSON, "}") + `,"billing_started_at":"` + bill + `","ready_at":"` + ready + `"}`
+	for _, cmd := range []string{"start " + gpuID + " --max-micros 1252500", "get " + gpuID, "list", "wait " + gpuID + " --timeout 5s", "stop " + gpuID} {
+		t.Run(cmd, func(t *testing.T) {
+			want := timed
+			switch strings.Fields(cmd)[0] {
+			case "list":
+				want = `{"machines":[` + timed + `,` + machineJSON + `]}`
+			case "wait", "stop":
+				want = strings.NewReplacer(`"status":"ready"`, `"status":"stopped"`, `"phase":"running"`, `"phase":"done"`).Replace(timed)
+			}
+			serve := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, want) }
+			for _, jsonMode := range []bool{false, true} {
+				args := strings.Fields("machines " + cmd)
+				if jsonMode {
+					args = append(args, "--json")
+				}
+				out, err := runGPU(t, "session", serve, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if jsonMode {
+					if !sameGPUJSON(out, want) {
+						t.Errorf("timestamp fields lost or changed: %s", out)
+					}
+				} else {
+					wantAll(t, cmd, out, "Billing started: "+bill, "VM ready for staging: "+ready, "VM startup before staging: 1m5.75s")
+					if strings.Count(out, "VM startup before staging:") != 1 {
+						t.Error("missing or duplicate startup")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGPUMachinePartialTiming(t *testing.T) {
+	const bill = `"billing_started_at":"2030-01-01T10:00:00Z"`
+	const ready = `"ready_at":"2030-01-01T10:00:00Z"`
+	failed := strings.NewReplacer(`"status":"ready"`, `"status":"failed"`, `"phase":"running"`, `"phase":"failed"`).Replace(machineJSON)
+	for _, tc := range []struct {
+		fields, expected string
+		billing, ready   bool
+	}{
+		{`"billing_started_at":null,"ready_at":null`, "", false, false},
+		{bill, "", true, false},
+		{ready, "", false, true},
+		{bill + "," + ready, "0s", true, true},
+		{bill + "," + strings.Replace(ready, "10:00:00", "09:59:59", 1), "", true, true},
+	} {
+		run := strings.TrimSuffix(failed, "}") + "," + tc.fields + "}"
+		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, run) }, "machines", "get", gpuID)
+		if err != nil || !strings.Contains(out, "failed") ||
+			strings.Contains(out, "Billing started:") != tc.billing ||
+			strings.Contains(out, "VM ready for staging:") != tc.ready ||
+			strings.Contains(out, "VM startup before staging:") != (tc.expected != "") ||
+			(tc.expected != "" && !strings.Contains(out, "VM startup before staging: "+tc.expected)) {
+			t.Errorf("%s: %v %q", tc.fields, err, out)
+		}
+	}
+}
+
+func TestGPUMachineMalformedTiming(t *testing.T) {
+	for _, name := range []string{"billing_started_at", "ready_at"} {
+		for _, bad := range []string{`"private"`, `"2030-01-01"`, `"2030-02-31T12:00:00Z"`, `"2030-01-01T12:00:00"`, `"2030-01-01T12:00:00+24:00"`, `"2030-01-01T1:00:00Z"`, `""`, `123`} {
+			reply := strings.TrimSuffix(machineJSON, "}") + `,"` + name + `":` + bad + `}`
+			for _, cmd := range []string{"get " + gpuID, "start " + gpuID + " --max-micros 1252500"} {
+				var calls atomic.Int32
+				out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+					calls.Add(1)
+					_, _ = io.WriteString(w, reply)
+				}, strings.Fields("machines "+cmd+" --json")...)
+				if out != "" || err == nil || calls.Load() != 1 || strings.Contains(err.Error(), "private") || strings.HasPrefix(cmd, "start ") && gpuFailure(err).Code != "start_outcome_unknown" {
+					t.Errorf("%s accepted unsafe %s: %v", cmd, name, err)
+				}
+			}
+		}
+	}
+}
