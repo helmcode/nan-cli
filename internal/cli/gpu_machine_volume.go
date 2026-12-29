@@ -33,6 +33,24 @@ func safeVolumeName(name string) bool {
 	return volumeName.MatchString(name) && machinePathSafe(name) && !machineCredential.MatchString(name)
 }
 
+type volumeUsage struct {
+	UsedBytes      int64 `json:"used_bytes"`
+	AvailableBytes int64 `json:"available_bytes"`
+	SessionBytes   int64 `json:"session_bytes"`
+	LimitBytes     int64 `json:"limit_bytes"`
+	Versions       int   `json:"versions"`
+	Drafts         int   `json:"drafts"`
+	LimitVersions  int   `json:"limit_versions"`
+	LimitDrafts    int   `json:"limit_drafts"`
+}
+
+func (u volumeUsage) valid(listed int) bool {
+	return u.LimitBytes == 100<<30 && u.UsedBytes >= 0 && u.UsedBytes <= u.LimitBytes &&
+		u.SessionBytes >= 0 && u.SessionBytes <= u.UsedBytes && u.AvailableBytes == u.LimitBytes-u.UsedBytes &&
+		u.LimitVersions == 128 && u.LimitDrafts == 8 && u.Versions >= listed && u.Versions <= u.LimitVersions &&
+		u.Drafts >= 0 && u.Drafts <= min(u.Versions, u.LimitDrafts)
+}
+
 type volumeProfile struct {
 	SnapshotBytes int64 `json:"snapshot_bytes"`
 	TotalBytes    int64 `json:"total_bytes"`
@@ -95,11 +113,12 @@ Never store credentials or upload private editor installations here.`,
 	list := g.command("list", "List private snapshots and unfinished uploads", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
 		var result struct {
 			Volumes []volumeSnapshot `json:"volumes"`
+			Usage   *volumeUsage     `json:"usage,omitempty"`
 		}
 		if err := a.client.GPU(c.Context(), http.MethodGet, volumePath, nil, &result); err != nil {
 			return err
 		}
-		if result.Volumes == nil || len(result.Volumes) > 128 {
+		if result.Volumes == nil || len(result.Volumes) > 128 || result.Usage != nil && !result.Usage.valid(len(result.Volumes)) {
 			return machineInvalid()
 		}
 		seen := make(map[string]bool, len(result.Volumes))
@@ -111,6 +130,9 @@ Never store credentials or upload private editor installations here.`,
 		}
 		if a.p.JSONMode() {
 			return a.p.JSON(result)
+		}
+		if u := result.Usage; u != nil {
+			a.p.Line(fmt.Sprintf("Private quota: %s available, %s in session snapshots. Versions %d/%d, drafts %d/%d.", machineBytes(u.AvailableBytes), machineBytes(u.SessionBytes), u.Versions, u.LimitVersions, u.Drafts, u.LimitDrafts))
 		}
 		if len(result.Volumes) == 0 {
 			a.p.Line("No volume snapshots.")

@@ -101,6 +101,7 @@ type machineEditorProfile struct {
 }
 
 type machineCapabilities struct {
+	Sessions         *gpuSessionProfile     `json:"sessions,omitempty"`
 	VolumeStorage    *volumeProfile         `json:"volume_storage,omitempty"`
 	Editor           *machineEditorProfile  `json:"unreal_editor,omitempty"`
 	MaxActiveRentals *int                   `json:"max_active_rentals,omitempty"`
@@ -284,10 +285,15 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	// must disable volume writes without blocking unrelated Machine commands.
 	wire := struct {
 		*machineCapabilities
-		Volume json.RawMessage `json:"volume_storage"`
+		Volume   json.RawMessage `json:"volume_storage"`
+		Sessions json.RawMessage `json:"sessions"`
 	}{machineCapabilities: &caps}
 	if err := a.client.GPU(ctx, http.MethodGet, machinePath+"/capabilities", nil, &wire); err != nil {
 		return caps, err
+	}
+	var sessions gpuSessionProfile
+	if json.Unmarshal(wire.Sessions, &sessions) == nil && sessions.valid() {
+		caps.Sessions = &sessions
 	}
 	var profile volumeProfile
 	if len(wire.Volume) > 0 && json.Unmarshal(wire.Volume, &profile) == nil && profile.valid() {
@@ -374,6 +380,9 @@ without an interactive editor.
 		if profile := v.VolumeStorage; *v.Available && profile != nil {
 			a.p.Line(fmt.Sprintf("Volume snapshots up to %s each, %s total, retained for %d days. See nan gpu machines volume --help.", machineBytes(profile.SnapshotBytes), machineBytes(profile.TotalBytes), profile.RetentionDays))
 		}
+		if s := v.Sessions; s != nil {
+			a.p.Line(fmt.Sprintf("Reusable sessions available: %t  %s  %d idle seconds  %s snapshots for %d days. See nan gpu machines sessions --help.", *s.Available, strings.Join(s.Runtimes, ", "), s.IdleSeconds, machineBytes(s.SnapshotBytes), s.RetentionDays))
+		}
 		if e := v.Editor; e != nil {
 			a.p.Line(fmt.Sprintf("Private Linux UE 5.9 Editor for offscreen Movie Render Queue (%s). Use --runtime %s --storage %s --editor-sha256 %s", machineBytes(e.Bytes), e.Runtime, e.Storage, e.SHA256))
 			a.p.Note("External GPU hosts can read your licensed engine and project. Only submit material you are authorized to share.")
@@ -407,7 +416,7 @@ without an interactive editor.
 		}
 		return nil
 	})
-	cmd.AddCommand(g.machineVolume(), g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	cmd.AddCommand(g.machineSessions(), g.machineVolume(), g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
 	return cmd
 }
 

@@ -134,6 +134,21 @@ func GPUQuantizations(values []any) []string {
 	return labels
 }
 
+var machineSessionHints = map[string]string{
+	"session_not_settled":      "wait for the previous rental to settle before quoting a resume",
+	"session_not_ready":        "inspect the rental with nan gpu machines sessions get RENTAL_ID and wait for idle",
+	"session_busy":             "wait for the current command to finish before submitting another",
+	"session_pausing":          "the rental is saving a snapshot. Check its status before issuing another command",
+	"session_window_exhausted": "the command window has closed. Check for a saved snapshot and settlement",
+	"command_id_conflict":      "this command ID has different content. Inspect the original result before submitting a new command",
+	"command_not_active":       "check the result for this command ID before requesting cancellation",
+	"budget_conflict":          "check the original --limit-micros and remaining session budget. A resume keeps the original limit",
+	"job_input_changed":        "check the project or session and runtime. A resume requires the latest snapshot with over an hour left",
+	"quote_type_mismatch":      "use a quote from nan gpu machines sessions quote",
+	"not_found":                "check session access, the rental or command ID and snapshot expiry",
+	"endpoint_limit":           "check nan gpu machines sessions list and other active GPU rentals before trying again",
+}
+
 var machineHints = map[string]string{
 	"spend_limit_required":  "this cost exceeds --max-micros. Choose a shorter job or review a fresh quote before starting",
 	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
@@ -242,7 +257,7 @@ func gpuError(resp *http.Response, method, path string) error {
 			return err
 		}
 	}
-	if decodeErr == nil && method == http.MethodPost && route == "/machines/quote" && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
+	if decodeErr == nil && method == http.MethodPost && (route == "/machines/quote" || route == "/machines/sessions/quote") && err.Status == http.StatusConflict && wire.Error == "minutes_too_short" {
 		number, _ := wire.MinMinutes.(json.Number)
 		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {
 			err.GPUMinMinutes = int(minimum)
@@ -274,6 +289,12 @@ func gpuError(resp *http.Response, method, path string) error {
 			err.Message = "snapshot unavailable. Check nan gpu machines volume list and nan gpu machines capabilities"
 		}
 		if err.Message != "" {
+			return err
+		}
+	}
+	if decodeErr == nil && strings.HasPrefix(route, "/machines/sessions") {
+		if hint, ok := machineSessionHints[wire.Error]; ok {
+			err.Message = hint
 			return err
 		}
 	}
