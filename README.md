@@ -810,6 +810,121 @@ startup and 2 minutes for release. Time from confirmed allocation through
 failure or release can be billed even if your program never starts. NaN
 absorbs costs above the approved maximum.
 
+#### Reuse a GPU between commands
+
+With CLI 0.2.55 or later, check `nan gpu machines capabilities --json`.
+Look for `sessions.available=true` and the runtime in `sessions.runtimes`.
+Use a session to load a project once and run successive shell scripts on
+one rented GPU. Commands run one at a time in fresh offline sandboxes.
+Commands share temporary files. Only `/tmp/project` is saved on pause.
+Shell state, processes and GPU memory do not. The session unpacks the project without running `main.py`.
+
+Pack and upload a reviewed project as described above. Check the workspace
+size before renting. A snapshot holds at most **128 MiB** including
+metadata and 4,096 entries. A project can fit on the machine and still
+be too large to pause. Remove regenerable files before saving. For larger
+renders use a regular Machine with the appropriate storage profile.
+
+```bash
+nan gpu machines sessions quote --project PROJECT_ID --runtime pytorch-v1 --minutes 60 --json
+```
+
+Check the project digest, GPU, region, expiry and maximum cost. For
+Blender use `--runtime blender-4.5-v1` on both the initial and resume
+quotes. New commands close 850 seconds before the deadline. The final
+840 seconds are reserved for snapshot preparation and collection.
+Allow time for staging and follow the returned minimum if the quote is
+too short. A quote does not reserve funds.
+
+```bash
+nan gpu machines sessions start QUOTE_ID --max-micros RENTAL_MAX --limit-micros SESSION_LIMIT --json
+nan gpu machines sessions list --json
+nan gpu machines sessions wait RENTAL_ID --until idle --json
+```
+
+Use whole EUR micros (1,000,000 per EUR). Approve each rental separately.
+The cumulative session ceiling stays fixed across resumes. Keep the
+`session_id` for resume and the current `rental_id` for everything else.
+For `start_outcome_unknown`, look up the quote in the list and only
+retry with that same quote and both original limits.
+
+**Idle time is billable.** Prepare scripts in advance and keep them
+private. For example, to run the uploaded entry point and keep its output
+in the shared directory, review the following script before submitting it.
+The external host can read both the script and its output. Never send
+credentials. Replace COMMAND_UUID with a new UUID from `uuidgen` and save
+it with the rental ID.
+
+```bash
+printf '%s\n' 'set -eu' 'cd /tmp/project' 'python3 main.py' 'cp /tmp/output.bin result.bin' > run.sh
+chmod 600 run.sh
+nan gpu machines sessions exec RENTAL_ID --id COMMAND_UUID --file run.sh --json
+nan gpu machines sessions result RENTAL_ID --id COMMAND_UUID --wait --out command.log --json
+nan gpu machines sessions get RENTAL_ID --json
+```
+
+Check the result state and exit code. A new script can now use
+`result.bin`. Give each new command a fresh UUID. After a lost reply,
+look up the result first. Retry only with identical bytes and the same
+UUID. To interrupt one command while keeping the GPU, run the following.
+
+```bash
+nan gpu machines sessions cancel RENTAL_ID --id COMMAND_UUID --json
+```
+
+Logs are untrusted bytes. Without `--out`, JSON includes `log_base64`.
+Up to 256 KiB from each of the latest 16 commands are kept. Records
+expire once both settlement and the last write are 24 hours old.
+A timeout or Ctrl+C ends the local wait only.
+
+```bash
+nan gpu machines sessions pause RENTAL_ID --json
+nan gpu machines sessions wait RENTAL_ID --until settled --json
+nan gpu machines sessions download RENTAL_ID --out project.nansnap --extract recovered --json
+```
+
+Pause waits for the current command. The worker also attempts a pause
+after 15 minutes idle or near the deadline. Check the final state,
+warnings, cost and snapshot expiry. Billing can continue during retries.
+
+- For `transfer_failed`, the worker retries automatically and the CLI keeps
+  waiting. Check `sessions get` for current progress.
+- For `storage_full`, the local wait stops. Check private quota, including
+  session bytes and drafts, with `nan gpu machines volume list --json`.
+  After freeing space, resume the wait with the command below. The worker
+  retries automatically without another pause request.
+- For `correction_needed`, inspect `snapshot_failed` in the rental status.
+  Submit a corrective script while time remains and request pause again.
+
+```bash
+nan gpu machines sessions wait RENTAL_ID --until settled --wait-for-space --json
+```
+
+The rental still ends at its limit. Only the last verified snapshot survives
+a failed save.
+
+The latest successful snapshot replaces the previous one and lasts
+30 days inside the shared 100 GiB quota. Download needs no running GPU.
+Use new output paths under a private directory. The optional `--extract`
+writes files without executable permissions. Review all recovered files
+before use. Keep a local copy.
+
+```bash
+nan gpu machines sessions quote --resume SESSION_ID --runtime pytorch-v1 --minutes 60 --json
+```
+
+Resume requires more than one hour of snapshot lifetime. For
+`session_not_settled`, wait for the last rental to settle first. Verify
+the checkpoint digest, then start with the new quote, its approved maximum
+and the original cumulative ceiling. Save the new rental ID.
+
+For immediate release **without saving changes**, explicitly confirm
+the loss and check settlement afterwards.
+
+```bash
+nan gpu machines sessions stop RENTAL_ID --discard-unsaved --json
+```
+
 #### Start and monitor one rental
 
 With Machines, you can have up to five active rentals in total across

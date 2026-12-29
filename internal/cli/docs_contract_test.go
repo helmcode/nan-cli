@@ -110,3 +110,21 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestREADMESessionWorkflow(t *testing.T) {
+	_, section, found := strings.Cut(readREADME(t), "#### Reuse a GPU between commands\n")
+	if !found {
+		t.Fatal("missing session workflow")
+	}
+	section, _, _ = strings.Cut(section, "\n#### ")
+	for _, cmd := range gpuCommands(nil).machineSessions().Commands() {
+		if !strings.Contains(section, "\nnan gpu machines sessions "+cmd.Name()+" ") {
+			t.Errorf("missing session example for %s", cmd.Name())
+		}
+	}
+	for _, want := range []string{"--limit-micros", "--max-micros", "--discard-unsaved", "--resume SESSION_ID", "session_not_settled", "correction_needed", "30 days", "128 MiB", "15 minutes", "--until settled", "--wait-for-space", "transfer_failed", "storage_full", "untrusted", "/tmp/project", "--id COMMAND_UUID", "--extract"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("missing session guidance for %s", want)
+		}
+	}
+}
