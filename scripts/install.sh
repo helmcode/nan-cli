@@ -19,13 +19,13 @@ fi
 INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 VERSION="${VERSION:-}"
 
-if [ -t 1 ]; then
-  BOLD="\033[1m"
-  GREEN="\033[32m"
-  CYAN="\033[36m"
-  YELLOW="\033[33m"
-  RED="\033[31m"
-  RESET="\033[0m"
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  BOLD=$'\033[1m'
+  GREEN=$'\033[32m'
+  CYAN=$'\033[36m'
+  YELLOW=$'\033[33m'
+  RED=$'\033[31m'
+  RESET=$'\033[0m'
 else
   BOLD=""
   GREEN=""
@@ -35,10 +35,10 @@ else
   RESET=""
 fi
 
-log()  { printf "${GREEN}✓${RESET} %s\n" "$1"; }
-info() { printf "${CYAN}‣${RESET} %s\n" "$1"; }
-warn() { printf "${YELLOW}⚠${RESET} %s\n" "$1"; }
-err()  { printf "${RED}✗${RESET} %s\n" "$1" >&2; }
+log()  { printf '%s✓%s %s\n' "$GREEN" "$RESET" "$1"; }
+info() { printf '%s‣%s %s\n' "$CYAN" "$RESET" "$1"; }
+warn() { printf '%s⚠%s %s\n' "$YELLOW" "$RESET" "$1"; }
+err()  { printf '%s✗%s %s\n' "$RED" "$RESET" "$1" >&2; }
 
 detect_arch() {
   local arch
