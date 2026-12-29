@@ -95,20 +95,51 @@ func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error 
 	return scanMachineEntry(tw, name, size, src, machineHasSecret)
 }
 
+const (
+	machineScanSize    = 64 << 10
+	machineScanOverlap = 256
+)
+
+// Carry enough context to detect credentials split across scan windows
+// and upload parts. Each file starts with an empty scanner.
+type machineSecretScan struct {
+	buf  [machineScanSize + machineScanOverlap + 2]byte
+	tail int
+}
+
+func (s *machineSecretScan) contains(data []byte, hasSecret func([]byte) bool) bool {
+	for len(data) > 0 {
+		n := min(machineScanSize, len(data))
+		copy(s.buf[s.tail:], data[:n])
+		window := s.buf[:s.tail+n]
+		if hasSecret(window) {
+			return true
+		}
+		// Once we cut away the start of the file, keep the real byte
+		// before the overlap. Prefix that byte with a non-delimiter
+		// that starts no marker, so ^ cannot turn "mask-" into "sk-".
+		const keep = machineScanOverlap + 1
+		s.tail = len(window)
+		if len(window) > keep {
+			s.tail = 1 + copy(s.buf[1:], window[len(window)-keep:])
+			s.buf[0] = 'x'
+		}
+		data = data[n:]
+	}
+	return false
+}
+
 func scanMachineEntry(dst io.Writer, name string, size int64, src io.Reader, hasSecret func([]byte) bool) error {
-	buf := make([]byte, 64<<10)
-	const overlap = 256
-	scan := make([]byte, 0, len(buf)+overlap)
+	buf := make([]byte, machineScanSize)
+	var scan machineSecretScan
 	for size > 0 {
 		block := buf[:min(int64(len(buf)), size)]
 		if _, err := io.ReadFull(src, block); err != nil {
 			return machineProjectError()
 		}
-		scan = append(scan, block...)
-		if hasSecret(scan) {
+		if scan.contains(block, hasSecret) {
 			return gpuProblem("possible_secret", "possible credentials in "+name+". Remove secrets and review all files before packing or uploading", nil)
 		}
-		scan = append(scan[:0], scan[max(0, len(scan)-overlap):]...)
 		if _, err := dst.Write(block); err != nil {
 			return machineProjectError()
 		}
@@ -305,17 +336,30 @@ func (p machineProject) valid(id, digest string, size int64) bool {
 		(p.Uploaded == size || !p.Complete && p.Uploaded%api.GPUChunkSize == 0)
 }
 
-func machineUploadAuth(err error, projectID string) error {
+func machineTransferAuth(err error, projectID, command string) error {
 	if !errors.Is(err, api.ErrSessionExpired) || !validGPUID(projectID) {
 		return err
 	}
 	d := gpuFailure(err)
 	d.ProjectID = projectID
-	d.Message = "session expired. Run nan auth login for the same account, then retry the original upload with --resume " + projectID
-	return &gpuReportedError{diagnostic: d, cause: fmt.Errorf("%w. Resume the original upload for the same account with --resume %s", err, projectID)}
+	d.Message = "session expired. Run nan auth login for the same account, then retry the original " + command + " with --resume " + projectID
+	return &gpuReportedError{diagnostic: d, cause: fmt.Errorf("%w. Resume the original %s for the same account with --resume %s", err, command, projectID)}
 }
 
 func uploadMachine(ctx context.Context, a *app, f *os.File, size int64, digest, resume string) (machineProject, error) {
+	buf := make([]byte, api.GPUChunkSize)
+	return transferMachine(ctx, a, size, digest, resume, "upload", func(p machineProject, index string, n int64, next *machineProject) error {
+		part := buf[:n]
+		if _, err := f.ReadAt(part, p.Uploaded); err != nil {
+			return err
+		}
+		return a.client.GPU(ctx, http.MethodPut, machinePath+"/projects/"+p.ID+"/parts/"+index, part, next)
+	})
+}
+
+// A local upload and a server-side snapshot copy must agree on every
+// acknowledged offset and on the identity of the finished project.
+func transferMachine(ctx context.Context, a *app, size int64, digest, resume, command string, put func(machineProject, string, int64, *machineProject) error) (machineProject, error) {
 	var p machineProject
 	path := machinePath + "/projects"
 	var err error
@@ -335,19 +379,16 @@ func uploadMachine(ctx context.Context, a *app, f *os.File, size int64, digest, 
 		if !gpuOutcomeUnknown(err) && gpuFailure(err).Status != http.StatusTooManyRequests {
 			return err
 		}
-		return gpuProblem("upload_interrupted", "upload interrupted. Retry the same upload with --resume "+p.ID+" and the original SHA-256", nil)
+		msg := "transfer interrupted. Retry the same " + command + " with --resume " + p.ID + " and the original SHA-256"
+		return &gpuReportedError{diagnostic: gpuDiagnostic{Code: "upload_interrupted", Message: msg, ProjectID: p.ID}, cause: errors.New(msg)}
 	}
-	buf := make([]byte, api.GPUChunkSize)
 	for p.Uploaded < size {
-		part := buf[:min(int64(len(buf)), size-p.Uploaded)]
-		if _, err := f.ReadAt(part, p.Uploaded); err != nil {
-			return p, fail(err)
-		}
+		n := min(int64(api.GPUChunkSize), size-p.Uploaded)
 		var next machineProject
-		if err := a.client.GPU(ctx, http.MethodPut, path+"/parts/"+strconv.FormatInt(p.Uploaded/api.GPUChunkSize, 10), part, &next); err != nil {
+		if err := put(p, strconv.FormatInt(p.Uploaded/api.GPUChunkSize, 10), n, &next); err != nil {
 			return p, fail(err)
 		}
-		if !next.valid(p.ID, digest, size) || next.Uploaded != p.Uploaded+int64(len(part)) {
+		if !next.valid(p.ID, digest, size) || next.Uploaded != p.Uploaded+n {
 			return p, machineInvalid()
 		}
 		p = next
@@ -365,6 +406,16 @@ func uploadMachine(ctx context.Context, a *app, f *os.File, size int64, digest, 
 	return final, nil
 }
 
+func (caps machineCapabilities) projectLimit() int64 {
+	limit := int64(machineMaxBytes)
+	for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage} {
+		if profile != nil {
+			limit = max(limit, profile.ProjectBytes)
+		}
+	}
+	return limit
+}
+
 func (g gpuCommands) machineUpload() *cobra.Command {
 	var resume, digest string
 	var accept bool
@@ -377,7 +428,7 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 		}
 		caps, err := gpuMachineCaps(c.Context(), a)
 		if err != nil {
-			return machineUploadAuth(err, resume)
+			return machineTransferAuth(err, resume, "upload")
 		}
 		if !*caps.Available {
 			return gpuProblem("machines_unavailable", "GPU Machines unavailable, nothing uploaded", nil)
@@ -387,22 +438,16 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 			return machineProjectError()
 		}
 		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
-		limit := int64(machineMaxBytes)
-		for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage} {
-			if profile != nil {
-				limit = max(limit, profile.ProjectBytes)
-			}
-		}
-		size, err := snapshotMachine(args[0], digest, f, limit)
+		size, err := snapshotMachine(args[0], digest, f, caps.projectLimit())
 		if err != nil {
 			return err
 		}
 		project, err := uploadMachine(c.Context(), a, f, size, digest, resume)
 		if err != nil {
 			if resume != "" {
-				return machineUploadAuth(err, resume)
+				return machineTransferAuth(err, resume, "upload")
 			}
-			return machineUploadAuth(err, project.ID)
+			return machineTransferAuth(err, project.ID, "upload")
 		}
 		if a.p.JSONMode() {
 			return a.p.JSON(project)

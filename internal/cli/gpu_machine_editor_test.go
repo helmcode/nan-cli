@@ -51,3 +51,23 @@ func TestEditorQuote(t *testing.T) {
 		})
 	}
 }
+
+func TestEditorQuotePlanningGuidance(t *testing.T) {
+	sha := strings.Repeat("b", 64)
+	caps := strings.Replace(`{"unreal_editor":{"runtime":"unreal-editor-linux-v1","storage":"large-v1","sha256":"`+sha+`","bytes":123456789},`+largeCapsJSON[1:], `"max_minutes":120`, `"max_minutes":480`, 1)
+	quote := strings.NewReplacer("pytorch-v1", "unreal-editor-linux-v1", `"collection_seconds":600`, `"storage":"large-v1","collection_seconds":6516,"editor_sha256":"`+sha+`"`, `"minutes":120`, `"minutes":240`, `"max_micros":1252500`, `"max_micros":2152500`).Replace(machineQuoteJSON)
+	out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == machineAPI+"/capabilities" {
+			_, _ = io.WriteString(w, caps)
+			return
+		}
+		_, _ = io.WriteString(w, quote)
+	}, "machines", "quote", gpuID, "--minutes", "240", "--runtime", "unreal-editor-linux-v1", "--storage", "large-v1", "--editor-sha256", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "editor planning", out, "3,600 seconds", "editor-pack", "no checkpoint")
+	if strings.Contains(out, "at least 60 seconds") {
+		t.Fatal("wrong reserve for Unreal Editor")
+	}
+}

@@ -448,8 +448,92 @@ For larger projects, check `medium_storage.runtimes` or
 runtime is absent, stop before upload.
 
 With `available=false`, stay offline for new projects. You can still check
-existing rentals, stop them and retrieve unexpired files. Inventory is
-checked separately at quote time.
+existing rentals, stop them and retrieve unexpired results and checkpoints.
+Volume snapshots require separate volume access. Inventory is checked
+separately at quote time.
+
+#### Keep a file between rentals
+
+Run `nan gpu machines capabilities --json` and check for `available=true`
+and `volume_storage` before pushing. A volume snapshot stores one opaque
+file independently of a rental. Pull it locally or stage a reviewed
+Machines archive in the cloud. It does not mount a disk, start a GPU, capture
+a running program or change the project's upload limit.
+
+Review the entire file and get permission to store it externally. The CLI
+screens the filename, label and file bytes for known credential patterns.
+It cannot catch every secret or inspect compressed contents. Keep credentials,
+private editor installations and sensitive material out. Select a regular
+file without links. Use a filename of at most 100 ASCII letters, digits,
+underscores, dots or hyphens starting with a letter, digit or underscore.
+Choose a label of up to 63 ASCII letters, digits, underscores or hyphens.
+Start the label with a letter or digit.
+Compute the SHA-256 locally, for example with `shasum -a 256 scene.blend`,
+and substitute the reviewed lowercase digest below.
+
+```bash
+nan gpu machines volume push scene.blend --name scene_v1 --sha256 REVIEWED_SHA256 --accept-external --json
+nan gpu machines volume list --json
+nan gpu machines volume get SNAPSHOT_ID --json
+```
+
+Record the returned `id`, `sha256`, `bytes` and `expires_at`. Only a
+`complete=true` snapshot can be downloaded. Repeating an upload with the
+same name, digest and size reuses the unexpired snapshot without renewing
+its lifetime. Changing the content creates another version. To continue
+an interrupted upload, find its ID with `volume list` and repeat the
+original push with `--resume SNAPSHOT_ID`. If authentication expires,
+sign in again on the same account.
+
+Keep a local copy and the snapshot ID. Snapshots last 30 days after
+completion, but losing volume access prevents retrieval even before
+expiry. Unfinished uploads expire after 24 hours of inactivity. Each
+member has a separate volume allowance of 100 GiB, with up to 64 GiB
+per snapshot, 128 versions and eight unfinished
+uploads. Check the service response before assuming space is available.
+
+```bash
+nan gpu machines volume pull SNAPSHOT_ID --out restored.blend --resume --json
+```
+
+The CLI retries transient part failures up to twice. With `--resume`,
+a network interruption, expired session or handled Ctrl+C can leave
+completed 8 MiB blocks in private `OUT.ID.part-OFFSET` files next to
+the destination. Repeat the same command with `--resume` in the same
+trusted directory. On Windows, use a private directory with access
+restricted to your account. Files inherit its permissions. Allow space
+for both the segments and the complete file. Only a verified file appears
+at the requested new path. Existing files are never overwritten. Remove
+the segments after verifying success.
+On a digest mismatch, investigate the local segments and retry without
+`--resume` to fetch every byte again. The CLI never extracts or runs the
+download.
+
+To reuse a whole project, run `nan gpu machines pack` first and review
+the entire archive. Save that exact tar with `volume push` and keep the
+original pack digest independently. With permission to share this project,
+stage a fresh project ID entirely in the cloud. Use the reviewed digest
+from pack. Do not copy a digest blindly from remote metadata.
+
+```bash
+nan gpu machines volume stage SNAPSHOT_ID --sha256 REVIEWED_SHA256 --accept-external --json
+```
+
+This works only for canonical Machines archives within the normal project
+limit (512 MiB by default or up to 4 GiB with larger profiles). An arbitrary
+file such as `scene.blend` must be packed with a launcher before staging.
+The server validates the project while copying it. If interrupted, repeat
+the stage command with `--resume PROJECT_ID` for the **destination**. Check
+`complete=true` and the digest before using the returned project ID to
+quote a rental. The staged project has its own 24-hour lifetime. Staging
+does not extend the snapshot lifetime or start a machine.
+
+To expire one version or cancel an unfinished upload, review `volume get`
+and obtain explicit removal approval for that ID. Repeat the exact ID.
+
+```bash
+nan gpu machines volume delete SNAPSHOT_ID --confirm SNAPSHOT_ID --json
+```
 
 #### Larger projects and packaged Unreal builds
 
@@ -561,7 +645,10 @@ nan gpu machines quote PROJECT_ID --minutes 240 --storage large-v1 \
 
 The engine download uses the 45-minute startup allowance. The 240-minute
 example covers project staging, engine extraction, rendering and collection.
-The minimum depends on input size and ranges from 173 to 258 minutes.
+The minimum for a fresh editor project ranges from 173 to 241 minutes.
+Use at least 241 minutes for a full 4 GiB project. The generated
+`editor-pack` launcher creates no checkpoint. If a render fails,
+inspect its diagnostics and plan a new rental for the affected shots.
 The separate `editor-pack --timeout` timer starts when the
 editor launches and includes shader compilation. It defaults to 45 minutes.
 For long renders set it explicitly, up to `6h` in whole seconds. A timeout
@@ -580,11 +667,15 @@ nan gpu machines unreal verify capture.zip --plan PLAN_SHA256 --distinct --json
 
 Use `--distinct` to reject repeated decoded pixels within this batch even
 when PNG metadata differs. Check `verified`, `complete` and the images
-themselves. The launcher expects distinct frames in one pass. A successful
-rental can return a diagnostic ZIP with `captured: false` and a short
-`engine.log` instead of frames. On failure the launcher checks the last
-64 KiB of console output for known issues and returns only predefined
-hints. It discards the raw output. Review the diagnostic before retrying.
+themselves. The launcher rejects repeated PNGs within a shot when their
+bytes are identical, even without `--distinct`. For a still hold, render
+one frame and repeat it in postproduction.
+
+A successful rental can return a diagnostic ZIP with `captured: false`
+and a short `engine.log` instead of frames. On failure the launcher checks
+the last 64 KiB of console output for known issues and returns only
+predefined hints. It discards the raw output. Review the diagnostic
+before retrying.
 
 #### Render several Unreal shots in one rental
 
@@ -691,7 +782,8 @@ of 780 seconds by default (600 on older servers). An eight-hour window with a
 13-minute allowance leaves at most 467 minutes before staging. For new
 quotes, the service budgets 8 seconds for each 8 MiB input part, counting
 partial project and checkpoint parts separately, plus 30 seconds for
-launch and at least 60 seconds of execution. A full 512 MiB project needs
+launch and at least 60 seconds of execution (3,600 seconds for the private
+editor, including extraction). A full 512 MiB project needs
 at least 24 minutes. Including a full 128 MiB checkpoint raises this to
 26 minutes. A slow transfer can still exhaust staging time.
 
@@ -703,7 +795,11 @@ program. Include expected execution time when choosing `--minutes`.
 | Profile | Collection | Smallest project | Full 4 GiB project | Full project and full resume checkpoint |
 | --- | --- | --- | --- | --- |
 | `medium-v1` | 1,908 seconds | 37 min | 105 min | 109 min |
-| `large-v1` | 6,516 seconds | 114 min | 182 min | 199 min |
+| `large-v1` without the editor | 6,516 seconds | 114 min | 182 min | 199 min |
+| `large-v1` with the editor | 6,516 seconds | 173 min | 241 min | 258 min |
+
+The 258-minute minimum applies only to a custom editor job restoring
+a full 1 GiB checkpoint alongside a full 4 GiB project.
 
 On HTTP 409 `minutes_too_short`, use the returned `min_minutes` as the
 minimum for a **new quote** and obtain fresh approval for the changed
