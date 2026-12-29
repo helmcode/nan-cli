@@ -142,6 +142,8 @@ type machineRun struct {
 	GPU               string       `json:"gpu"`
 	Region            string       `json:"region"`
 	Deadline          string       `json:"deadline,omitempty"`
+	BillingStartedAt  *string      `json:"billing_started_at,omitempty"`
+	ReadyAt           *string      `json:"ready_at,omitempty"`
 	BillingEndedAt    string       `json:"billing_ended_at,omitempty"`
 	Output            *machineFile `json:"output,omitempty"`
 	Checkpoint        *machineFile `json:"checkpoint,omitempty"`
@@ -172,6 +174,10 @@ func machineTime(s string) bool {
 	return err == nil
 }
 
+func machineOptionalTime(stamp *string) bool {
+	return stamp == nil || gpuTimestamp.MatchString(*stamp) && machineTime(*stamp)
+}
+
 func (f *machineFile) valid(limit int64) bool {
 	return f == nil || validGPUID(f.ID) && gpuIsolatedSHA.MatchString(f.SHA256) && f.Bytes > 0 && f.Bytes <= limit && machineTime(f.ExpiresAt) && (f.SavedAt == "" || machineTime(f.SavedAt))
 }
@@ -191,6 +197,7 @@ func (m machineRun) valid() bool {
 		(m.FailureCode == "" || gpuFailureCode.MatchString(m.FailureCode) && !gpuCredential.MatchString(m.FailureCode)) &&
 		m.CostMicros >= 0 && m.MaxMicros > 0 && m.CostMicros <= m.MaxMicros && m.Minutes >= 15 && m.Minutes <= 480 &&
 		machineLabel(m.GPU) && machineLabel(m.Region) && (m.Deadline == "" || machineTime(m.Deadline)) &&
+		machineOptionalTime(m.BillingStartedAt) && machineOptionalTime(m.ReadyAt) &&
 		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(output) && m.Checkpoint.valid(checkpoint)
 }
 
@@ -225,6 +232,20 @@ func (m machineRun) render(p *Printer) {
 	}
 	if m.Deadline != "" {
 		p.Line(fmt.Sprintf("Service deadline: %s", m.Deadline))
+	}
+	if m.BillingStartedAt != nil {
+		p.Line("Billing started: " + *m.BillingStartedAt)
+	}
+	if m.ReadyAt != nil {
+		p.Line("VM ready for staging: " + *m.ReadyAt)
+	}
+	if m.BillingStartedAt != nil && m.ReadyAt != nil {
+		// Both values passed validation. Keep the original precision in JSON.
+		started, _ := time.Parse(time.RFC3339, *m.BillingStartedAt)
+		ready, _ := time.Parse(time.RFC3339, *m.ReadyAt)
+		if !ready.Before(started) {
+			p.Line("VM startup before staging: " + ready.Sub(started).String())
+		}
 	}
 	if m.BillingEndedAt != "" {
 		p.Line(fmt.Sprintf("Billing ended: %s", m.BillingEndedAt))

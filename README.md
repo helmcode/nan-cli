@@ -841,6 +841,20 @@ nan gpu machines get MACHINE_ID --json
 nan gpu machines wait MACHINE_ID --timeout 9h --json
 ```
 
+The records returned by `start`, `list`, `get`, `wait` and `stop` can include
+two optional RFC 3339 timestamps. Billing begins at `billing_started_at`.
+At `ready_at` the VM is ready for input staging. Project transfer, program
+launch and rendering still follow. To measure VM startup before staging,
+parse both timestamps with their time zones and compute
+`ready_at - billing_started_at`. For example, 10:00:00 UTC to 10:01:06 UTC
+means 66 seconds of startup. Run `nan gpu machines get MACHINE_ID` without
+`--json` to see the duration directly.
+
+Older records can omit these fields. A failed startup can incur charges
+without ever reaching `ready_at`. Treat the duration as unknown if either
+timestamp is missing or they appear in reverse order. Use the final
+`cost_micros` to check the actual charge.
+
 You can also monitor progress, costs and file expiry or stop a rental in
 [Dedicated GPU](https://cloud.nan.builders/gpu) under GPU Machines.
 

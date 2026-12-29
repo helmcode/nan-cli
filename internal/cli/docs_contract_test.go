@@ -91,7 +91,7 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		"available=true", "available=false", "examples/test_gpu_machine.py",
 		"--sha256 REVIEWED_SHA256 --accept-external", "complete=true",
 		"--max-micros APPROVED_MICROS", "start_outcome_unknown", "billing_ended_at",
-		"--resume MACHINE_ID", "checkpoint_sha256",
+		"--resume MACHINE_ID", "checkpoint_sha256", "ready_at - billing_started_at", "before staging",
 		"--storage large-v1", "large_storage.runtimes", "--runtime unreal-linux-v1",
 		"nan gpu machines unreal pack", "nan gpu machines unreal verify", "PLAN_SHA256", "--mode movie", "--mode sequence",
 		"volume_storage", "nan gpu machines volume push", "nan gpu machines volume pull", "nan gpu machines volume get",

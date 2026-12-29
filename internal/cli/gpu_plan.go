@@ -50,10 +50,7 @@ type planView struct {
 	RetainInput json.RawMessage `json:"retain_input,omitempty"`
 }
 
-var (
-	planGPU      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .()+_-]{0,95}$`)
-	planDeadline = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
-)
+var planGPU = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .()+_-]{0,95}$`)
 
 func (g gpuCommands) jobPlan() *cobra.Command {
 	plan := &cobra.Command{
@@ -93,7 +90,7 @@ Check plan status before retrying an uncertain request.`,
 		}
 		deadline, err := time.Parse(time.RFC3339, until)
 		now := time.Now()
-		if err != nil || !planDeadline.MatchString(until) || !deadline.After(now) || deadline.UTC().Year() > 9999 {
+		if err != nil || !gpuTimestamp.MatchString(until) || !deadline.After(now) || deadline.UTC().Year() > 9999 {
 			return gpuInvalid("set --until to a future RFC3339 timestamp with a time zone")
 		}
 		if longRunning && deadline.After(now.Add(planMaxDuration)) {
