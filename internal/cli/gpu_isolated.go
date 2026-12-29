@@ -62,6 +62,7 @@ var (
 
 type gpuIsolatedQuoteRequest struct {
 	PersistentRecovery bool   `json:"persistent_recovery,omitempty"`
+	RetryIsolation     bool   `json:"retry_isolation,omitempty"`
 	Recovery           string `json:"recovery,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	Minutes            *int   `json:"minutes,omitempty"`
@@ -214,13 +215,18 @@ func (g gpuCommands) isolatedQuote() *cobra.Command {
 		request := gpuIsolatedQuoteRequest{
 			Mode: program.Mode, Minutes: program.Minutes, Recovery: program.Recovery,
 			PersistentRecovery: program.PersistentRecovery,
+			RetryIsolation:     program.RetryIsolation,
 			Runtime:            runtimeName,
 			BundleB64:          base64.StdEncoding.EncodeToString(payload),
 			SHA256:             hash,
 		}
-		var quote gpuIsolatedQuote
-		if err := a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedQuotePath, request, &quote); err != nil {
+		var raw json.RawMessage
+		if err := a.client.GPU(c.Context(), http.MethodPost, gpuIsolatedQuotePath, request, &raw); err != nil {
 			return gpuIsolatedError(err)
+		}
+		var quote gpuIsolatedQuote
+		if !decodeGPUJSON(raw, &quote, true, false) {
+			return gpuIsolatedError(api.ErrInvalidGPUResponse)
 		}
 		if err := validateIsolatedQuote(&quote, runtimeName, hash, program); err != nil {
 			return err
@@ -259,7 +265,7 @@ untrusted bytes and is never rendered. No automatic retry charges.
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated quote --python bundle.json --json
   nan gpu jobs isolated quote --image ./layout --digest sha256:HEX --json
-  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --recover --persistent-recovery --json
+  nan gpu jobs isolated quote --python bundle.json --mode http --continuous --recover --persistent-recovery --retry-isolation --json
   nan gpu jobs isolated quote --python bundle.json --mode background --minutes 120 --json`
 	return cmd
 }
@@ -487,7 +493,7 @@ Failed one-shot attempts never retry automatically.
 ` + gpuIsolatedDisclosure + "\n\n" + isolatedProgramHelp
 	cmd.Example = `  nan gpu jobs isolated start QUOTE_ID --max-micros APPROVED_MICROS --json
   nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MICROS
-  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --persistent-recovery --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD --max-total-micros APPROVED_TOTAL`
+  nan gpu jobs isolated start QUOTE_ID --mode http --continuous --recover --persistent-recovery --retry-isolation --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD --max-total-micros APPROVED_TOTAL`
 	return cmd
 }
 
@@ -550,34 +556,22 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 		budgetFailureNote(p, root)
 		return
 	}
-	if job.PersistentRecovery && job.Status == "stopping" {
-		switch job.FailureCode {
-		case "interrupted", "execution_failed", "startup_timeout":
-			if job.CheckpointAt == "" {
-				if job.FailureCode != "startup_timeout" {
-					p.Note("NaN will not restart the program without a confirmed checkpoint. Check nan gpu jobs isolated get %s for release.", job.ID)
-					return
-				}
-				p.Note("%s", persistentFirstStart)
-			}
-			p.Note("%s", persistentWindow)
-			p.Note("Check nan gpu jobs isolated get %s for a replacement or cancel with nan gpu jobs isolated stop %s.", job.ID, job.ID)
-			return
-		}
+	if job.PersistentRecovery && job.Status == "stopping" && job.pendingRecoveryNote(p) {
+		return
 	}
 	if job.FailureCode == "interrupted" {
 		job.interruptedProgramNote(p)
 		return
 	}
 	if active {
-		if job.MaxTotalMicros > 0 {
+		if job.MaxTotalMicros > 0 || job.RetryIsolation {
 			p.Note("Renews every 15 minutes while credit and the lifetime cap allow. End with nan gpu jobs isolated stop %s.", job.ID)
 		} else {
 			p.Note("Renews every 15 minutes while credit lasts, with no total cap by default. End with nan gpu jobs isolated stop %s.", job.ID)
 		}
 		switch {
 		case job.PersistentRecovery:
-			p.Note("%s", persistentProgramNotice)
+			p.Note("%s", job.persistentNotice())
 		case job.RecoveryAttempts != nil && *job.RecoveryAttempts == 3:
 			p.Note("The chain has reached its replacement limit. Further VM loss ends the program.")
 		case job.Recovery != "":
@@ -593,6 +587,30 @@ func isolatedJobNotes(p *Printer, job gpuIsolatedJob) {
 	if hint := gpuIsolatedFailureHints[job.FailureCode]; hint != "" {
 		p.Note("%s", hint)
 	}
+}
+
+func (job gpuIsolatedJob) pendingRecoveryNote(p *Printer) bool {
+	switch job.FailureCode {
+	case "isolation_unavailable":
+		if !job.RetryIsolation || job.PreviousID == "" || job.CheckpointAt == "" {
+			p.Note("This VM failed validation and is not eligible for automatic replacement. Check nan gpu jobs isolated get %s for release.", job.ID)
+			return true
+		}
+		p.Note("%s", retryIsolationNotice)
+	case "interrupted", "execution_failed", "startup_timeout":
+		if job.CheckpointAt == "" {
+			if job.FailureCode != "startup_timeout" {
+				p.Note("NaN will not restart the program without a confirmed checkpoint. Check nan gpu jobs isolated get %s for release.", job.ID)
+				return true
+			}
+			p.Note("%s", persistentFirstStart)
+		}
+	default:
+		return false
+	}
+	p.Note("%s", persistentWindow)
+	p.Note("Check nan gpu jobs isolated get %s for a replacement or cancel with nan gpu jobs isolated stop %s.", job.ID, job.ID)
+	return true
 }
 
 func (g gpuCommands) isolatedList() *cobra.Command {

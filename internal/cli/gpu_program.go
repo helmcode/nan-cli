@@ -16,7 +16,7 @@ on start. A fixed run requires --max-micros. A continuous run requires
 The first hold includes startup, one 15 minute window and release. Renewals
 continue every 15 minutes while credit lasts, with no total cap by default. Review your
 automatic top-up settings. Use nan gpu jobs isolated stop JOB_ID to end it.
-On continuous start, optionally add --max-total-micros to set a lifetime
+On continuous start, add --max-total-micros to set a lifetime
 cap with the first reservation. Use a positive integer in EUR micros at
 least as large as --max-first-window-micros and at most 1000000000000.
 It covers billable startups, renewals, replacements and release across the
@@ -32,6 +32,11 @@ is billable each time. Work since the last checkpoint can repeat.
 To authorize persistent recovery, add --persistent-recovery to both
 quote and start with --continuous --recover.
 ` + persistentProgramNotice + `
+For a limited exception to VM validation failures, add --retry-isolation
+to both quote and start with --continuous --recover --persistent-recovery.
+This requires --max-total-micros on start. Verify retry_isolation is true
+in both responses.
+` + retryIsolationNotice + `
 Check recovery_retry_at with isolated get for the next retry time.
 Read /nan-resume.bin at startup (initially empty). Flush a line to stdout
 with NAN_CHECKPOINT_V1, one space and standard base64 for 1 to 65536 bytes
@@ -47,9 +52,21 @@ Programs have no outbound network access. Never upload secrets.`
 
 const persistentFirstStart = "NaN may retry an initial startup timeout only if its records prove the program was never dispatched across the entire chain. After dispatch, NaN never restarts without a checkpoint."
 
-const persistentProgramNotice = "Persistent recovery resumes from the last confirmed checkpoint after VM loss, a nonzero exit or a replacement startup timeout. An unconfirmed creation or VM validation failure ends recovery. " +
+const persistentTriggers = "Persistent recovery resumes from the last confirmed checkpoint after VM loss, a nonzero exit or a replacement startup timeout. "
+
+const retryIsolationNotice = "If a confirmed replacement fails with isolation_unavailable before readiness and dispatch, NaN may carry its authenticated checkpoint to a new VM after verified release and credential cleanup. The failed VM is never used. An unconfirmed creation or an initial VM validation failure ends recovery."
+
+const persistentProgramNotice = persistentTriggers + "An unconfirmed creation or VM validation failure ends recovery. " +
 	persistentFirstStart + " " + persistentWindow +
 	" NaN keeps searching after verified release within the original hourly and first hold limits while credit lasts. Each startup is billable. Work can repeat. Never replay an uncertain POST."
+
+func (p gpuIsolatedProgram) persistentNotice() string {
+	if !p.RetryIsolation {
+		return persistentProgramNotice
+	}
+	return persistentTriggers + retryIsolationNotice + " " + persistentFirstStart + " " + persistentWindow +
+		" Credit, hourly and first hold limits and the lifetime cap apply. Each startup is billable. Work can repeat. Never replay an uncertain POST."
+}
 
 const programRecoveryNotice = "After VM loss and verified release, NaN may start up to 3 paid replacements per chain from the last confirmed checkpoint. Each stays in the same region and has at least as much VRAM as the original GPU. The original hourly and first hold limits apply. Each startup is billable. Work can repeat. Never replay an uncertain POST."
 
@@ -61,12 +78,13 @@ type gpuIsolatedProgram struct {
 	Continuous         *bool  `json:"continuous,omitempty"`
 	Recovery           string `json:"recovery,omitempty"`
 	PersistentRecovery bool   `json:"persistent_recovery,omitempty"`
+	RetryIsolation     bool   `json:"retry_isolation,omitempty"`
 }
 
 func programMode(mode string) bool { return mode == "background" || mode == "http" }
 
 func (p gpuIsolatedProgram) valid() bool {
-	if p.PersistentRecovery && p.Recovery != "checkpoint" {
+	if (p.RetryIsolation && !p.PersistentRecovery) || (p.PersistentRecovery && p.Recovery != "checkpoint") {
 		return false
 	}
 	if p.Recovery != "" && (p.Recovery != "checkpoint" || !p.renews()) {
@@ -150,6 +168,7 @@ func (job gpuIsolatedJob) validRecovery() bool {
 type isolatedProgramFlags struct {
 	recover              bool
 	persistent           bool
+	retryIsolation       bool
 	mode                 string
 	continuous           bool
 	minutes              int
@@ -162,10 +181,11 @@ func (f *isolatedProgramFlags) flags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.continuous, "continuous", false, "renew every 15 minutes while credit lasts with no total cap by default")
 	cmd.Flags().BoolVar(&f.recover, "recover", false, "authorize paid checkpoint recovery with --continuous (default limit of 3 replacements per chain)")
 	cmd.Flags().BoolVar(&f.persistent, "persistent-recovery", false, "with --continuous --recover, retry from checkpoints with up to 3 paid replacements per rolling 24-hour window")
+	cmd.Flags().BoolVar(&f.retryIsolation, "retry-isolation", false, "with --persistent-recovery, authorize another paid VM after replacement validation fails (requires --max-total-micros on start)")
 	if cmd.Name() == "quote" {
 		cmd.Flags().IntVar(&f.minutes, "minutes", 0, "fixed program duration from 5 to 43200 minutes")
 	} else {
-		cmd.Flags().StringArrayVar(&f.lifetime, "max-total-micros", nil, "optional lifetime cap in EUR `micros` for --continuous, cannot be raised or removed")
+		cmd.Flags().StringArrayVar(&f.lifetime, "max-total-micros", nil, "lifetime cap (required with --retry-isolation) in EUR `micros` for --continuous, cannot be raised or removed")
 		cmd.Flags().StringVar(&f.total, "max-micros", "", "maximum total EUR micros for a fixed duration or one-shot job")
 		cmd.Flags().StringVar(&f.hourly, "max-hourly-micros", "", "maximum EUR micros per hour for a continuous program")
 		cmd.Flags().StringVar(&f.first, "max-first-window-micros", "", "maximum EUR micros for the first hold of a continuous program")
@@ -173,6 +193,9 @@ func (f *isolatedProgramFlags) flags(cmd *cobra.Command) {
 }
 
 func (f isolatedProgramFlags) validateMode(c *cobra.Command) error {
+	if c.Flags().Changed("retry-isolation") && (!f.retryIsolation || !f.persistent || !f.recover || !f.continuous) {
+		return gpuInvalid("use --retry-isolation only with --continuous --recover --persistent-recovery on both quote and start")
+	}
 	if c.Flags().Changed("persistent-recovery") && (!f.persistent || !f.recover || !f.continuous) {
 		return gpuInvalid("use --persistent-recovery only with --continuous --recover on both quote and start")
 	}
@@ -199,6 +222,7 @@ func (f isolatedProgramFlags) quote(c *cobra.Command) (gpuIsolatedProgram, error
 	if f.recover {
 		p.Recovery = "checkpoint"
 		p.PersistentRecovery = f.persistent
+		p.RetryIsolation = f.retryIsolation
 	}
 	if !p.valid() || c.Flags().Changed("minutes") && (f.continuous || f.mode == "") {
 		return gpuIsolatedProgram{}, gpuInvalid("use --mode background or --mode http with either --minutes 5..43200 or --continuous")
@@ -212,6 +236,7 @@ type gpuIsolatedStartRequest struct {
 	Continuous         *bool  `json:"continuous,omitempty"`
 	Recovery           string `json:"recovery,omitempty"`
 	PersistentRecovery bool   `json:"persistent_recovery,omitempty"`
+	RetryIsolation     bool   `json:"retry_isolation,omitempty"`
 	MaxMicros          int64  `json:"max_micros,omitempty"`
 	MaxHourly          int64  `json:"max_hourly_micros,omitempty"`
 	MaxFirst           int64  `json:"max_first_window_micros,omitempty"`
@@ -229,6 +254,7 @@ func (f isolatedProgramFlags) start(c *cobra.Command, id string) (gpuIsolatedSta
 	if f.recover {
 		req.Recovery = "checkpoint"
 		req.PersistentRecovery = f.persistent
+		req.RetryIsolation = f.retryIsolation
 	}
 	var err error
 	if !f.continuous {
@@ -247,6 +273,9 @@ func (f isolatedProgramFlags) start(c *cobra.Command, id string) (gpuIsolatedSta
 	if req.MaxFirst, err = gpuIsolatedMicros(f.first); err != nil {
 		return req, gpuInvalid("set --max-first-window-micros to a positive integer in EUR micros")
 	}
+	if f.retryIsolation && !c.Flags().Changed("max-total-micros") {
+		return req, gpuInvalid("--retry-isolation requires an explicit lifetime cap with --max-total-micros on start")
+	}
 	if c.Flags().Changed("max-total-micros") {
 		if len(f.lifetime) != 1 {
 			return req, gpuInvalid("specify --max-total-micros only once")
@@ -260,7 +289,8 @@ func (f isolatedProgramFlags) start(c *cobra.Command, id string) (gpuIsolatedSta
 }
 
 func (req gpuIsolatedStartRequest) confirmed(job gpuIsolatedJob) bool {
-	if job.QuoteID != req.QuoteID || job.Mode != req.Mode || job.Recovery != req.Recovery || job.PersistentRecovery != req.PersistentRecovery || job.renews() != (req.Continuous != nil && *req.Continuous) {
+	if job.QuoteID != req.QuoteID || job.Mode != req.Mode || job.Recovery != req.Recovery ||
+		job.PersistentRecovery != req.PersistentRecovery || job.RetryIsolation != req.RetryIsolation || job.renews() != (req.Continuous != nil && *req.Continuous) {
 		return false
 	}
 	// A replay can report a stricter cap, even below the original hold
@@ -276,7 +306,8 @@ func (req gpuIsolatedStartRequest) confirmed(job gpuIsolatedJob) bool {
 }
 
 func (q gpuIsolatedQuote) matchesProgram(p gpuIsolatedProgram) bool {
-	if !q.valid() || q.Mode != p.Mode || q.Recovery != p.Recovery || q.PersistentRecovery != p.PersistentRecovery || q.TimeoutSeconds == nil {
+	if !q.valid() || q.Mode != p.Mode || q.Recovery != p.Recovery ||
+		q.PersistentRecovery != p.PersistentRecovery || q.RetryIsolation != p.RetryIsolation || q.TimeoutSeconds == nil {
 		return false
 	}
 	if p.Mode == "" {
@@ -297,6 +328,9 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 		if q.PersistentRecovery {
 			flags += " --persistent-recovery"
 		}
+		if q.RetryIsolation {
+			flags += " --retry-isolation --max-total-micros APPROVED_TOTAL"
+		}
 	}
 	p.KV([][2]string{
 		{"Quote", q.QuoteID},
@@ -314,7 +348,9 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 	q.warnExpired(p)
 	p.Note("After approval run nan gpu jobs isolated start %s --mode %s %s", q.QuoteID, q.Mode, flags)
 	p.Note("Charges include startup up to 45 minutes and release up to 120 seconds. Billing continues until release is confirmed.")
-	if q.renews() {
+	if q.RetryIsolation {
+		p.Note("Replace APPROVED_TOTAL with the approved lifetime cap in EUR micros, at least %d. Renewals every 15 minutes, startups, replacements and release all count toward it. Check automatic top-ups. End with nan gpu jobs isolated stop JOB_ID.", q.MaxMicros)
+	} else if q.renews() {
 		p.Note("The first hold covers one window plus startup and release. Renews every 15 minutes while credit lasts, with no total cap by default. On start, add --max-total-micros to limit spending across the chain. Check automatic top-ups. End with nan gpu jobs isolated stop JOB_ID.")
 	}
 	if q.Mode == "http" {
@@ -323,7 +359,7 @@ func (q gpuIsolatedQuote) renderProgram(p *Printer) {
 	p.Note("The final result retains the last 1 MiB of ordinary stdout. Use nan gpu jobs isolated logs JOB_ID --out NEW_FILE for recent logs.")
 	if q.Recovery != "" {
 		if q.PersistentRecovery {
-			p.Note("%s", persistentProgramNotice)
+			p.Note("%s", q.persistentNotice())
 		} else {
 			p.Note("%s", programRecoveryNotice)
 		}
@@ -367,6 +403,9 @@ func (job gpuIsolatedJob) programSummary() string {
 		}
 		if job.PersistentRecovery {
 			line += "  persistent checkpoint recovery"
+			if job.RetryIsolation {
+				line += "  isolation retry authorized"
+			}
 			if job.RecoveryRetryAt != "" {
 				line += "  retry at " + job.RecoveryRetryAt
 			}
