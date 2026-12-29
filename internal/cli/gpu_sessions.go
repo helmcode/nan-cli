@@ -32,8 +32,9 @@ func (s gpuSessionProfile) valid() bool {
 
 func (g gpuCommands) machineSessions() *cobra.Command {
 	cmd := &cobra.Command{Use: "sessions", Short: "Run successive isolated commands on one GPU with a shared project", Long: `Upload a reviewed project with machines upload. Quote and approve each
-rental separately. Use the stable session ID to resume and the rental ID
-for commands, results, downloads and shutdown. Idle time is billable.
+rental separately. Use the stable session ID to resume or remove a snapshot.
+Use the rental ID for commands, results, downloads and shutdown.
+Idle time is billable.
 Commands share scratch space. Pause saves /tmp/project only, up to
 128 MiB for 30 days against your private quota and releases the GPU.
 Check warnings and settlement before leaving a rental unattended.
@@ -41,6 +42,7 @@ Check warnings and settlement before leaving a rental unattended.
 	cmd.AddCommand(g.sessionQuote(), g.sessionStart(), g.sessionDownload())
 	cmd.AddCommand(g.sessionViews()...)
 	cmd.AddCommand(g.sessionActions()...)
+	cmd.AddCommand(g.sessionExpiry()...)
 	return cmd
 }
 

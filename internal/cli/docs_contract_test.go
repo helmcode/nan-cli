@@ -122,7 +122,7 @@ func TestREADMESessionWorkflow(t *testing.T) {
 			t.Errorf("missing session example for %s", cmd.Name())
 		}
 	}
-	for _, want := range []string{"--limit-micros", "--max-micros", "--discard-unsaved", "--resume SESSION_ID", "session_not_settled", "correction_needed", "30 days", "128 MiB", "15 minutes", "--until settled", "--wait-for-space", "transfer_failed", "storage_full", "untrusted", "/tmp/project", "--id COMMAND_UUID", "--extract"} {
+	for _, want := range []string{"--confirm VERSION", "removable", "snapshot_changed", "irreversible", "--limit-micros", "--max-micros", "--discard-unsaved", "--resume SESSION_ID", "session_not_settled", "correction_needed", "30 days", "128 MiB", "15 minutes", "--until settled", "--wait-for-space", "transfer_failed", "storage_full", "untrusted", "/tmp/project", "--id COMMAND_UUID", "--extract"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("missing session guidance for %s", want)
 		}
