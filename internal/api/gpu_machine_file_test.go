@@ -219,3 +219,88 @@ func TestGPUMachineFileLargeBound(t *testing.T) {
 		t.Errorf("4 GiB: %v, %d calls", err, calls)
 	}
 }
+
+func TestGPUMachineVolumeLastPart(t *testing.T) {
+	const size int64 = 64 << 30
+	c := New("session")
+	calls := 0
+	c.http.Transport = partTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Path != "/api/gpu/machines/volumes/test/parts/8191" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer session" {
+			t.Fatalf("last part request %s %s", r.Method, r.URL.Path)
+		}
+		return partReply(http.StatusOK, strings.Repeat("x", GPUChunkSize)), nil
+	})
+	for _, test := range []struct{ n, offset int64 }{{size + 1, 0}, {size, 1}, {size, size}, {0, 0}, {size, -GPUChunkSize}} {
+		if err := c.GPUMachineVolume(t.Context(), "test", test.n, test.offset, io.Discard); !errors.Is(err, ErrInvalidGPUResponse) || calls != 0 {
+			t.Errorf("%+v: %v, %d calls", test, err, calls)
+		}
+	}
+	if err := c.GPUMachineVolume(t.Context(), "test", size, size-GPUChunkSize, io.Discard); err != nil || calls != 1 {
+		t.Fatalf("last part: %v, %d calls", err, calls)
+	}
+}
+
+func TestGPUMachineVolumeRetriesOnlyPUT(t *testing.T) {
+	for _, test := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPut, "/machines/volumes/test/parts/0", 3},
+		{http.MethodPost, "/machines/volumes", 1},
+		{http.MethodDelete, "/machines/volumes/test", 1},
+		{http.MethodPost, "/machines/volumes/test/finish", 1},
+	} {
+		c := New("session", WithClock(time.Now, func(time.Duration) <-chan time.Time { return time.After(0) }))
+		calls := 0
+		c.http.Transport = partTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			b, e := io.ReadAll(r.Body)
+			if e != nil || string(b) != "same" {
+				t.Fatal("request changed")
+			}
+			if r.Method == http.MethodPut {
+				deadline, ok := r.Context().Deadline()
+				if left := time.Until(deadline); !ok || left > 55*time.Second || left < 54*time.Second {
+					t.Errorf("part timeout = %v", left)
+				}
+			}
+			return partReply(http.StatusServiceUnavailable, ""), nil
+		})
+		var out struct{}
+		if err := c.GPU(t.Context(), test.method, test.path, []byte("same"), &out); err == nil || calls != test.want {
+			t.Fatalf("%s %s: %v, %d calls", test.method, test.path, err, calls)
+		}
+	}
+}
+
+func TestGPUMachineStageRetries(t *testing.T) {
+	const path = "/machines/volumes/test/projects/destination/parts/511"
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPut, path, 3},
+		{http.MethodPost, path, 1},
+		{http.MethodPut, "/machines/volumes/test/parts/0", 1},
+		{http.MethodPut, "/machines/volumes/test/projects/destination/finish", 1},
+	} {
+		c := New("session", WithClock(time.Now, func(time.Duration) <-chan time.Time { return time.After(0) }))
+		calls := 0
+		c.http.Transport = partTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Method != tc.method || r.URL.Path != "/api/gpu"+tc.path || r.ContentLength != 0 || r.Body != nil || r.Header.Get("Content-Type") != "" {
+				t.Fatal("expected an identical empty request")
+			}
+			return partReply(http.StatusServiceUnavailable, ""), nil
+		})
+		if err := c.GPU(t.Context(), tc.method, tc.path, nil, nil); err == nil || calls != tc.want {
+			t.Fatalf("%s %s: %v, %d calls", tc.method, tc.path, err, calls)
+		}
+	}
+	reply := partReply(http.StatusBadRequest, `{"error":"invalid_part"}`)
+	defer func() { _ = reply.Body.Close() }()
+	if err := gpuError(reply, http.MethodPut, path); !strings.Contains(err.Error(), "project") || !strings.Contains(err.Error(), "credentials") || !strings.Contains(err.Error(), "paths") || strings.Contains(err.Error(), "volume get") {
+		t.Errorf("expected a project staging error, got %v", err)
+	}
+}

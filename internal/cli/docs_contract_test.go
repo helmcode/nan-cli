@@ -94,6 +94,9 @@ func TestREADMEMachineWorkflow(t *testing.T) {
 		"--resume MACHINE_ID", "checkpoint_sha256",
 		"--storage large-v1", "large_storage.runtimes", "--runtime unreal-linux-v1",
 		"nan gpu machines unreal pack", "nan gpu machines unreal verify", "PLAN_SHA256", "--mode movie", "--mode sequence",
+		"volume_storage", "nan gpu machines volume push", "nan gpu machines volume pull", "nan gpu machines volume get",
+		"nan gpu machines volume list", "nan gpu machines volume stage", "nan gpu machines volume delete", "100 GiB", "64 GiB", "30 days",
+		"Keep a local copy", "Windows", "volume access", "repeated PNGs within a shot", "241 min", "258 min", "creates no checkpoint",
 		"packaged Linux build", "6,516 seconds", "1,908 seconds", "--storage medium-v1", "medium_storage.runtimes", "4 GiB", "1 GiB", "16 GiB",
 	} {
 		if !strings.Contains(section, want) {

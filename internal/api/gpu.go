@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-var machineProjectPart = regexp.MustCompile(`^/machines/projects/[^/]+/parts/[0-9]+$`)
+var (
+	machineUploadPart = regexp.MustCompile(`^/machines/(projects|volumes)/[^/]+/parts/[0-9]+$`)
+	machineStagePart  = regexp.MustCompile(`^/machines/volumes/[^/]+/projects/[^/]+/parts/[0-9]+$`)
+)
 
 // Dedicated GPUs use the CLI session as a bearer. The browser can revoke
 // access per session. Never fall back to a cookie or inference key.
@@ -60,7 +63,7 @@ func (c *Client) gpuRequest(ctx context.Context, method, path string, body any, 
 		req.Header.Set("Content-Type", contentType)
 	}
 	client := c.http
-	if method == http.MethodPut && machineProjectPart.MatchString(path) {
+	if method == http.MethodPut && (machineUploadPart.MatchString(path) || machineStagePart.MatchString(path)) {
 		// Leave room for the server's 40s part read limit and its reply.
 		uploader := *client
 		uploader.Timeout = 55 * time.Second
@@ -244,6 +247,33 @@ func gpuError(resp *http.Response, method, path string) error {
 		if minimum, parseErr := number.Int64(); parseErr == nil && minimum >= 15 && minimum <= 480 {
 			err.GPUMinMinutes = int(minimum)
 			err.Message = fmt.Sprintf("this project needs at least --minutes %d to stage inputs and collect results. Review a new quote before approving any spend", minimum)
+			return err
+		}
+	}
+	if method == http.MethodPut && machineStagePart.MatchString(route) {
+		switch wire.Error {
+		case "invalid_part", "incomplete_upload":
+			err.Message = "check the archive for possible credentials or invalid paths. Verify the reviewed digest and destination project ID before resuming the stage command"
+		case "job_storage_unavailable":
+			err.Message = "project storage unavailable. Check nan gpu storage status before resuming the stage command"
+		case "not_found":
+			err.Message = "snapshot or destination project unavailable. Check both IDs and their expiration"
+		}
+		if err.Message != "" {
+			return err
+		}
+	} else if strings.HasPrefix(route, "/machines/volumes") {
+		switch wire.Error {
+		case "invalid_volume":
+			err.Message = "verify the volume name, size and reviewed SHA-256"
+		case "invalid_part", "incomplete_upload":
+			err.Message = "check the uploaded byte count with nan gpu machines volume get ID before resuming"
+		case "job_storage_unavailable":
+			err.Message = "volume storage unavailable. Check total bytes and unfinished uploads with nan gpu machines volume list"
+		case "not_found":
+			err.Message = "snapshot unavailable. Check nan gpu machines volume list and nan gpu machines capabilities"
+		}
+		if err.Message != "" {
 			return err
 		}
 	}
@@ -436,10 +466,10 @@ func gpuError(resp *http.Response, method, path string) error {
 }
 
 func (c *Client) GPU(ctx context.Context, method, path string, body, out any) error {
-	// Project parts are immutable at a given offset. Retry only the
+	// Project and volume parts are immutable at a given offset. Retry only the
 	// identical bytes. Never replay a create, quote, start, stop or finish.
-	if part, ok := body.([]byte); ok && method == http.MethodPut && machineProjectPart.MatchString(path) {
-		return c.retryMachinePart(ctx, func() error { return c.gpuJSON(ctx, method, path, part, out) })
+	if _, binary := body.([]byte); method == http.MethodPut && (binary && machineUploadPart.MatchString(path) || body == nil && machineStagePart.MatchString(path)) {
+		return c.retryMachinePart(ctx, func() error { return c.gpuJSON(ctx, method, path, body, out) })
 	}
 	return c.gpuJSON(ctx, method, path, body, out)
 }
@@ -551,6 +581,19 @@ func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int
 	if size <= 0 || size > GPUMachineLargeBytes {
 		return ErrInvalidGPUResponse
 	}
+	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
+	return c.downloadMachineParts(ctx, prefix, 0, size, dst)
+}
+
+// GPUMachineVolume resumes only at a part boundary of an immutable snapshot.
+func (c *Client) GPUMachineVolume(ctx context.Context, id string, size, offset int64, dst io.Writer) error {
+	if size <= 0 || size > 64<<30 || offset < 0 || offset >= size || offset%GPUChunkSize != 0 {
+		return ErrInvalidGPUResponse
+	}
+	return c.downloadMachineParts(ctx, "/machines/volumes/"+url.PathEscape(id)+"/parts/", int(offset/GPUChunkSize), size-offset, dst)
+}
+
+func (c *Client) downloadMachineParts(ctx context.Context, prefix string, part int, size int64, dst io.Writer) error {
 	// Scope the longer timeout to each file part. Preserve the shared
 	// transport, redirect policy, caller deadline and ordinary JSON timeouts.
 	downloader := *c
@@ -561,8 +604,8 @@ func (c *Client) GPUMachineFile(ctx context.Context, id, fileID string, size int
 	// Hold one complete chunk plus an overrun sentinel. A partial response
 	// must not reach the destination or its digest before a successful retry.
 	buf := make([]byte, min(size, GPUChunkSize)+1)
-	prefix := "/machines/" + url.PathEscape(id) + "/files/" + url.PathEscape(fileID) + "/parts/"
-	for part := 0; size > 0; part++ {
+
+	for ; size > 0; part++ {
 		want := min(size, GPUChunkSize)
 		if err := downloader.retryMachinePart(ctx, func() error { return downloader.readMachinePart(ctx, prefix+strconv.Itoa(part), buf[:want+1]) }); err != nil {
 			return err
@@ -625,6 +668,10 @@ func (c *Client) readMachinePart(ctx context.Context, path string, buf []byte) e
 	if err != nil {
 		var remote *Error
 		if errors.As(err, &remote) && (remote.Status == http.StatusNotFound || remote.Status == http.StatusGone) {
+			if strings.HasPrefix(path, "/machines/volumes/") {
+				remote.Message = "snapshot unavailable. Check nan gpu machines volume list"
+				return err
+			}
 			remote.Message = "machine file unavailable. It may have expired or a newer checkpoint replaced it. Check nan gpu machines get MACHINE_ID before downloading again"
 		}
 		return err

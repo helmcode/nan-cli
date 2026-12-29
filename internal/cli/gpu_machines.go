@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,7 @@ type machineEditorProfile struct {
 }
 
 type machineCapabilities struct {
+	VolumeStorage    *volumeProfile         `json:"volume_storage,omitempty"`
 	Editor           *machineEditorProfile  `json:"unreal_editor,omitempty"`
 	MaxActiveRentals *int                   `json:"max_active_rentals,omitempty"`
 	MediumStorage    *machineStorageProfile `json:"medium_storage,omitempty"`
@@ -257,8 +259,18 @@ func (m machineRun) show(p *Printer) error {
 
 func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	var caps machineCapabilities
-	if err := a.client.GPU(ctx, http.MethodGet, machinePath+"/capabilities", nil, &caps); err != nil {
+	// Decode the optional profile independently. A future quota or schema
+	// must disable volume writes without blocking unrelated Machine commands.
+	wire := struct {
+		*machineCapabilities
+		Volume json.RawMessage `json:"volume_storage"`
+	}{machineCapabilities: &caps}
+	if err := a.client.GPU(ctx, http.MethodGet, machinePath+"/capabilities", nil, &wire); err != nil {
 		return caps, err
+	}
+	var profile volumeProfile
+	if len(wire.Volume) > 0 && json.Unmarshal(wire.Volume, &profile) == nil && profile.valid() {
+		caps.VolumeStorage = &profile
 	}
 	// Do not make default commands depend on support for a future storage version.
 	if caps.MediumStorage != nil && caps.MediumStorage.Storage != machineMediumStorage {
@@ -338,6 +350,9 @@ without an interactive editor.
 				a.p.Note("unreal-linux-v1 requires an explicit storage profile and your own packaged Linux build. No interactive editor.")
 			}
 		}
+		if profile := v.VolumeStorage; *v.Available && profile != nil {
+			a.p.Line(fmt.Sprintf("Volume snapshots up to %s each, %s total, retained for %d days. See nan gpu machines volume --help.", machineBytes(profile.SnapshotBytes), machineBytes(profile.TotalBytes), profile.RetentionDays))
+		}
 		if e := v.Editor; e != nil {
 			a.p.Line(fmt.Sprintf("Private Linux UE 5.9 Editor for offscreen Movie Render Queue (%s). Use --runtime %s --storage %s --editor-sha256 %s", machineBytes(e.Bytes), e.Runtime, e.Storage, e.SHA256))
 			a.p.Note("External GPU hosts can read your licensed engine and project. Only submit material you are authorized to share.")
@@ -371,7 +386,7 @@ without an interactive editor.
 		}
 		return nil
 	})
-	cmd.AddCommand(g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	cmd.AddCommand(g.machineVolume(), g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
 	return cmd
 }
 
@@ -489,13 +504,20 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		}
 		a.p.Line(fmt.Sprintf("Hourly %s  maximum %s (%d EUR micros)  expires %s", gpuEUR(q.HourlyMicros), gpuEUR(q.MaxMicros), q.MaxMicros, q.ExpiresAt))
 		a.p.Line(fmt.Sprintf("At most %d seconds for execution before staging deductions. Service includes %d seconds for collection.", q.Minutes*60-q.CollectionSeconds, q.CollectionSeconds))
-		if profile != nil {
+		switch {
+		case runtime == machineEditorRuntime:
+			a.p.Note("Planning reserves 8 seconds per input part plus 180 seconds for verification, 30 seconds of margin and 3,600 seconds for extraction and execution.")
+		case profile != nil:
 			a.p.Note("Planning reserves 8 seconds per input part plus 180 seconds for verification, 30 seconds of margin and at least 60 seconds for execution.")
-		} else if q.CollectionSeconds == 780 {
+		case q.CollectionSeconds == 780:
 			a.p.Note("Planning reserves 8 seconds per input part plus 30 seconds of margin and at least 60 seconds for execution.")
 		}
 		a.p.Note("Maximum hold includes 45 min startup and 2 min release. Time from allocation to failure may be billed. NaN absorbs costs above the maximum.")
-		a.p.Note("Recovery loses changes after the last confirmed checkpoint.")
+		if runtime == machineEditorRuntime {
+			a.p.Note("The editor-pack launcher creates no checkpoint. Plan a fresh rental for failed shots.")
+		} else {
+			a.p.Note("Recovery loses changes after the last confirmed checkpoint.")
+		}
 		a.p.Note("After approval: nan gpu machines start %s --max-micros %d", q.QuoteID, q.MaxMicros)
 		return nil
 	})
