@@ -1008,7 +1008,8 @@ nan gpu jobs isolated start QUOTE_ID --mode background --max-micros APPROVED_MIC
 
 **Continuous operation has no total cap by default.** For a lifetime limit
 from the first reservation, pass `--max-total-micros` on start. This is
-optional for both continuous modes. Enter a positive integer in EUR micros
+optional for both continuous modes unless you choose `--retry-isolation`.
+Enter a positive integer in EUR micros
 at least as large as `--max-first-window-micros` and at most 1000000000000.
 The limit covers the entire chain, including billable startups even when
 they fail, renewals, replacements and release. **You cannot raise or remove
@@ -1104,7 +1105,8 @@ looking for a replacement for up to 15 minutes from the interruption.
 To keep searching, pass `--continuous --recover --persistent-recovery`
 on **both** quote and start. Verify `"persistent_recovery":true` in both
 responses. This also covers a nonzero program exit and a replacement startup
-timeout. An unconfirmed creation or VM validation failure ends recovery.
+timeout. An unconfirmed creation always ends recovery. By default, a VM
+validation failure also ends recovery.
 After dispatch, NaN can only resume from a
 confirmed checkpoint. For an initial `startup_timeout`, NaN can retry
 without a checkpoint only if the database proves the program was never
@@ -1113,6 +1115,31 @@ paid replacements per rolling 24-hour window. After three, it waits until
 the oldest attempt leaves the window. Check `recovery_retry_at` on the
 current job for the next retry time, when available. Credit and the original
 hourly and first hold limits still apply. **There is no total spending cap by default.**
+
+**Optional retry after a replacement fails validation.** Add
+`--retry-isolation` on both quote and start with persistent recovery.
+This authorizes another billable startup and requires an explicit lifetime cap
+on start. Verify `"retry_isolation":true` in both responses and
+`max_total_micros` in the start receipt.
+
+```bash
+nan gpu jobs isolated quote --python job.json --mode background --continuous \
+  --recover --persistent-recovery --retry-isolation --json
+nan gpu jobs isolated start QUOTE_ID --mode background --continuous \
+  --recover --persistent-recovery --retry-isolation \
+  --max-hourly-micros APPROVED_HOURLY --max-first-window-micros APPROVED_FIRST_HOLD \
+  --max-total-micros APPROVED_TOTAL --json
+```
+
+Only an automatic replacement with a confirmed purchase and an authenticated
+checkpoint qualifies. If it fails with `isolation_unavailable` before it is
+ready and before dispatch, NaN can carry that checkpoint to another VM
+after verifying release and removing the failed VM's credentials. NaN never
+runs the program on the failed VM. An initial VM validation failure or a
+missing or invalid replacement checkpoint ends recovery. The same rolling
+limit and budget apply to every paid replacement. While the job is
+`stopping`, check `recovery_retry_at` and follow `replacement_id`. Do not
+start another job to retry the purchase.
 
 Use `nan gpu jobs isolated stop JOB_ID` to cancel the search. If the job
 reaches `stopped` or `failed` without a `replacement_id`, recovery has ended

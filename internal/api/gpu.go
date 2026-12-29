@@ -413,6 +413,10 @@ func gpuError(resp *http.Response, method, path string) error {
 			err.Message = "not enough job storage for another result. Active jobs reserve space within the 128 GiB limit. Wait for a job to finish or for stored files to expire before requesting a new quote"
 		}
 	case "persistent_consent_required":
+		if route == "/jobs/isolated/start" || route == "/jobs/isolated/quote" {
+			err.Message = "match the approved recovery policy on quote and start. Use --retry-isolation only if approved with --persistent-recovery and specify --max-total-micros on start"
+			break
+		}
 		err.Message = "the recovery policy must match the quote. Review paid replacements with no total cap before authorizing --persistent-recovery"
 	case "continuous_consent_required":
 		err.Message = "review automatic renewals and replacements before authorizing --continuous with both spending limits and no total cap"
