@@ -79,13 +79,15 @@ type farmStub struct {
 	owner     string
 	available int64
 	counts    []string
+	filters   []machineQuoteFilters
+	supports  bool
 	quoted    machineQuote
 	history   []machineRun
 	lose      bool
 }
 
-func (s *farmStub) preflight(context.Context) (string, int64, error) {
-	return s.owner, s.available, nil
+func (s *farmStub) preflight(context.Context) (farmPreflight, error) {
+	return farmPreflight{owner: s.owner, available: s.available, quoteFilters: s.supports}, nil
 }
 func (s *farmStub) list(context.Context) ([]machineRun, error) { return s.history, nil }
 func (s *farmStub) upload(context.Context, string, string) (string, error) {
@@ -93,7 +95,8 @@ func (s *farmStub) upload(context.Context, string, string) (string, error) {
 	return "ab001000-1000-4000-8000-000000000001", nil
 }
 
-func (s *farmStub) quote(_ context.Context, _, sha string, _ int) (machineQuote, error) {
+func (s *farmStub) quote(_ context.Context, _, sha string, _ int, filters machineQuoteFilters) (machineQuote, error) {
+	s.filters = append(s.filters, filters)
 	s.counts = append(s.counts, "quote")
 	q := s.quoted
 	q.SHA256 = sha
@@ -566,5 +569,46 @@ func TestFarmResumeBlocksFailedDownload(t *testing.T) {
 	}
 	if _, err = v.resumePlan(p); err == nil {
 		t.Fatal("must recover uncollected data first")
+	}
+}
+
+func TestFarmFiltersEveryQuoteAndChecksEveryResponse(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		for _, mismatch := range []bool{true, false} {
+			j, p, s, a := farmFixture(t)
+			s.supports = supported
+			want := machineQuoteFilters{}
+			if supported {
+				want = machineQuoteFilters{GPU: a.GPU, Region: a.Region}
+			}
+			count := len(p.Parts)
+			if mismatch {
+				s.quoted.Region = "Asia"
+				count = 1
+			}
+			err := j.launch(t.Context(), p, a, s)
+			if (err != nil) != mismatch || len(s.filters) != count || mismatch && slices.Contains(s.counts, "start") {
+				t.Fatal(err, s.filters, s.counts)
+			}
+			for _, f := range s.filters {
+				if f != want {
+					t.Fatal(f, want)
+				}
+			}
+		}
+	}
+}
+
+type busyFarmQuote struct{ *farmStub }
+
+func (b busyFarmQuote) quote(context.Context, string, string, int, machineQuoteFilters) (machineQuote, error) {
+	return machineQuote{}, errFarmBusy
+}
+
+func TestFarmBusyDoesNotAssumeBootstrapSlot(t *testing.T) {
+	j, p, s, a := farmFixture(t)
+	err := j.launch(t.Context(), p, a, busyFarmQuote{s})
+	if err == nil || gpuFailure(err).Code != "farm_busy" || strings.Contains(gpuFailure(err).Message, "bootstrap") || slices.Contains(s.counts, "start") {
+		t.Fatal(err, s.counts)
 	}
 }

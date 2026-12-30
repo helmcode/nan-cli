@@ -126,12 +126,12 @@ func (g gpuCommands) farmStart() *cobra.Command {
 		}
 		return v.show(a.p)
 	})
-	cmd.Long = farmWarning + " GPU and region filter the automatic offer. They do not direct placement. Each quote must match all limits. No automatic purchase retry. Use farm status after an interruption."
+	cmd.Long = farmWarning + " When quote_filters is enabled the server searches for the approved model and region. Older servers return a global offer. Each quote must match all limits. No automatic purchase retry. Use farm status after an interruption."
 	f := cmd.Flags()
 	f.StringVar(&approve.Digest, "approve", "", "Exact plan SHA-256 from farm plan or resume")
 	f.StringVar(&approve.Email, "account", "", "Exact signed-in account email")
-	f.StringVar(&approve.GPU, "gpu", "", "Exact model, RTX 3090 or RTX 4090")
-	f.StringVar(&approve.Region, "region", "", "Exact region, for example Europe")
+	f.StringVar(&approve.GPU, "gpu", "", machineGPUHelp)
+	f.StringVar(&approve.Region, "region", "", machineRegionHelp)
 	f.Int64Var(&approve.Hourly, "max-hourly-micros", 0, "Maximum EUR micros per hour per worker")
 	f.Int64Var(&approve.Budget, "budget-micros", 0, "Total EUR micros covering every hold at the hourly cap, including 47 extra minutes per worker")
 	f.StringVar(&before, "buy-before", "", "Latest time for new start requests (RFC3339)")
