@@ -17,6 +17,7 @@ import (
 // Decode only public fields. In particular, a snapshot error can include an
 // untrusted guest filename. Keep that out of both terminal and agent output.
 type sessionRental struct {
+	IdleSeconds   *int   `json:"idle_seconds,omitempty"`
 	RentalID      string `json:"rental_id"`
 	SessionID     string `json:"session_id"`
 	QuoteID       string `json:"quote_id"`
@@ -56,6 +57,9 @@ func (v sessionRental) valid() bool {
 	if !validGPUID(v.RentalID) || !validGPUID(v.SessionID) || v.RentalID == v.SessionID || !validGPUID(v.QuoteID) || v.CommandID != "" && !validGPUID(v.CommandID) ||
 		!machineLabel(v.GPU) || !machineLabel(v.Region) || (v.Runtime != machineRuntime && v.Runtime != machineBlenderRuntime) ||
 		!machineOptionalTime(&v.CreatedAt) || !machineOptionalTime(v.BillingStartedAt) || !machineOptionalTime(v.ReadyAt) || !machineOptionalTime(v.Deadline) || !machineOptionalTime(v.BillingEndedAt) || !machineOptionalTime(v.SnapshotExpiresAt) {
+		return false
+	}
+	if v.IdleSeconds != nil && *v.IdleSeconds != quickIdleSeconds && *v.IdleSeconds != 900 {
 		return false
 	}
 	if v.HourlyMicros <= 0 || v.MaxMicros <= 0 || v.MaxMicros > v.LimitMicros || v.LimitMicros > 1_000_000_000_000 ||
@@ -110,6 +114,12 @@ func (v sessionRental) warningText() string {
 	return ""
 }
 
+func (v sessionRental) showIdle(p *Printer) {
+	if v.IdleSeconds != nil {
+		p.Line(fmt.Sprintf("Idle pause threshold %d minutes", *v.IdleSeconds/60))
+	}
+}
+
 func (v sessionRental) summary(p *Printer) {
 	status := v.Phase
 	if *v.PausePending && !v.settled() {
@@ -126,12 +136,14 @@ func (v sessionRental) summary(p *Printer) {
 	}
 	p.Line(fmt.Sprintf("Rental %s  %s  %s  cost %s  held %s", v.RentalID, status, v.GPU, gpuEUR(*v.CostMicros), gpuEUR(*v.HeldMicros)))
 	p.Line(fmt.Sprintf("Session %s  quote %s  remaining %s", v.SessionID, v.QuoteID, gpuEUR(*v.RemainingMicros)))
+	v.showIdle(p)
 }
 
 func (v sessionRental) render(p *Printer) {
 	p.Line(fmt.Sprintf("Rental %s  %s  %s  %s  %s  %s", v.RentalID, v.State, v.Phase, v.GPU, v.Region, v.Runtime))
 	p.Line(fmt.Sprintf("Session %s  limit %s (%d EUR micros)  committed %s  remaining after holds %s", v.SessionID, gpuEUR(v.LimitMicros), v.LimitMicros, gpuEUR(v.LimitMicros-*v.RemainingMicros), gpuEUR(*v.RemainingMicros)))
 	p.Line(fmt.Sprintf("Rental cost %s  held %s  maximum %s  hourly %s", gpuEUR(*v.CostMicros), gpuEUR(*v.HeldMicros), gpuEUR(v.MaxMicros), gpuEUR(v.HourlyMicros)))
+	v.showIdle(p)
 	p.Line("Quote " + v.QuoteID + "  created " + v.CreatedAt)
 	if v.CommandID != "" {
 		p.Line("Latest command " + v.CommandID)

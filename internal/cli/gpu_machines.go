@@ -101,6 +101,7 @@ type machineEditorProfile struct {
 }
 
 type machineCapabilities struct {
+	AlternateHost    bool                   `json:"alternate_host,omitempty"`
 	Sessions         *gpuSessionProfile     `json:"sessions,omitempty"`
 	VolumeStorage    *volumeProfile         `json:"volume_storage,omitempty"`
 	Editor           *machineEditorProfile  `json:"unreal_editor,omitempty"`
@@ -380,8 +381,16 @@ without an interactive editor.
 		if profile := v.VolumeStorage; *v.Available && profile != nil {
 			a.p.Line(fmt.Sprintf("Volume snapshots up to %s each, %s total, retained for %d days. See nan gpu machines volume --help.", machineBytes(profile.SnapshotBytes), machineBytes(profile.TotalBytes), profile.RetentionDays))
 		}
+		if v.AlternateHost {
+			a.p.Line("Use start --alternate-host to allow one immediate host change before purchase within the quoted terms.")
+		}
 		if s := v.Sessions; s != nil {
-			a.p.Line(fmt.Sprintf("Reusable sessions available: %t  %s  %d idle seconds  %s snapshots for %d days. See nan gpu machines sessions --help.", *s.Available, strings.Join(s.Runtimes, ", "), s.IdleSeconds, machineBytes(s.SnapshotBytes), s.RetentionDays))
+			a.p.Line(fmt.Sprintf("Reusable sessions available: %t  %s  %s snapshots for %d days. See nan gpu machines sessions --help.", *s.Available, strings.Join(s.Runtimes, ", "), machineBytes(s.SnapshotBytes), s.RetentionDays))
+			if s.QuickIdleSeconds == quickIdleSeconds {
+				a.p.Line("New rentals request a pause after 10 minutes idle. Older rentals may use 15 minutes.")
+			} else {
+				a.p.Note("This server only advertises 15 minutes idle. Wait for the server update before starting a new session.")
+			}
 		}
 		if e := v.Editor; e != nil {
 			a.p.Line(fmt.Sprintf("Private Linux UE 5.9 Editor for offscreen Movie Render Queue (%s). Use --runtime %s --storage %s --editor-sha256 %s", machineBytes(e.Bytes), e.Runtime, e.Storage, e.SHA256))
@@ -559,23 +568,58 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 	return cmd
 }
 
+const alternateHostHelp = "if the quoted host disappears before purchase, allow one immediate switch with the same GPU, region, runtime, storage, duration and price. No queue or purchase retry"
+
+type machineStartRequest struct {
+	QuoteID       string `json:"quote_id"`
+	MaxMicros     int64  `json:"max_micros"`
+	LimitMicros   int64  `json:"limit_micros,omitempty"`
+	IdleSeconds   int    `json:"idle_seconds,omitempty"`
+	AlternateHost bool   `json:"alternate_host,omitempty"`
+}
+
+func (r machineStartRequest) checkSupport(ctx context.Context, a *app) error {
+	if !r.AlternateHost && r.IdleSeconds == 0 {
+		return nil
+	}
+	caps, err := gpuMachineCaps(ctx, a)
+	if err != nil {
+		return err
+	}
+	// A replay can recover a rental while admission is closed. Check protocol
+	// support here and let the server decide whether this quote can start.
+	if r.IdleSeconds != 0 && (caps.Sessions == nil || caps.Sessions.QuickIdleSeconds != r.IdleSeconds) {
+		return gpuProblem("quick_idle_unavailable", "no start sent. Check session access and server support for a 10-minute idle pause with nan gpu machines capabilities. Retry after the server update", nil)
+	}
+	if r.AlternateHost && !caps.AlternateHost {
+		return gpuProblem("alternate_host_unavailable", "no start sent. Check nan gpu machines capabilities for --alternate-host support before starting", nil)
+	}
+	return nil
+}
+
 func (g gpuCommands) machineStart() *cobra.Command {
+	var alternate bool
 	var capText string
 	cmd := g.command("start QUOTE_ID", "Start one detached, billable machine with explicit approval", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		limit, err := gpuIsolatedMicros(capText)
 		if err != nil {
 			return err
 		}
+		req := machineStartRequest{QuoteID: args[0], MaxMicros: limit, AlternateHost: alternate}
+		if err := req.checkSupport(c.Context(), a); err != nil {
+			return err
+		}
 		var m machineRun
-		err = a.client.GPU(c.Context(), http.MethodPost, machinePath+"/start", map[string]any{"quote_id": args[0], "max_micros": limit}, &m)
+		err = a.client.GPU(c.Context(), http.MethodPost, machinePath+"/start", req, &m)
 		if err != nil && !gpuOutcomeUnknown(err) {
 			return err
 		}
 		if err != nil || !m.valid() || m.QuoteID != args[0] || m.MaxMicros > limit {
-			return gpuProblem("start_outcome_unknown", "check nan gpu machines list for quote "+args[0]+" before retrying. Only replay this same quote and maximum", nil)
+			return gpuProblem("start_outcome_unknown", "check nan gpu machines list for quote "+args[0]+" before retrying. Only replay this same quote, maximum and host choice", nil)
 		}
 		return m.show(a.p)
 	})
+	cmd.Flags().BoolVar(&alternate, "alternate-host", false, alternateHostHelp)
 	cmd.Flags().StringVar(&capText, "max-micros", "", "required authorized maximum in EUR micros covering startup, service and release")
 	return cmd
 }

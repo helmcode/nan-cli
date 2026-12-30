@@ -305,6 +305,14 @@ func gpuError(resp *http.Response, method, path string) error {
 			return err
 		}
 	}
+	if decodeErr == nil && method == http.MethodPost && err.Status == http.StatusConflict && wire.Error == "start_options_conflict" && (route == "/machines/start" || route == "/machines/sessions/start") {
+		list := "nan gpu machines list"
+		if route == "/machines/sessions/start" {
+			list = "nan gpu machines sessions list"
+		}
+		err.Message = "start options differ from the original rental. Check its status with " + list + ". Do not start another rental"
+		return err
+	}
 	if decodeErr == nil && strings.HasPrefix(route, "/machines/sessions") {
 		if hint, ok := machineSessionHints[wire.Error]; ok {
 			err.Message = hint

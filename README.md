@@ -812,8 +812,11 @@ absorbs costs above the approved maximum.
 
 #### Reuse a GPU between commands
 
-With CLI 0.2.55 or later, check `nan gpu machines capabilities --json`.
-Look for `sessions.available=true` and the runtime in `sessions.runtimes`.
+With CLI 0.2.57 or later, check `nan gpu machines capabilities --json`.
+Look for `sessions.available=true`, `sessions.quick_idle_seconds=600`
+and the runtime in `sessions.runtimes`. If the server lacks the 10-minute
+option, this CLI stops before starting a rental. Check access and wait
+for the server update.
 Use a session to load a project once and run successive shell scripts on
 one rented GPU. Commands run one at a time in fresh offline sandboxes.
 Commands share temporary files. Only `/tmp/project` is saved on pause.
@@ -843,11 +846,25 @@ nan gpu machines sessions wait RENTAL_ID --until idle --json
 ```
 
 Use whole EUR micros (1,000,000 per EUR). Approve each rental separately.
+One approval can cover the reviewed project, external transfer, specified
+work, pause and download within the agreed limits. Ask again for new
+spending, deletions or a change of scope.
 The cumulative session ceiling stays fixed across resumes. Keep the
 `session_id` for resume and snapshot removal. Use the current `rental_id`
 for commands, status, downloads and shutdown.
 For `start_outcome_unknown`, look up the quote in the list and only
-retry with that same quote and both original limits.
+retry with that same quote, both original limits and the same start options.
+On `start_options_conflict`, check the original rental in
+`nan gpu machines sessions list`. Do not launch another rental.
+
+**Optional host change.** If the user approves and capabilities include
+`alternate_host=true`, add `--alternate-host` to the original
+`sessions start` or `machines start` command. If the quoted host disappears
+before purchase, NaN can switch immediately to one other host with the
+same GPU model, VRAM, region, runtime, storage, duration and quoted rate.
+The approved maximum stays fixed. If no host matches, the attempt stops.
+There is no waiting list or second purchase attempt. Omit the flag to
+require the original host.
 
 **Idle time is billable.** Prepare scripts in advance and keep them
 private. For example, to run the uploaded entry point and keep its output
@@ -884,9 +901,12 @@ nan gpu machines sessions wait RENTAL_ID --until settled --json
 nan gpu machines sessions download RENTAL_ID --out project.nansnap --extract recovered --json
 ```
 
-Pause waits for the current command. The worker also attempts a pause
-after 15 minutes idle or near the deadline. Check the final state,
-warnings, cost and snapshot expiry. Billing can continue during retries.
+Pause waits for the current command. For each new or resumed rental,
+the worker attempts a pause after 10 minutes idle or near the deadline.
+Older clients use 15 minutes. The capabilities field `sessions.idle_seconds`
+describes this legacy default. Check the actual `idle_seconds` on each
+rental in `sessions get` or `sessions list`. Check the final state, warnings,
+cost and snapshot expiry. Billing can continue during saving and retries.
 
 - For `transfer_failed`, the worker retries automatically and the CLI keeps
   waiting. Check `sessions get` for current progress.
@@ -967,9 +987,16 @@ Keep these values so you can reconcile an interrupted request.
 nan gpu machines start QUOTE_ID --max-micros APPROVED_MICROS --json
 ```
 
+By default this requires the quoted host. To authorize one immediate
+switch before purchase within the same terms, check `alternate_host=true`
+in capabilities and add `--alternate-host` to the start command above.
+See [Reuse a GPU between commands](#reuse-a-gpu-between-commands) for
+the matching rules. On `start_options_conflict`, inspect the original
+rental with `nan gpu machines list` and stop.
+
 Save the returned `id` as `MACHINE_ID`. If the response is lost or you see
 `start_outcome_unknown`, run `list` and look for the matching
-`machines[].quote_id`. Only replay the original quote and maximum.
+`machines[].quote_id`. Only replay the original quote, maximum and host choice.
 Starting a different quote can incur a second charge.
 
 ```bash
