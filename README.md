@@ -535,6 +535,65 @@ and obtain explicit removal approval for that ID. Repeat the exact ID.
 nan gpu machines volume delete SNAPSHOT_ID --confirm SNAPSHOT_ID --json
 ```
 
+#### Render independent Blender frames on multiple GPUs
+
+On Linux or macOS, pack textures and fonts into a single Blender 4.5 scene and
+make linked data local. Use independent frames with baked simulations. The
+launcher uses Cycles CUDA with automatic scripts and the sequencer disabled.
+It saves 8-bit RGB PNGs. Keep the directory on a private local disk. Never
+copy it to another client to launch the same plan.
+
+```bash
+nan gpu machines farm plan studio.blend --first 1 --last 144 --workers 2 --width 1440 --height 810 --samples 64 --minutes 90 --out studio --json
+nan gpu status --json
+```
+
+Planning works offline. Inspect each archive and the displayed SHA-256 values.
+A packed scene can contain confidential paths and assets that a scanner cannot
+detect. Each range goes to an external host as a separate medium-v1 project.
+Use 1–4 ranges. Each must fit a 256 MiB checkpoint even without compression.
+Use fewer frames per worker or reduce the resolution if necessary.
+
+Approve the exact plan digest, account, model, region, purchase deadline,
+hourly cap and total budget together. Hosts start in sequence and can render
+concurrently. Model and region filter the automatic offer. They do not
+select the host. A mismatched offer stops the launch. Capacity is never
+reserved by planning. Each new purchase needs
+a matching live offer. At an hourly cap of 750000 EUR micros, each 90-minute
+rental may hold up to 1712500 micros including 47 additional minutes for setup
+and release. Two holds need 3425000 micros (€3.425) available. Holds may trigger
+automatic card top-ups if enabled. Check this setting before starting.
+
+```bash
+nan gpu machines farm start studio --approve PLAN_SHA256 --account EMAIL --gpu "RTX 3090" --region "North America" --max-hourly-micros 750000 --budget-micros 3425000 --buy-before RFC3339_TIME --accept-external --alternate-host --json
+nan gpu machines farm status studio --json
+nan gpu machines farm wait studio --json
+nan gpu machines farm assemble studio --fps 24 --out studio.mp4
+```
+
+Keep the CLI open until launch finishes. The optional alternate host must match
+the approved offer. A rejected or ambiguous purchase stops further purchases.
+Interrupting the CLI leaves accepted rentals running and billing. Use
+`nan gpu machines list` and `nan gpu machines stop MACHINE_ID` if needed.
+After a lost response, use farm status to reconcile by quote ID. If the
+outcome stays unknown, resolve the rental before any further purchase.
+
+Inspect each range in `parts`. If a result is damaged, `wait` checks the checkpoint and collects the other ranges. For `collection_error`, check local storage and repeat `wait` before paying for missing frames. A range marked `uncertain` can still be billing. Use its `quote_id` to reconcile the purchase. You can collect the other ranges, but `resume` stays blocked until the uncertainty is resolved.
+
+Run wait within 24 hours to download and verify results. Check `complete`
+even after a successful wait. With all frames verified, assemble works
+offline using FFmpeg with libx264 on your PATH. For incomplete work, once
+the previous rentals have settled, prepare just the missing frames locally
+from the original scene and verified results.
+
+```bash
+nan gpu machines farm resume studio --scene studio.blend --out remaining --workers 2 --json
+```
+
+Review this new plan and authorize its cost separately. The new directory
+includes copies of verified frames. Status, wait, resume and assemble never
+purchase a rental.
+
 #### Larger projects and packaged Unreal builds
 
 Pick the smallest profile that fits your inputs, work files, results and
