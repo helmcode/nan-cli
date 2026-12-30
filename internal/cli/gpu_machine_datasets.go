@@ -113,6 +113,27 @@ func uploadDataset(ctx context.Context, a *app, f *os.File, size int64, digest s
 	return final, nil
 }
 
+// A dataset archive written inside the directory it packs would be read back
+// as an input and could grow without bound.
+func machineOutInside(out, dir string) bool {
+	dirAbs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(dirAbs); err == nil {
+		dirAbs = resolved
+	}
+	outAbs, err := filepath.Abs(out)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(outAbs)); err == nil {
+		outAbs = filepath.Join(resolved, filepath.Base(outAbs))
+	}
+	rel, err := filepath.Rel(dirAbs, outAbs)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func machineDatasetExpiry(d machineDataset) string {
 	if d.ExpiresAt == "" {
 		return "not finished"
@@ -128,8 +149,9 @@ func (g gpuCommands) machineDatasets() *cobra.Command {
 uploading the project twice. Pack a directory, or upload any single file
 such as a parquet, npy or tar archive. Uploads are verified locally, sent in
 8 MiB parts and kept for seven days after they finish. Quote with
---storage xlarge-v1 --dataset DATASET_ID to stage one. Every command accepts
---json. Nothing is rented or executed by these commands.
+--storage xlarge-v1 --dataset DATASET_ID to stage one; the rental mounts it
+read-only at /dataset.bin, outside the project, output and checkpoint limits.
+Every command accepts --json. Nothing is rented or executed by these commands.
 ` + machineWarning,
 	}
 	cmd.AddCommand(g.datasetPack(), g.datasetUpload(), g.datasetList(), g.datasetGet(), g.datasetRemove())
@@ -141,10 +163,12 @@ func (g gpuCommands) datasetPack() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "pack DIRECTORY", Short: "Pack a data directory into a canonical archive offline",
 		Long: `Package every regular file in a trusted directory into a canonical USTAR
-archive. Unlike a project, the directory does not need main.py, and its
-contents are not scanned for credentials because datasets hold arbitrary
-binary data. Up to 4,096 files and 8 GiB including archive headers. Choose an
-output path outside the source directory. Nothing is uploaded or executed.`,
+archive, staged read-only at /dataset.bin by a quote. Unlike a project, the
+directory does not need main.py, and its contents are not scanned for
+credentials because datasets hold arbitrary binary data. Up to 4,096 regular
+files and 8 GiB including archive headers, with ASCII names using letters,
+digits, _, . and -, no hidden paths and no links. Choose an output path
+outside the source directory. Nothing is uploaded or executed.`,
 		Annotations: map[string]string{"local-only": "true"},
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 || out == "" || strings.HasPrefix(out, "-") {
@@ -160,6 +184,9 @@ output path outside the source directory. Nothing is uploaded or executed.`,
 			if err != nil || !info.IsDir() {
 				return machineDatasetError()
 			}
+			if machineOutInside(out, args[0]) {
+				return gpuInvalid("output archive path must be outside the source directory")
+			}
 			root, err := os.OpenRoot(filepath.Clean(args[0]))
 			if err != nil {
 				return machineDatasetError()
@@ -171,7 +198,7 @@ output path outside the source directory. Nothing is uploaded or executed.`,
 			}
 			var result machineManifest
 			err = gpuSave(out, func(f *os.File) error {
-				result, err = packMachineTree(root, f, machinePackOptions{invalid: machineDatasetError(), limit: api.GPUMachineDatasetBytes})
+				result, err = packMachineTree(root, f, machinePackOptions{invalid: machineDatasetError(), limit: api.GPUMachineDatasetBytes, explain: true})
 				return err
 			})
 			if err != nil {

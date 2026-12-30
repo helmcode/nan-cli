@@ -855,7 +855,9 @@ A dataset is immutable once finished and kept for seven days. Stage it with
 directory offline without `main.py`, or upload any single file such as a
 parquet, npy or tar archive. Uploads are hashed locally and sent in 8 MiB
 parts. Dataset contents are not scanned for credentials, so review them
-before sharing.
+before sharing. A quote mounts the dataset **read-only at `/dataset.bin`**,
+outside the project, output and checkpoint limits, so unpack or memory-map
+it instead of executing from it.
 
 ```bash
 nan gpu machines datasets pack ./data --out data.tar --json
@@ -882,12 +884,18 @@ Datasets, compile cache and more than one GPU require `--storage xlarge-v1`.
 The quote echoes `dataset_sha256`, `compile_cache` and `gpu_count`. Check
 them before approving a start.
 
-Recent stdout is available while the machine is ready. Without `--out` the
-CLI sanitizes control sequences and prints the bytes. With `--out` it saves
-the raw verified bytes to a new private file. `--follow` polls every
-`--interval` seconds (at least 2) and prints only new bytes, with a
-`[... N bytes skipped ...]` marker when the ring buffer discards data.
-Follow stops cleanly when the machine leaves `ready`.
+Recent **merged stdout and stderr, including Python tracebacks**, is
+available while the machine is `ready`. Never print secrets or private
+values to stdout or stderr: the ring buffer keeps them for the whole rental.
+Without `--out` the CLI normalizes line endings, sanitizes control sequences
+and invalid UTF-8, and prints the text. With `--out` it saves the raw
+verified bytes to a new private file. `--follow` polls every `--interval`
+seconds (at least 2), prints only new bytes and keeps a multi-byte character
+whole across polls, with a `[... N bytes skipped ...]` marker when the ring
+buffer discards data. It waits while the machine is `queued` or
+`provisioning`, retries a transient read failure up to three times, and stops
+cleanly once the rental is `stopping`, `stopped` or `failed`, or on Ctrl+C.
+Bytes verified before a permanent failure or Ctrl+C are kept in `--out`.
 
 ```bash
 nan gpu machines logs MACHINE_ID --follow

@@ -161,7 +161,10 @@ var machineHints = map[string]string{
 	"invalid_project":       "verify the project archive and reviewed SHA-256, then pack the project again",
 	"invalid_part":          "check the project ID and uploaded byte count",
 	"incomplete_upload":     "resume uploading the reviewed project before requesting a quote",
-	"machine_not_ready":     "the machine is no longer ready. Logs are final and the rental has finished or stopped",
+	"invalid_dataset":       "use one regular file from 1 byte to 8 GiB with the matching lowercase SHA-256 from nan gpu machines datasets pack or shasum -a 256, and pass --accept-external. A dataset is one staged file, not a job bundle",
+	"dataset_in_use":        "the dataset still has staged copies. Wait for those rentals to finish before deleting it",
+	"active_job":            "a rental still uses this dataset. Wait for it to finish before deleting",
+	"machine_not_ready":     "logs are available only while the machine is ready. Wait for startup to finish, or check final artifacts if it has stopped",
 }
 
 // GPUJobDiagnostic contains public placement or upload details, never a launchable quote.

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -93,123 +95,250 @@ func machineLogDelta(next *int64, started *bool, offset int64, data []byte) (int
 	return 0, data[start:]
 }
 
-func followMachineLogs(ctx context.Context, interval time.Duration, poll func(context.Context) (machineLogChunk, error), emit func(machineLogChunk) error) error {
+// A follow reads the log ring buffer until the rental stops. Status tells a
+// machine that is still starting apart from one that can no longer serve
+// logs, so a queued or provisioning rental is waited for instead of being
+// reported as finished.
+type machineLogFollow struct {
+	Interval time.Duration
+	Poll     func(context.Context) (machineLogChunk, error)
+	Status   func(context.Context) (string, error)
+	Waiting  func(string)
+	Emit     func(machineLogChunk) error
+}
+
+func followMachineLogs(ctx context.Context, f machineLogFollow) error {
+	const maxRetries = 3
 	var next int64
-	var started bool
+	var started, noted bool
+	retries := 0
 	for {
-		chunk, err := poll(ctx)
+		chunk, err := f.Poll(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
+		delay := f.Interval
 		if err != nil {
 			if gpuFailure(err).Code == "machine_not_ready" {
-				return errMachineLogsDone
+				state, stateErr := f.Status(ctx)
+				if ctx.Err() != nil {
+					return nil
+				}
+				switch {
+				case stateErr == nil && (state == "stopping" || state == "stopped" || state == "failed"):
+					// The rental can no longer append output.
+					return errMachineLogsDone
+				case stateErr == nil:
+					// queued, provisioning or a ready race: keep polling.
+					if !noted {
+						f.Waiting(state)
+						noted = true
+					}
+					retries = 0
+					if !machineLogSleep(ctx, delay) {
+						return nil
+					}
+					continue
+				default:
+					err = stateErr
+				}
 			}
-			return err
+			// A single 429, 503 or dropped connection must not end a follow.
+			if !api.MachineReadTransient(err) || retries >= maxRetries {
+				return err
+			}
+			delay = min(delay<<retries, 40*time.Second)
+			retries++
+		} else {
+			retries = 0
+			skipped, data := machineLogDelta(&next, &started, chunk.Offset, chunk.Data)
+			chunk.Skipped = skipped
+			chunk.Data = data
+			if err := f.Emit(chunk); err != nil {
+				return err
+			}
 		}
-		skipped, data := machineLogDelta(&next, &started, chunk.Offset, chunk.Data)
-		chunk.Skipped = skipped
-		chunk.Data = data
-		if err := emit(chunk); err != nil {
-			return err
-		}
-		select {
-		case <-ctx.Done():
+		if !machineLogSleep(ctx, delay) {
 			return nil
-		case <-time.After(interval):
 		}
 	}
+}
+
+func machineLogSleep(ctx context.Context, delay time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return true
+	}
+}
+
+// machineLogText normalizes the bare carriage returns that progress bars use
+// before sanitizing, so each update starts on its own line.
+func machineLogText(data []byte) string {
+	if bytes.IndexByte(data, '\r') >= 0 {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	}
+	return runs.Sanitize(string(data))
+}
+
+// machineLogCarry holds back up to three trailing bytes of an incomplete
+// UTF-8 sequence so the next poll can complete it. Sanitizing would otherwise
+// print one replacement character per half of a split character.
+func machineLogCarry(pending *[]byte, data []byte) []byte {
+	if len(*pending) > 0 {
+		data = append(*pending, data...)
+		*pending = nil
+	}
+	for i := len(data) - 1; i >= 0 && len(data)-i <= utf8.UTFMax-1; i-- {
+		b := data[i]
+		if b < utf8.RuneSelf {
+			return data
+		}
+		if b&0xc0 == 0x80 {
+			continue
+		}
+		size := 0
+		switch {
+		case b&0xf8 == 0xf0:
+			size = 4
+		case b&0xf0 == 0xe0:
+			size = 3
+		case b&0xe0 == 0xc0:
+			size = 2
+		}
+		if size == 0 || len(data)-i >= size {
+			return data
+		}
+		*pending = append([]byte(nil), data[i:]...)
+		return data[:i]
+	}
+	return data
 }
 
 func (g gpuCommands) machineLogs() *cobra.Command {
 	var out string
 	var follow bool
 	var interval int
-	cmd := g.command("logs MACHINE_ID", "Show or save verified machine stdout", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
+	cmd := g.command("logs MACHINE_ID", "Show or save verified machine output", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if interval < 2 {
 			return gpuInvalid("set --interval to at least 2 seconds")
 		}
 		id := args[0]
 		var total int
-		emit := func(chunk machineLogChunk) error {
+		var pending []byte
+		// snapshot reports what one verified read contains. It never prints
+		// the bytes themselves, so both output modes share it.
+		snapshot := func(chunk machineLogChunk) error {
 			if chunk.Skipped > 0 && !a.p.JSONMode() {
 				a.p.Line(fmt.Sprintf("[... %d bytes skipped ...]", chunk.Skipped))
 			}
-			if a.p.JSONMode() {
-				return a.p.JSON(map[string]any{
-					"machine_id": id, "offset": chunk.Offset, "output_bytes": len(chunk.Data),
-					"skipped_bytes": chunk.Skipped, "sha256": chunk.SHA256,
-				})
-			}
-			if len(chunk.Data) == 0 {
+			if !a.p.JSONMode() {
 				return nil
 			}
-			total += len(chunk.Data)
-			a.p.Block(runs.Sanitize(string(chunk.Data)))
+			return a.p.JSON(map[string]any{
+				"machine_id": id, "offset": chunk.Offset, "output_bytes": len(chunk.Data),
+				"skipped_bytes": chunk.Skipped, "sha256": chunk.SHA256,
+			})
+		}
+		status := func(ctx context.Context) (string, error) {
+			m, err := machineRead(ctx, a, id, false)
+			return m.Status, err
+		}
+		waiting := func(state string) {
+			if !a.p.JSONMode() {
+				a.p.Note("Waiting for machine to become ready. Current status: %s. Ctrl+C ends the local follow only.", state)
+			}
+		}
+		poll := func(ctx context.Context) (machineLogChunk, error) { return machineLogSnapshot(ctx, a, id) }
+		followLogs := func(emit func(machineLogChunk) error) error {
+			err := followMachineLogs(c.Context(), machineLogFollow{
+				Interval: time.Duration(interval) * time.Second,
+				Poll:     poll,
+				Status:   status,
+				Waiting:  waiting,
+				Emit:     emit,
+			})
+			if errors.Is(err, errMachineLogsDone) {
+				if !a.p.JSONMode() {
+					a.p.Note("Machine %s is no longer ready. Logs are final.", id)
+				}
+				return nil
+			}
+			return err
+		}
+		print := func(chunk machineLogChunk) error {
+			if err := snapshot(chunk); err != nil {
+				return err
+			}
+			if a.p.JSONMode() || len(chunk.Data) == 0 {
+				return nil
+			}
+			data := chunk.Data
+			if follow {
+				if data = machineLogCarry(&pending, data); len(data) == 0 {
+					return nil
+				}
+			}
+			a.p.Block(machineLogText(data))
 			if !follow && chunk.Data[len(chunk.Data)-1] != '\n' {
 				a.p.Blank()
 			}
 			return nil
 		}
 		if out == "" {
-			poll := func(ctx context.Context) (machineLogChunk, error) { return machineLogSnapshot(ctx, a, id) }
 			if !follow {
 				chunk, err := poll(c.Context())
 				if err != nil {
 					return err
 				}
-				return emit(chunk)
+				return print(chunk)
 			}
-			err := followMachineLogs(c.Context(), time.Duration(interval)*time.Second, poll, emit)
-			if errors.Is(err, errMachineLogsDone) {
-				if !a.p.JSONMode() {
-					a.p.Note("Machine %s is no longer ready. Logs are final.", id)
-				}
-				return nil
+			err := followLogs(print)
+			if len(pending) > 0 && !a.p.JSONMode() {
+				a.p.Block(machineLogText(pending))
 			}
 			return err
 		}
-		err := gpuSave(out, func(f *os.File) error {
+		var partial bool
+		err := gpuSaveKeep(out, func(f *os.File) (bool, error) {
 			if err := f.Chmod(0o600); err != nil {
-				return gpuProblem("logs_not_saved", "could not save the logs to the requested new file", nil)
+				return false, gpuProblem("logs_not_saved", "could not save the logs to the requested new file", nil)
 			}
 			write := func(chunk machineLogChunk) error {
-				if chunk.Skipped > 0 && !a.p.JSONMode() {
-					a.p.Line(fmt.Sprintf("[... %d bytes skipped ...]", chunk.Skipped))
+				if err := snapshot(chunk); err != nil {
+					return err
 				}
-				if len(chunk.Data) > 0 {
-					n, err := f.Write(chunk.Data)
-					if err != nil || n != len(chunk.Data) {
-						return gpuProblem("logs_not_saved", "could not save the logs to the requested new file", nil)
-					}
-					total += n
+				if len(chunk.Data) == 0 {
+					return nil
 				}
-				if a.p.JSONMode() {
-					return a.p.JSON(map[string]any{
-						"machine_id": id, "offset": chunk.Offset, "output_bytes": len(chunk.Data),
-						"skipped_bytes": chunk.Skipped, "sha256": chunk.SHA256,
-					})
+				n, err := f.Write(chunk.Data)
+				if err != nil || n != len(chunk.Data) {
+					return gpuProblem("logs_not_saved", "could not save the logs to the requested new file", nil)
 				}
+				total += n
 				return nil
 			}
-			poll := func(ctx context.Context) (machineLogChunk, error) { return machineLogSnapshot(ctx, a, id) }
 			if !follow {
 				chunk, err := poll(c.Context())
 				if err != nil {
-					return err
+					return false, err
 				}
-				return write(chunk)
+				return false, write(chunk)
 			}
-			err := followMachineLogs(c.Context(), time.Duration(interval)*time.Second, poll, write)
-			if errors.Is(err, errMachineLogsDone) {
-				if !a.p.JSONMode() {
-					a.p.Note("Machine %s is no longer ready. Logs are final.", id)
-				}
-				return nil
+			if err := followLogs(write); err != nil {
+				// Keep the verified bytes already captured instead of deleting
+				// hours of output because one later poll failed.
+				partial = total > 0
+				return partial, err
 			}
-			return err
+			return false, nil
 		})
 		if err != nil {
+			if partial {
+				a.p.Warn("Kept %d verified log bytes in --out before the failure.", total)
+			}
 			return err
 		}
 		if !a.p.JSONMode() {
@@ -219,18 +348,23 @@ func (g gpuCommands) machineLogs() *cobra.Command {
 		return nil
 	})
 	cmd.Flags().StringVar(&out, "out", "", "save the raw verified bytes to a new private file instead of printing them")
-	cmd.Flags().BoolVar(&follow, "follow", false, "poll for new bytes until the machine leaves ready or Ctrl+C")
+	cmd.Flags().BoolVar(&follow, "follow", false, "poll while the machine starts or runs, until it stops or Ctrl+C")
 	cmd.Flags().IntVar(&interval, "interval", 5, "seconds between --follow polls (at least 2)")
-	cmd.Long = `Read up to the last 65536 bytes of ordinary stdout from one machine.
+	cmd.Long = `Read up to the last 65536 bytes of merged stdout and stderr, including
+Python tracebacks, while the machine is ready. Never print secrets or private
+values to stdout or stderr: the ring buffer keeps them for the whole rental.
 An empty snapshot is valid. The CLI verifies the machine UUID, byte offset,
 canonical base64, size and lowercase SHA-256 digest before using any bytes.
-Without --out, control sequences and invalid UTF-8 are sanitized before
-printing. With --out, the raw verified bytes go to a new private file (0600)
-and are never printed. --follow polls every --interval seconds and prints
-only newly appended bytes; when the ring buffer discards data it prints a
-[... N bytes skipped ...] marker. Follow stops cleanly when the machine leaves
-ready (409 machine_not_ready) or on Ctrl+C. With --json, each snapshot emits
-machine_id, offset, output_bytes, skipped_bytes and sha256 instead of data.`
+Without --out, line endings are normalized, control sequences and invalid
+UTF-8 are sanitized before printing. With --out, the raw verified bytes go to
+a new private file (0600) and are never printed. --follow polls every
+--interval seconds and prints only newly appended bytes; when the ring buffer
+discards data it prints a [... N bytes skipped ...] marker. Follow waits while
+the machine is queued or provisioning, retries transient read failures up to
+three times, and stops cleanly once the rental is stopping, stopped or failed,
+or on Ctrl+C. With --follow --out, bytes verified before a permanent failure
+or Ctrl+C are kept in the file. With --json, each snapshot emits machine_id,
+offset, output_bytes, skipped_bytes and sha256 instead of data.`
 	cmd.Example = "  nan gpu machines logs MACHINE_ID --follow\n  nan gpu machines logs MACHINE_ID --out logs.untrusted --json"
 	return cmd
 }

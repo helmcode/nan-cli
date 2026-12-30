@@ -429,8 +429,9 @@ The optional unreal-linux-v1 runtime runs your packaged Linux build
 without an interactive editor.
 Use --storage xlarge-v1 for reusable datasets, compile cache, up to four GPUs
 and a preferred GPU model from xlarge_storage. Pack and upload data with
-nan gpu machines datasets, then quote with --dataset ID. Read recent stdout
-with nan gpu machines logs MACHINE_ID --out logs.untrusted or --follow.
+nan gpu machines datasets, then quote with --dataset ID; the rental mounts it
+read-only at /dataset.bin. Read recent merged stdout and stderr with
+nan gpu machines logs MACHINE_ID --out logs.untrusted or --follow.
 ` + machineWarning,
 	}
 	caps := g.command("capabilities", "Check GPU Machines support without uploading or renting", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
@@ -472,7 +473,7 @@ with nan gpu machines logs MACHINE_ID --out logs.untrusted or --follow.
 				a.p.Line("Compile cache is available with --storage " + profile.Storage + ".")
 			}
 			if profile.LogsSupported {
-				a.p.Line("Live and final logs are available with nan gpu machines logs.")
+				a.p.Line("Live logs: supported while the machine is ready, with nan gpu machines logs.")
 			}
 			if slices.Contains(profile.Runtimes, machineUnrealRuntime) {
 				a.p.Note("unreal-linux-v1 requires an explicit storage profile and your own packaged Linux build. No interactive editor.")

@@ -727,18 +727,24 @@ func TestGPUMachineLogsFollow(t *testing.T) {
 			calls := 0
 			var out bytes.Buffer
 			var skips []int64
-			err := followMachineLogs(ctx, time.Millisecond, func(context.Context) (machineLogChunk, error) {
-				calls++
-				if calls > 2 && !tc.stopOK {
-					cancel()
-				}
-				return tc.poll(calls)
-			}, func(chunk machineLogChunk) error {
-				if chunk.Skipped > 0 {
-					skips = append(skips, chunk.Skipped)
-				}
-				_, _ = out.Write(chunk.Data)
-				return nil
+			err := followMachineLogs(ctx, machineLogFollow{
+				Interval: time.Millisecond,
+				Poll: func(context.Context) (machineLogChunk, error) {
+					calls++
+					if calls > 2 && !tc.stopOK {
+						cancel()
+					}
+					return tc.poll(calls)
+				},
+				Status:  func(context.Context) (string, error) { return "stopped", nil },
+				Waiting: func(string) {},
+				Emit: func(chunk machineLogChunk) error {
+					if chunk.Skipped > 0 {
+						skips = append(skips, chunk.Skipped)
+					}
+					_, _ = out.Write(chunk.Data)
+					return nil
+				},
 			})
 			if tc.stopOK {
 				if !errors.Is(err, errMachineLogsDone) {
@@ -756,17 +762,25 @@ func TestGPUMachineLogsFollow(t *testing.T) {
 
 func TestGPUMachineLogsFollowCommand(t *testing.T) {
 	for _, jsonMode := range []bool{false, true} {
-		var calls atomic.Int32
+		var calls, reads atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "GET" || r.URL.Path != machineAPI+"/"+gpuID+"/logs" {
-				t.Error("follow must only read logs")
+			if r.Method != "GET" {
+				t.Error("follow must only read")
 			}
-			if calls.Add(1) == 1 {
-				_, _ = io.WriteString(w, logReply(gpuID, 0, []byte("one\n\x1b[31mtwo\n")))
-				return
+			switch r.URL.Path {
+			case machineAPI + "/" + gpuID + "/logs":
+				if calls.Add(1) == 1 {
+					_, _ = io.WriteString(w, logReply(gpuID, 0, []byte("one\n\x1b[31mtwo\n")))
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"error":"machine_not_ready"}`)
+			case machineAPI + "/" + gpuID:
+				reads.Add(1)
+				_, _ = io.WriteString(w, strings.Replace(machineJSON, `"status":"ready"`, `"status":"stopped"`, 1))
+			default:
+				t.Errorf("unexpected read %s", r.URL.Path)
 			}
-			w.WriteHeader(http.StatusConflict)
-			_, _ = io.WriteString(w, `{"error":"machine_not_ready"}`)
 		}))
 		defer server.Close()
 		var out bytes.Buffer
@@ -775,8 +789,8 @@ func TestGPUMachineLogsFollowCommand(t *testing.T) {
 		cmd.SetArgs([]string{"logs", gpuID, "--follow", "--interval", "2"})
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		err := cmd.ExecuteContext(t.Context())
-		if err != nil || calls.Load() != 2 {
-			t.Fatalf("follow %q %v (%d calls)", out.String(), err, calls.Load())
+		if err != nil || calls.Load() != 2 || reads.Load() != 1 {
+			t.Fatalf("follow %q %v (%d calls, %d status reads)", out.String(), err, calls.Load(), reads.Load())
 		}
 		if jsonMode {
 			if !strings.Contains(out.String(), `"output_bytes": 13`) {

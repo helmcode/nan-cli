@@ -42,7 +42,7 @@ type machineProject struct {
 }
 
 func machineProjectError() error {
-	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed by default, 4 GiB with --storage medium-v1 or --storage large-v1)", nil)
+	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed by default, 4 GiB with --storage medium-v1, --storage large-v1 or --storage xlarge-v1)", nil)
 }
 
 var (
@@ -180,6 +180,36 @@ type machinePackOptions struct {
 	limit   int64
 	main    bool
 	scan    bool
+	// explain names the rule a dataset archive broke. A project keeps the
+	// single generic error because its caller reviews the tree first.
+	explain bool
+}
+
+func (o machinePackOptions) reject(name, rule string) error {
+	if !o.explain {
+		return o.invalid
+	}
+	return gpuProblem("invalid_dataset", rule+": "+name, nil)
+}
+
+// rejectPath names the rule a rejected dataset path broke, so pack can say
+// which file to rename, hide or remove instead of returning one vague error.
+func (o machinePackOptions) rejectPath(name string) error {
+	if !o.explain {
+		return o.invalid
+	}
+	if len(name) > 100 {
+		return o.reject(name, "path longer than 100 bytes is not allowed in dataset archive")
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") {
+			return o.reject(name, "hidden path not allowed in dataset archive")
+		}
+		if !machineName.MatchString(part) {
+			return o.reject(name, "path contains unsupported characters (use ASCII letters, digits, _, ., -)")
+		}
+	}
+	return o.reject(name, "path is not allowed in dataset archive (names that resemble credentials are rejected)")
 }
 
 func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error) {
@@ -197,23 +227,44 @@ func packMachineTree(root *os.Root, f *os.File, o machinePackOptions) (machineMa
 			return nil
 		}
 		if !machinePathSafe(name) {
-			return o.invalid
+			return o.rejectPath(name)
 		}
 		if d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > o.limit || len(result.Files) >= maxMachineFiles {
+		if err != nil {
 			return o.invalid
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			return o.reject(name, "symlinks are not allowed in dataset archive")
+		case !info.Mode().IsRegular():
+			return o.reject(name, "only regular files are allowed in dataset archive")
+		case !machineSingleLink(info):
+			return o.reject(name, "hard links are not allowed in dataset archive")
+		case info.Size() > o.limit:
+			return o.reject(name, "dataset entry exceeds the "+machineBytes(o.limit)+" archive limit")
+		case len(result.Files) >= maxMachineFiles:
+			return o.reject(name, "dataset archive is limited to 4096 files")
 		}
 		total += 512 + (info.Size()+511)/512*512
 		if total > o.limit {
-			return o.invalid
+			return o.reject(name, "dataset archive is limited to "+machineBytes(o.limit)+" including headers")
 		}
 		result.Files = append(result.Files, name)
 		return nil
 	})
-	if err != nil || len(result.Files) == 0 || o.main && !slices.Contains(result.Files, "main.py") {
+	if err != nil {
+		return result, err
+	}
+	if len(result.Files) == 0 {
+		if o.explain {
+			return result, gpuProblem("invalid_dataset", "dataset archive has no files: add at least one regular file", nil)
+		}
+		return result, o.invalid
+	}
+	if o.main && !slices.Contains(result.Files, "main.py") {
 		return result, o.invalid
 	}
 	slices.Sort(result.Files)
@@ -263,8 +314,9 @@ func (g gpuCommands) machinePack() *cobra.Command {
 Review the manifest and source before upload. Common credential patterns are
 rejected but this cannot detect every secret. Use Linux or macOS and choose
 an output path outside the source directory. The default limit is 512 MiB.
-Use --storage medium-v1 or --storage large-v1 for up to 4 GiB. Check capabilities before upload
-and repeat the storage option when requesting a quote.`,
+Use --storage medium-v1, --storage large-v1 or --storage xlarge-v1 for up to
+4 GiB. Check capabilities before upload and repeat the storage option when
+requesting a quote.`,
 		Annotations: map[string]string{"local-only": "true"},
 		Args: func(c *cobra.Command, args []string) error {
 			if err := validateMachineStorage(c, storage); err != nil {
@@ -316,7 +368,7 @@ and repeat the storage option when requesting a quote.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&storage, "storage", "", "opt into medium-v1 or large-v1 for projects up to 4 GiB. Repeat on quote")
+	cmd.Flags().StringVar(&storage, "storage", "", "opt into medium-v1, large-v1 or xlarge-v1 for projects up to 4 GiB. Repeat on quote")
 	cmd.Flags().StringVar(&out, "out", "", "a new private archive outside the directory")
 	return cmd
 }
@@ -330,7 +382,7 @@ func snapshotMachine(path, digest string, f *os.File, limit int64) (int64, error
 		return 0, machineProjectError()
 	}
 	if info.Size() > limit {
-		return 0, gpuProblem("storage_unavailable", "this project exceeds the available size limit. Over 512 MiB requires medium-v1 or large-v1. Check nan gpu machines capabilities", nil)
+		return 0, gpuProblem("storage_unavailable", "this project exceeds the available size limit. Over 512 MiB requires medium-v1, large-v1 or xlarge-v1. Check nan gpu machines capabilities", nil)
 	}
 	src, err := os.Open(path) //nolint:gosec // G304: the caller selects a reviewed archive.
 	if err != nil {
