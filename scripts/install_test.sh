@@ -311,6 +311,62 @@ open(sys.argv[1],"w").write(str(s.getsockname()[1])); time.sleep(30)' "$h/port" 
   [ "$elapsed" -le 4 ] || fail "slow endpoint: took ${elapsed}s, want at most 4"
 fi
 
+# --- terminal colors ---------------------------------------------------------
+# Non-TTY output must contain no ANSI escape bytes and no literal \033[.
+out="$(run "$tmp/color-pipe" /bin/zsh Linux 'log "nan-cli ${BOLD}v0.2.52${RESET} (linux/amd64)"')"
+expect_eq "$out" "✓ nan-cli v0.2.52 (linux/amd64)" "colors: plain text when stdout is not a tty"
+
+if command -v python3 >/dev/null 2>&1; then
+  run_tty() {
+    local env_args=("HOME=$tmp/color-tty" "PATH=/usr/bin:/bin")
+    while [ $# -gt 1 ]; do env_args+=("$1"); shift; done
+    mkdir -p "$tmp/color-tty"
+    python3 -c '
+import errno, os, pty, subprocess, sys
+master, slave = pty.openpty()
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+os.close(slave)
+chunks = []
+while True:
+    try:
+        data = os.read(master, 4096)
+    except OSError as e:
+        if e.errno == errno.EIO:
+            break
+        raise
+    if not data:
+        break
+    chunks.append(data)
+os.close(master)
+rc = p.wait()
+sys.stdout.buffer.write(b"".join(chunks).replace(b"\r\n", b"\n"))
+sys.exit(rc)
+' env -i "${env_args[@]}" bash -c 'source "$1"; eval "$2"' _ "$installer" "$1"
+  }
+
+  # On a TTY, color variables must hold real ESC bytes (not literal "\033[")
+  # so interpolated ${BOLD}/${RESET} render instead of printing raw escapes,
+  # while literal backslashes in paths stay untouched.
+  out="$(run_tty 'TERM=xterm-256color' 'log "nan-cli ${BOLD}v0.2.52${RESET} (linux/amd64)"; log "installed ${BOLD}v0.2.52${RESET} to /tmp/a\\nb/nan"; info "fetching"; warn "careful"; err "boom"')"
+  case "$out" in *'\033['*) fail "colors (tty): literal \\033[ printed"$'\n'"$out" ;; esac
+  expect_has "$out" $'\033[32m✓\033[0m nan-cli \033[1mv0.2.52\033[0m (linux/amd64)' "colors (tty): log renders green check and bold version"
+  expect_has "$out" $'\033[32m✓\033[0m installed \033[1mv0.2.52\033[0m to /tmp/a\\nb/nan' "colors (tty): backslashes in path stay literal"
+  expect_has "$out" $'\033[36m‣\033[0m fetching' "colors (tty): info renders cyan bullet"
+  expect_has "$out" $'\033[33m⚠\033[0m careful' "colors (tty): warn renders yellow warning"
+  expect_has "$out" $'\033[31m✗\033[0m boom' "colors (tty): err renders red cross"
+
+  # NO_COLOR=1 and TERM=dumb suppress ANSI escapes even on a TTY; empty
+  # NO_COLOR keeps colors per no-color.org.
+  out="$(run_tty 'TERM=xterm-256color' 'NO_COLOR=1' 'log "nan-cli ${BOLD}v0.2.52${RESET} (linux/amd64)"')"
+  expect_eq "$out" "✓ nan-cli v0.2.52 (linux/amd64)" "colors (tty): NO_COLOR=1 disables ANSI escapes"
+
+  out="$(run_tty 'TERM=xterm-256color' 'NO_COLOR=' 'log "nan-cli ${BOLD}v0.2.52${RESET} (linux/amd64)"')"
+  expect_eq "$out" $'\033[32m✓\033[0m nan-cli \033[1mv0.2.52\033[0m (linux/amd64)' "colors (tty): empty NO_COLOR keeps colors"
+
+  out="$(run_tty 'TERM=dumb' 'log "nan-cli ${BOLD}v0.2.52${RESET} (linux/amd64)"')"
+  expect_eq "$out" "✓ nan-cli v0.2.52 (linux/amd64)" "colors (tty): TERM=dumb disables ANSI escapes"
+fi
+
 if [ "$failures" -ne 0 ]; then
   printf '%d failure(s)\n' "$failures" >&2
   exit 1
