@@ -31,6 +31,7 @@ var Commands = []string{
 	"gpu machines wait", "gpu machines stop", "gpu machines output", "gpu machines checkpoint",
 	"gpu machines sessions", "gpu machines sessions quote", "gpu machines sessions start", "gpu machines sessions list",
 	"gpu machines sessions snapshots", "gpu machines sessions delete-snapshot",
+	"gpu machines farm", "gpu machines farm plan", "gpu machines farm start", "gpu machines farm status", "gpu machines farm wait", "gpu machines farm resume", "gpu machines farm assemble",
 	"gpu machines sessions get", "gpu machines sessions wait", "gpu machines sessions exec", "gpu machines sessions result",
 	"gpu machines sessions cancel", "gpu machines sessions pause", "gpu machines sessions stop", "gpu machines sessions download",
 	"gpu machines volume", "gpu machines volume list", "gpu machines volume get", "gpu machines volume push", "gpu machines volume stage", "gpu machines volume pull", "gpu machines volume delete",
