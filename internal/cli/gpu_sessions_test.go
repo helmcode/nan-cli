@@ -28,7 +28,7 @@ func TestGPUReusableSessionCaps(t *testing.T) {
 func TestGPUReusableSessionAdmission(t *testing.T) {
 	quote := strings.Replace(machineQuoteJSON, `"collection_seconds":600`, `"collection_seconds":840,"session_id":"`+sessionKeyFixture+`"`, 1)
 	resume := strings.TrimSuffix(quote, "}") + `,"checkpoint_sha256":"` + gpuIsolatedBundleSHA + `"}`
-	start := `{"session_id":"` + sessionKeyFixture + `","quote_id":"` + gpuID + `","rental_id":"` + gpuID + `","max_micros":1252500,"limit_micros":3000000}`
+	start := `{"idle_seconds":600,"session_id":"` + sessionKeyFixture + `","quote_id":"` + gpuID + `","rental_id":"` + gpuID + `","max_micros":1252500,"limit_micros":3000000}`
 	for _, tt := range []struct {
 		args, body, want string
 		ok               bool
@@ -46,11 +46,15 @@ func TestGPUReusableSessionAdmission(t *testing.T) {
 	} {
 		args := strings.Fields(tt.args)
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+			if args[0] == "start" && r.Method == "GET" && r.URL.Path == machineAPI+"/capabilities" {
+				_, _ = fmt.Fprint(w, quickMachineCaps())
+				return
+			}
 			if r.Method != "POST" || r.URL.Path != sessionAPIBase+"/"+args[0] {
 				t.Error(r.URL.Path)
 			}
 			var req map[string]any
-			if json.NewDecoder(r.Body).Decode(&req) != nil || req[tt.want] == nil || (args[0] == "quote" && (len(req) != 3 || req["runtime"] != machineRuntime || req["minutes"] != float64(120))) || (args[0] == "start" && (req["quote_id"] != gpuID || req["limit_micros"] != float64(3000000) || req["max_micros"] != float64(1252500))) {
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req[tt.want] == nil || (args[0] == "quote" && (len(req) != 3 || req["runtime"] != machineRuntime || req["minutes"] != float64(120))) || (args[0] == "start" && (len(req) != 4 || req["idle_seconds"] != float64(600) || req["quote_id"] != gpuID || req["limit_micros"] != float64(3000000) || req["max_micros"] != float64(1252500))) {
 				t.Error(req)
 			}
 			_, _ = fmt.Fprint(w, tt.body)
