@@ -51,6 +51,7 @@ Check warnings and settlement before leaving a rental unattended.
 
 func (g gpuCommands) sessionQuote() *cobra.Command {
 	var req struct {
+		machineQuoteFilters
 		Project string `json:"project_id,omitempty"`
 		Resume  string `json:"resume_id,omitempty"`
 		Runtime string `json:"runtime"`
@@ -67,18 +68,21 @@ func (g gpuCommands) sessionQuote() *cobra.Command {
 		if req.Minutes < 16 || req.Minutes > 480 {
 			return gpuInvalid("choose --minutes between 16 and 480, including staging and snapshot time")
 		}
+		if _, err := req.capabilities(c, a, false); err != nil {
+			return err
+		}
 		var q struct {
 			machineQuote
 			Session string `json:"session_id"`
 		}
-		if err := a.client.GPU(c.Context(), http.MethodPost, gpuSessionPath+"/quote", req, &q); err != nil {
+		if err := a.machineRequest(c.Context(), http.MethodPost, gpuSessionPath+"/quote", req, &q); err != nil {
 			var refusal *api.Error
 			if errors.As(err, &refusal) && refusal.GPUCode == "minutes_too_short" && refusal.GPUMinMinutes <= req.Minutes {
 				return machineInvalid()
 			}
 			return err
 		}
-		if !q.validHold() || !validGPUID(q.Session) || !validGPUID(q.QuoteID) || q.Runtime != req.Runtime || q.Minutes != req.Minutes || !machineLabel(q.GPU) || !machineLabel(q.Region) || !machineTime(q.ExpiresAt) || !gpuIsolatedSHA.MatchString(q.SHA256) || q.CollectionSeconds != 840 || q.Storage != "" || q.EditorSHA256 != "" ||
+		if !req.matches(q.machineQuote) || !q.validHold() || !validGPUID(q.Session) || !validGPUID(q.QuoteID) || q.Runtime != req.Runtime || q.Minutes != req.Minutes || !machineLabel(q.GPU) || !machineLabel(q.Region) || !machineTime(q.ExpiresAt) || !gpuIsolatedSHA.MatchString(q.SHA256) || q.CollectionSeconds != 840 || q.Storage != "" || q.EditorSHA256 != "" ||
 			(req.Resume == "" && q.CheckpointSHA256 != "") || (req.Resume != "" && (q.Session != req.Resume || !gpuIsolatedSHA.MatchString(q.CheckpointSHA256))) {
 			return machineInvalid()
 		}
@@ -94,6 +98,7 @@ func (g gpuCommands) sessionQuote() *cobra.Command {
 		a.p.Note("New commands close 850 seconds before the deadline. New rentals attempt to pause after 10 minutes of billable idle time. Each resume uses the original session limit. %s", machineWarning)
 		return nil
 	})
+	req.flags(cmd)
 	cmd.Flags().StringVar(&req.Project, "project", "", "uploaded project UUID for a new session")
 	cmd.Flags().StringVar(&req.Resume, "resume", "", "session UUID for the latest saved workspace")
 	cmd.Flags().StringVar(&req.Runtime, "runtime", machineRuntime, "pytorch-v1 or blender-4.5-v1. Repeat the original runtime on resume")

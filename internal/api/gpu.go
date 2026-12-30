@@ -150,6 +150,7 @@ var machineSessionHints = map[string]string{
 }
 
 var machineHints = map[string]string{
+	"machine_no_match":      "no available offer matches the requested GPU or region. Check existing rentals before requesting a fresh quote. Changing filters requires a new approval",
 	"spend_limit_required":  "this cost exceeds --max-micros. Choose a shorter job or review a fresh quote before starting",
 	"quote_type_mismatch":   "use a GPU Machines quote from nan gpu machines quote",
 	"capacity_busy":         "isolated GPU capacity is busy. Check existing machines before requesting a fresh quote",

@@ -556,10 +556,11 @@ Use fewer frames per worker or reduce the resolution if necessary.
 
 Approve the exact plan digest, account, model, region, purchase deadline,
 hourly cap and total budget together. Hosts start in sequence and can render
-concurrently. Model and region filter the automatic offer. They do not
-select the host. A mismatched offer stops the launch. Capacity is never
-reserved by planning. Each new purchase needs
-a matching live offer. At an hourly cap of 750000 EUR micros, each 90-minute
+concurrently. Servers advertising `quote_filters: true` search for the
+approved model and region on every range. Older servers return a global
+offer. The CLI checks all limits locally in both cases and stops before
+buying a mismatched offer. Planning reserves no capacity. Each purchase
+needs a matching live offer. At an hourly cap of 750000 EUR micros, each 90-minute
 rental may hold up to 1712500 micros including 47 additional minutes for setup
 and release. Two holds need 3425000 micros (€3.425) available. Holds may trigger
 automatic card top-ups if enabled. Check this setting before starting.
@@ -816,6 +817,22 @@ the returned `id` as `PROJECT_ID`. Upload and quote do not rent a GPU.
 nan gpu machines quote PROJECT_ID --minutes 120 --json
 ```
 
+To narrow the search before the server selects an offer, pass `--gpu`,
+`--region` or both. These filters also work on session quotes. Repeat your
+filters on each quote, including `--resume`. Use the exact model name
+(`RTX 3090` or `RTX 4090`) and region (`Africa`, `Asia`, `Europe`, `Latam`,
+`North America` or `Oceania`).
+
+```bash
+nan gpu machines quote PROJECT_ID --minutes 120 --gpu "RTX 4090" --region "North America" --json
+```
+
+Check for `quote_filters: true` in `nan gpu machines capabilities --json`.
+Explicit filters on manual quotes require this capability. If the server
+returns `machine_no_match`, the CLI stops without broadening the search.
+Check existing rentals before asking for a fresh quote. Changing approved
+terms requires new approval.
+
 For Blender, use this command instead. Include the same runtime on
 every resume quote. Verify the returned runtime before approving a start.
 
@@ -891,7 +908,9 @@ renders use a regular Machine with the appropriate storage profile.
 nan gpu machines sessions quote --project PROJECT_ID --runtime pytorch-v1 --minutes 60 --json
 ```
 
-Check the project digest, GPU, region, expiry and maximum cost. For
+Use `--gpu` and `--region` independently or together to narrow the search
+on both new and resumed sessions. Check the project digest, GPU, region,
+expiry and maximum cost. For
 Blender use `--runtime blender-4.5-v1` on both the initial and resume
 quotes. New commands close 850 seconds before the deadline. The final
 840 seconds are reserved for snapshot preparation and collection.

@@ -15,14 +15,29 @@ import (
 // this coordinator is behind an exclusive, durable intent for its quote.
 type farmAPI interface {
 	account(context.Context) (string, error)
-	preflight(context.Context) (string, int64, error)
+	preflight(context.Context) (farmPreflight, error)
 	upload(context.Context, string, string) (string, error)
-	quote(context.Context, string, string, int) (machineQuote, error)
+	quote(context.Context, string, string, int, machineQuoteFilters) (machineQuote, error)
 	start(context.Context, machineQuote, bool) (string, error)
 	list(context.Context) ([]machineRun, error)
 	get(context.Context, string) (machineRun, error)
 	download(context.Context, string, string, string, *machineFile) error
 }
+type farmPreflight struct {
+	owner        string
+	available    int64
+	quoteFilters bool
+}
+
+// Older servers select globally. In either case launch still checks every
+// returned offer against the entire approval before writing purchase intent.
+func (p farmPreflight) filters(a farmApproval) machineQuoteFilters {
+	if p.quoteFilters {
+		return machineQuoteFilters{GPU: a.GPU, Region: a.Region}
+	}
+	return machineQuoteFilters{}
+}
+
 type farmApproval struct {
 	notify    func(int, string)
 	Digest    string    `json:"plan_sha256"`
@@ -51,7 +66,7 @@ func (a farmApproval) maximum(p farmPlan) int64 {
 
 func (a farmApproval) valid(p farmPlan) bool {
 	per := a.maximum(p)
-	return per > 0 && a.External && a.Digest == p.digest() && a.Budget >= per*int64(len(p.Parts)) && (a.GPU == "RTX 3090" || a.GPU == "RTX 4090") && farmRegion(a.Region) && !a.Before.IsZero()
+	return per > 0 && a.External && a.Digest == p.digest() && a.Budget >= per*int64(len(p.Parts)) && machineGPU(a.GPU) && machineRegion(a.Region) && !a.Before.IsZero()
 }
 
 func (a farmApproval) matches(q machineQuote, part farmPart) bool {
@@ -95,13 +110,13 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 	}
 	ctx, cancel := context.WithDeadline(ctx, a.Before)
 	defer cancel()
-	owner, avail, err := c.preflight(ctx)
+	pre, err := c.preflight(ctx)
 	if err != nil {
 		return err
 	}
-	a.Owner = farmAccount(owner)
+	a.Owner = farmAccount(pre.owner)
 	per := a.maximum(p)
-	if owner != a.Email || avail < per*int64(len(p.Parts)) {
+	if pre.owner != a.Email || pre.available < per*int64(len(p.Parts)) {
 		return gpuInvalid("check the signed-in account and available GPU balance for all holds")
 	}
 	history, err := c.list(ctx)
@@ -139,9 +154,9 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 				return err
 			}
 		}
-		q, e := c.quote(ctx, projects[i], r.SHA, r.Spec.Minutes)
+		q, e := c.quote(ctx, projects[i], r.SHA, r.Spec.Minutes, pre.filters(a))
 		if errors.Is(e, errFarmBusy) {
-			return gpuProblem("farm_busy", "no free bootstrap slot. No new purchase attempted. Check existing ranges with farm status", nil)
+			return gpuProblem("farm_busy", "GPU capacity is busy. No purchase attempted for this range. Check existing ranges with farm status", nil)
 		}
 		if e != nil {
 			return e

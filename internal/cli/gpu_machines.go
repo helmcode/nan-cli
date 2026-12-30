@@ -101,6 +101,7 @@ type machineEditorProfile struct {
 }
 
 type machineCapabilities struct {
+	QuoteFilters     bool                   `json:"quote_filters,omitempty"`
 	AlternateHost    bool                   `json:"alternate_host,omitempty"`
 	Sessions         *gpuSessionProfile     `json:"sessions,omitempty"`
 	VolumeStorage    *volumeProfile         `json:"volume_storage,omitempty"`
@@ -289,7 +290,7 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 		Volume   json.RawMessage `json:"volume_storage"`
 		Sessions json.RawMessage `json:"sessions"`
 	}{machineCapabilities: &caps}
-	if err := a.client.GPU(ctx, http.MethodGet, machinePath+"/capabilities", nil, &wire); err != nil {
+	if err := a.machineRequest(ctx, http.MethodGet, machinePath+"/capabilities", nil, &wire); err != nil {
 		return caps, err
 	}
 	var sessions gpuSessionProfile
@@ -381,6 +382,9 @@ without an interactive editor.
 		if profile := v.VolumeStorage; *v.Available && profile != nil {
 			a.p.Line(fmt.Sprintf("Volume snapshots up to %s each, %s total, retained for %d days. See nan gpu machines volume --help.", machineBytes(profile.SnapshotBytes), machineBytes(profile.TotalBytes), profile.RetentionDays))
 		}
+		if v.QuoteFilters {
+			a.p.Line("Use --gpu or --region on Machine and session quotes to search matching offers.")
+		}
 		if v.AlternateHost {
 			a.p.Line("Use start --alternate-host to allow one immediate host change before purchase within the quoted terms.")
 		}
@@ -439,16 +443,19 @@ func (q machineQuote) validHold() bool {
 	return q.HourlyMicros <= (math.MaxInt64-59)/minutes && q.MaxMicros == (q.HourlyMicros*minutes+59)/60
 }
 
+type machineQuoteRequest struct {
+	machineQuoteFilters
+	EditorSHA256 string `json:"editor_sha256,omitempty"`
+	Storage      string `json:"storage,omitempty"`
+	Runtime      string `json:"runtime,omitempty"`
+	ProjectID    string `json:"project_id"`
+	Minutes      int    `json:"minutes"`
+	ResumeID     string `json:"resume_id,omitempty"`
+}
+
 func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 	var runtime string
-	var req struct {
-		EditorSHA256 string `json:"editor_sha256,omitempty"`
-		Storage      string `json:"storage,omitempty"`
-		Runtime      string `json:"runtime,omitempty"`
-		ProjectID    string `json:"project_id"`
-		Minutes      int    `json:"minutes"`
-		ResumeID     string `json:"resume_id,omitempty"`
-	}
+	var req machineQuoteRequest
 	cmd := g.command("quote PROJECT_ID", "Price a new rental without reserving funds", gpuIDArg, func(a *app, c *cobra.Command, args []string) error {
 		if req.Minutes < 15 || req.Minutes > 480 {
 			return gpuInvalid("set --minutes between 15 and 480")
@@ -475,12 +482,12 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		if runtime == machineUnrealRuntime && req.Storage == "" {
 			return gpuInvalid("unreal-linux-v1 requires --storage medium-v1 or --storage large-v1")
 		}
+		caps, err := req.capabilities(c, a, req.Storage != "")
+		if err != nil {
+			return err
+		}
 		var profile *machineStorageProfile
 		if req.Storage != "" {
-			caps, err := gpuMachineCaps(c.Context(), a)
-			if err != nil {
-				return err
-			}
 			profile = caps.LargeStorage
 			if req.Storage == machineMediumStorage {
 				profile = caps.MediumStorage
@@ -502,7 +509,7 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		}
 		req.ProjectID = args[0]
 		var q machineQuote
-		if err := a.client.GPU(c.Context(), http.MethodPost, machinePath+"/quote", req, &q); err != nil {
+		if err := a.machineRequest(c.Context(), http.MethodPost, machinePath+"/quote", req, &q); err != nil {
 			var refusal *api.Error
 			if errors.As(err, &refusal) && refusal.GPUCode == "minutes_too_short" && refusal.GPUMinMinutes <= req.Minutes {
 				return machineInvalid()
@@ -522,7 +529,7 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			}
 			collectionOK = q.CollectionSeconds == profile.CollectionSeconds && req.Minutes*60 >= profile.CollectionSeconds+minParts*8+reserve
 		}
-		if q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		if !req.matches(q) || q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
@@ -560,6 +567,7 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		a.p.Note("After approval: nan gpu machines start %s --max-micros %d", q.QuoteID, q.MaxMicros)
 		return nil
 	})
+	req.flags(cmd)
 	cmd.Flags().StringVar(&req.Storage, "storage", "", "opt into medium-v1 or large-v1 from capabilities. Use the same profile with --resume")
 	cmd.Flags().StringVar(&req.EditorSHA256, "editor-sha256", "", "SHA-256 of your private UE 5.9 Linux ZIP, required for unreal-editor-linux-v1")
 	cmd.Flags().StringVar(&runtime, "runtime", machineRuntime, "execution environment from capabilities (pytorch-v1, blender-4.5-v1, unreal-linux-v1 or unreal-editor-linux-v1). Packaged Unreal requires medium-v1 or large-v1. Editor requires large-v1. Repeat with --resume")

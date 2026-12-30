@@ -68,9 +68,9 @@ func TestFarmClientPreflight(t *testing.T) {
 					t.Error(r.URL.Path)
 				}
 			})
-			email, available, err := c.preflight(t.Context())
-			if (err == nil) != tc.ok || tc.ok && (email != "user@example.test" || available != 1234567) {
-				t.Fatalf("account=%q available=%d error=%v", email, available, err)
+			pre, err := c.preflight(t.Context())
+			if (err == nil) != tc.ok || tc.ok && (pre.owner != "user@example.test" || pre.available != 1234567) {
+				t.Fatalf("account=%q available=%d error=%v", pre.owner, pre.available, err)
 			}
 		})
 	}
@@ -147,7 +147,7 @@ func TestFarmClientQuote(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(q)
 			})
-			got, err := c.quote(t.Context(), gpuID, gpuIsolatedBundleSHA, 120)
+			got, err := c.quote(t.Context(), gpuID, gpuIsolatedBundleSHA, 120, machineQuoteFilters{})
 			if (err == nil) != (tc.change == nil) || err == nil && got != q {
 				t.Fatalf("quote=%+v err=%v", got, err)
 			}
@@ -193,7 +193,7 @@ func TestFarmClientNoPurchaseRetry(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			})
 			if tc.status != 200 {
-				if _, err := c.quote(t.Context(), gpuID, gpuIsolatedBundleSHA, 120); err == nil || errors.Is(err, errFarmBusy) != tc.busy {
+				if _, err := c.quote(t.Context(), gpuID, gpuIsolatedBundleSHA, 120, machineQuoteFilters{}); err == nil || errors.Is(err, errFarmBusy) != tc.busy {
 					t.Fatalf("quote=%v", err)
 				}
 			}
@@ -274,7 +274,7 @@ func TestFarmClientRejectsAmbiguousQuote(t *testing.T) {
 		raw, _ := json.Marshal(q)
 		_, _ = io.WriteString(w, `{"gpu":"RTX 3090",`+string(raw[1:]))
 	})
-	if _, err := c.quote(t.Context(), gpuID, q.SHA256, q.Minutes); err == nil {
+	if _, err := c.quote(t.Context(), gpuID, q.SHA256, q.Minutes, machineQuoteFilters{}); err == nil {
 		t.Fatal("ambiguous GPU")
 	}
 }
@@ -310,5 +310,46 @@ func TestFarmClientReadAfterAdmissionClosed(t *testing.T) {
 	})
 	if owner, err := c.account(t.Context()); err != nil || owner != "user@example.test" {
 		t.Fatal(owner, err)
+	}
+}
+
+func TestFarmFilterCapability(t *testing.T) {
+	for _, filtered := range []bool{false, true} {
+		t.Run(fmt.Sprint(filtered), func(t *testing.T) {
+			var calls atomic.Int32
+			c := newFarmTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/auth/me":
+					_, _ = io.WriteString(w, `{"userUUID":"`+gpuID+`","email":"user@example.test"}`)
+				case machineAPI + "/capabilities":
+					_, _ = fmt.Fprintf(w, `{"quote_filters":%t,%s`, filtered, largeCapsJSON[1:])
+				case "/api/gpu":
+					_, _ = io.WriteString(w, `{"currency":"eur","balance_micros":5000000,"available_micros":1234567}`)
+				case machineAPI + "/quote":
+					calls.Add(1)
+					raw, _ := io.ReadAll(r.Body)
+					body := `{"project_id":"` + gpuID + `","storage":"medium-v1","runtime":"blender-4.5-v1","minutes":120`
+					if filtered {
+						body += `,"gpu":"RTX 4090","region":"Europe"`
+					}
+					if !sameGPUJSON(string(raw), body+"}") {
+						t.Error(string(raw))
+					}
+					w.WriteHeader(409)
+					_, _ = io.WriteString(w, `{"error":"machine_no_match"}`)
+				default:
+					t.Error(r.URL.Path)
+				}
+			})
+			pre, err := c.preflight(t.Context())
+			if err != nil || pre.quoteFilters != filtered {
+				t.Fatal(pre, err)
+			}
+			a := farmApproval{GPU: "RTX 4090", Region: "Europe"}
+			_, err = c.quote(t.Context(), gpuID, gpuIsolatedBundleSHA, 120, pre.filters(a))
+			if err == nil || gpuFailure(err).Code != "machine_no_match" || calls.Load() != 1 {
+				t.Fatal(err, calls.Load())
+			}
+		})
 	}
 }
