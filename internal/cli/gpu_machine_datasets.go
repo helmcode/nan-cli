@@ -346,8 +346,9 @@ func (g gpuCommands) datasetRemove() *cobra.Command {
 		a.p.Success("Dataset %s deleted", args[0])
 		return nil
 	})
-	cmd.Long = `Delete one dataset immediately. Active rentals keep their staged copy;
-new quotes can no longer use the dataset. Replaying a delete is harmless:
+	cmd.Long = `Delete one dataset immediately. Deletion is rejected with dataset_in_use (409)
+while a live quote or active rental references it; once terminal, deleting
+prevents new quotes from using the dataset. Replaying a delete is harmless:
 an already missing dataset is reported instead of removing anything else.`
 	cmd.Example = "  nan gpu machines datasets rm DATASET_ID --json"
 	return cmd

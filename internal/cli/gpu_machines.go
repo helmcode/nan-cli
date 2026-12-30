@@ -331,7 +331,7 @@ func (m machineRun) render(p *Printer) {
 		p.Warn("%s", checkpointLimitWarning)
 	}
 	if m.logsEnabled() {
-		p.Note("Check nan gpu machines logs %s --out logs.untrusted for recent stdout.", m.ID)
+		p.Note("Check nan gpu machines logs %s --out logs.untrusted for recent stdout and stderr.", m.ID)
 	}
 }
 
