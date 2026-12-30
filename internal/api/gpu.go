@@ -292,6 +292,19 @@ func gpuError(resp *http.Response, method, path string) error {
 			return err
 		}
 	}
+	if decodeErr == nil && method == http.MethodDelete && strings.HasPrefix(route, "/machines/session-snapshots/") {
+		switch {
+		case err.Status == http.StatusConflict && wire.Error == "session_not_settled":
+			err.Message = "wait for the rental to settle, then check nan gpu machines sessions snapshots"
+		case err.Status == http.StatusConflict && wire.Error == "snapshot_changed":
+			err.Message = "the snapshot changed. Review nan gpu machines sessions snapshots and obtain new confirmation before deleting a different version"
+		case err.Status == http.StatusNotFound && wire.Error == "not_found":
+			err.Message = "snapshot unavailable. Check nan gpu machines sessions snapshots before retrying"
+		}
+		if err.Message != "" {
+			return err
+		}
+	}
 	if decodeErr == nil && strings.HasPrefix(route, "/machines/sessions") {
 		if hint, ok := machineSessionHints[wire.Error]; ok {
 			err.Message = hint

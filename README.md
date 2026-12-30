@@ -844,7 +844,8 @@ nan gpu machines sessions wait RENTAL_ID --until idle --json
 
 Use whole EUR micros (1,000,000 per EUR). Approve each rental separately.
 The cumulative session ceiling stays fixed across resumes. Keep the
-`session_id` for resume and the current `rental_id` for everything else.
+`session_id` for resume and snapshot removal. Use the current `rental_id`
+for commands, status, downloads and shutdown.
 For `start_outcome_unknown`, look up the quote in the list and only
 retry with that same quote and both original limits.
 
@@ -924,6 +925,27 @@ the loss and check settlement afterwards.
 ```bash
 nan gpu machines sessions stop RENTAL_ID --discard-unsaved --json
 ```
+
+With CLI 0.2.56 or later, list your saved session copies without renting
+a GPU. Only the latest unexpired copy of each session appears.
+
+```bash
+nan gpu machines sessions snapshots --json
+```
+
+To reclaim storage early, wait for `removable: true` after settlement.
+Download and verify any files you need first. **Deletion is irreversible.**
+You lose both download and resume access. Obtain explicit approval for
+the exact session and version from the list before running this command.
+
+```bash
+nan gpu machines sessions delete-snapshot SESSION_ID --confirm VERSION --json
+```
+
+Quota returns immediately. Physical cleanup runs in the background.
+Every save changes the version, even for identical files. On
+`snapshot_changed` or an uncertain result, list again. Never substitute
+a different version without fresh approval.
 
 #### Start and monitor one rental
 
