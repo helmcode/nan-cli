@@ -214,6 +214,7 @@ func TestGPUErrorGuidance(t *testing.T) {
 		{403, "gpu_cli_approval_required", "try again later"},
 		{403, "gpu_cli_revoked", "nan auth login to start a new session"},
 		{403, "browser_session_required", "auth login"},
+		{403, "email_verification_required", "https://cloud.nan.builders/gpu"},
 		{409, "quote_expired", "quote"},
 		{402, "insufficient_balance", "balance"},
 		{307, "", "307"},
