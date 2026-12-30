@@ -80,7 +80,9 @@ func (j *farmJournal) collect(ctx context.Context, c farmAPI, r machineRun, s fa
 	}{{"output", r.Output}, {"checkpoint", r.Checkpoint}} {
 		frames, err := j.artifact(ctx, c, r, s, item.kind, item.file)
 		if err != nil {
-			problem = err
+			if problem == nil || gpuFailure(problem).Code == "invalid_farm_capture" {
+				problem = err
+			}
 			continue
 		}
 		for _, n := range frames {
@@ -130,7 +132,10 @@ func (j *farmJournal) inspect(ctx context.Context, p farmPlan, c farmAPI, downlo
 			}
 			part.Verified, err = j.collect(ctx, c, m, p.Parts[i].Spec)
 			if err != nil {
-				part.Collection = "artifact_unverified"
+				part.Collection = "retry_collection"
+				if gpuFailure(err).Code == "invalid_farm_capture" {
+					part.Collection = "damaged_archive"
+				}
 			}
 			for _, n := range part.Verified {
 				sha, e := farmHash(filepath.Join(j.frames(), farmFrameName(n)))
@@ -152,18 +157,37 @@ func (j *farmJournal) inspect(ctx context.Context, p farmPlan, c farmAPI, downlo
 	return v, nil
 }
 
+func (v farmReport) resumePlan(p farmPlan) (farmPlan, error) {
+	if !v.Settled || v.Complete {
+		return p, gpuInvalid("resume requires settled rentals with missing frames")
+	}
+	p.Damaged = nil
+	for _, part := range v.Parts {
+		if part.Collection == "" || len(part.Verified) == len(p.Parts[part.Index].Spec.Frames) {
+			continue
+		}
+		if part.Collection != "damaged_archive" {
+			return p, gpuProblem("farm_collection_pending", "check local storage and use farm wait to retrieve saved frames before planning another purchase", nil)
+		}
+		p.Damaged = append(p.Damaged, part.Index)
+	}
+	p.Carried = v.hashes
+	return p, nil
+}
+
 func (j *farmJournal) wait(ctx context.Context, p farmPlan, c farmAPI) (farmReport, error) {
 	for {
-		v, err := j.inspect(ctx, p, c, false)
+		v, err := j.inspect(ctx, p, c, true)
 		if err != nil {
 			return v, err
 		}
-		if !v.active {
-			v, err = j.inspect(ctx, p, c, true)
-			if err == nil {
-				err = j.saveVerified(p, v)
+		for _, part := range v.Parts {
+			if part.Status == "uncertain" && part.Rental != "" {
+				return v, gpuProblem("farm_read_failed", "could not confirm release of "+part.Rental+". Other results were checked. This machine may still be billing. Run farm wait again", nil)
 			}
-			return v, err
+		}
+		if !v.active {
+			return v, j.saveVerified(p, v)
 		}
 		select {
 		case <-ctx.Done():

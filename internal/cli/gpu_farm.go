@@ -14,6 +14,9 @@ func (p farmPlan) show(pr *Printer) error {
 		return pr.JSON(map[string]any{"plan": p, "plan_sha256": p.digest(), "runtime": machineBlenderRuntime, "storage": machineMediumStorage, "warning": farmWarning})
 	}
 	pr.Line(fmt.Sprintf("Blender 4.5 / medium-v1 · %d rentals · %d minutes each", len(p.Parts), p.Parts[0].Spec.Minutes))
+	if len(p.Damaged) > 0 {
+		pr.Warn("Damaged artifacts in previous range indices %v (zero-based). Review the missing frames before paying again.", p.Damaged)
+	}
 	pr.Line("Scene SHA-256 " + p.Scene)
 	for _, part := range p.Parts {
 		s := part.Spec
@@ -170,10 +173,10 @@ func (g gpuCommands) farm() *cobra.Command {
 			if op.name != "resume" {
 				return v.show(a.p)
 			}
-			if !v.Settled || v.Complete {
-				return gpuInvalid("resume requires settled rentals with missing frames")
+			p, e = v.resumePlan(p)
+			if e != nil {
+				return e
 			}
-			p.Carried = v.hashes
 			base := p.Parts[0].Spec
 			next, e := farmPrepare(scene, out, p, base, min(workers, len(v.Missing)), j)
 			if e != nil {

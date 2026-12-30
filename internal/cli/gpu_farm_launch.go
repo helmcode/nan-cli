@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/helmcode/nan-cli/internal/api"
 )
 
 // Each shard uses an ordinary detached Machine. The only purchase call in
@@ -67,7 +69,7 @@ func farmTerminal(m machineRun) bool { return m.Status == "stopped" || m.Status 
 // turn a rejected purchase into another request.
 func farmAwaitBoot(ctx context.Context, c farmAPI, id string) error {
 	for {
-		r, err := c.get(ctx, id)
+		r, err := farmRead(ctx, c, id)
 		if err != nil {
 			return err
 		}
@@ -165,10 +167,12 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 			}
 			return declined.cause
 		}
+		if err == nil && validGPUID(last) {
+			started = append(started, last)
+		}
 		if err != nil || !validGPUID(last) || j.write(farmReceiptName(i), last) != nil {
 			return farmUncertain()
 		}
-		started = append(started, last)
 		if a.notify != nil {
 			a.notify(i, last)
 		}
@@ -204,7 +208,8 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 			continue
 		}
 		if j.read(farmQuoteName(i), &intent) != nil || !a.matches(intent.Quote, r) {
-			return nil, farmUncertain()
+			runs[i].Status = "uncertain"
+			continue
 		}
 		receiptErr := j.read(farmReceiptName(i), &id)
 		if receiptErr == nil && id == "declined:"+intent.Quote.QuoteID {
@@ -230,7 +235,7 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 			}
 		}
 		runs[i].ID = id
-		m, e := c.get(ctx, id)
+		m, e := farmRead(ctx, c, id)
 		if e != nil {
 			continue
 		}
@@ -241,4 +246,18 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 		runs[i] = m
 	}
 	return runs, nil
+}
+
+func farmRead(ctx context.Context, c farmAPI, id string) (machineRun, error) {
+	for attempt := 0; ; attempt++ {
+		m, err := c.get(ctx, id)
+		if err == nil || !api.MachineReadTransient(err) || attempt >= 3 {
+			return m, err
+		}
+		select {
+		case <-ctx.Done():
+			return machineRun{}, ctx.Err()
+		case <-time.After(500 * time.Millisecond << attempt):
+		}
+	}
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/helmcode/nan-cli/internal/api"
 )
 
 func TestFarmRanges(t *testing.T) {
@@ -498,6 +500,10 @@ func TestFarmIndependentRecovery(t *testing.T) {
 					t.Fatal(v)
 				}
 			case "corrupt":
+				next, e := v.resumePlan(p)
+				if e != nil || !slices.Equal(next.Damaged, []int{0}) {
+					t.Fatal("missing damaged range notice", next, e)
+				}
 				if !v.Settled || v.Complete || len(v.Parts[1].Verified) != 2 || len(v.Missing) != 2 {
 					t.Fatal(v)
 				}
@@ -507,5 +513,58 @@ func TestFarmIndependentRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type farmBusyRead struct {
+	*farmStub
+	failures int
+	called   int
+}
+
+func (s *farmBusyRead) get(ctx context.Context, id string) (machineRun, error) {
+	s.called++
+	if s.failures > 0 {
+		s.failures--
+		return machineRun{}, &api.Error{Status: 503}
+	}
+	return s.farmStub.get(ctx, id)
+}
+
+func TestFarmWaitReadFailure(t *testing.T) {
+	for _, failures := range []int{1, 99} {
+		j, p, s, a := farmFixture(t)
+		if err := j.launch(t.Context(), p, a, s); err != nil {
+			t.Fatal(err)
+		}
+		for i := range s.history {
+			s.history[i].Status = "stopped"
+		}
+		c := &farmBusyRead{s, failures, 0}
+		v, err := j.wait(t.Context(), p, c)
+		if failures == 1 && (err != nil || !v.Settled || c.called < 3) {
+			t.Fatal(v, err, c.called)
+		}
+		if failures == 99 && (err == nil || v.Settled || c.called > 9) {
+			t.Fatal(v, err, c.called)
+		}
+	}
+}
+
+func TestFarmResumeBlocksFailedDownload(t *testing.T) {
+	j, p, s, a := farmFixture(t)
+	if err := j.launch(t.Context(), p, a, s); err != nil {
+		t.Fatal(err)
+	}
+	for i := range s.history {
+		s.history[i].Status = "stopped"
+	}
+	s.history[0].Output = &machineFile{SHA256: strings.Repeat("a", 64), Bytes: 999}
+	v, err := j.inspect(t.Context(), p, s, true)
+	if err != nil || v.Parts[0].Collection == "" {
+		t.Fatal(v, err)
+	}
+	if _, err = v.resumePlan(p); err == nil {
+		t.Fatal("must recover uncollected data first")
 	}
 }

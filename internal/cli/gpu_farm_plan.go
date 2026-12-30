@@ -18,6 +18,7 @@ type farmPart struct {
 }
 
 type farmPlan struct {
+	Damaged []int          `json:"damaged_previous_range_indices,omitempty"`
 	ID      string         `json:"id"`
 	Scene   string         `json:"scene_sha256"`
 	First   int            `json:"first"`
