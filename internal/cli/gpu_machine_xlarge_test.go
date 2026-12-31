@@ -22,7 +22,7 @@ import (
 	"github.com/helmcode/nan-cli/internal/session"
 )
 
-const xlargeProfileJSON = `{"storage":"xlarge-v1","runtimes":["pytorch-v1","blender-4.5-v1"],"project_bytes":4294967296,"dataset_bytes":8589934592,"output_bytes":4294967296,"checkpoint_bytes":2147483648,"checkpoint_total_bytes":34359738368,"scratch_bytes":34359738368,"collection_seconds":8564,"logs_supported":true,"compile_cache_supported":true,"gpu_counts":[1,2,4],"gpu_models":["RTX 3090","RTX 4090","RTX 5090","L40S","A100","H100"]}`
+const xlargeProfileJSON = `{"storage":"xlarge-v1","runtimes":["pytorch-v1","blender-4.5-v1"],"project_bytes":4294967296,"dataset_bytes":8589934592,"output_bytes":4294967296,"checkpoint_bytes":2147483648,"checkpoint_total_bytes":34359738368,"scratch_bytes":34359738368,"collection_seconds":8564,"logs_supported":true,"compile_cache_supported":true,"gpu_counts":[1,2,4],"gpu_models":["RTX 3090","RTX 4090","RTX 5090","RTX PRO 4000","RTX PRO 4500","RTX PRO 5000","RTX PRO 6000","L40S","A100","H100","B200","B300"]}`
 
 func xlargeCaps(replacements ...string) string {
 	body := `{"xlarge_storage":` + xlargeProfileJSON + `,"medium_storage":` + mediumProfileJSON + `,"large_storage":` + largeProfileJSON + `,"runtimes":["pytorch-v1","blender-4.5-v1"],` + machineCapsJSON[1:]
@@ -62,7 +62,7 @@ func TestGPUMachineXLargeCapabilities(t *testing.T) {
 		{"gpu counts duplicate", `[1,2,4]`, `[1,1]`},
 		{"gpu model too long", `"RTX 4090"`, `"` + strings.Repeat("x", 97) + `"`},
 		{"gpu model duplicate", `["RTX 3090","RTX 4090"`, `["RTX 3090","RTX 3090"`},
-		{"seven gpu models", `"A100","H100"]`, `"A100","H100","MI300"]`},
+		{"too many gpu models", `"B200","B300"]`, `"B200","B300","M1","M2","M3","M4","M5","M6","M7","M8","M9","M10","M11","M12","M13"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := xlargeCaps()
@@ -86,7 +86,16 @@ func TestGPUMachineXLargeCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "xlarge capabilities", out, "--storage xlarge-v1", "8 GiB", "32 GiB", "8564 seconds", "GPU counts", "1, 2, 4", "H100", "Compile cache", "machines logs")
+	wantAll(t, "xlarge capabilities", out, "--storage xlarge-v1", "8 GiB", "32 GiB", "8564 seconds", "GPU counts", "1, 2, 4", "RTX PRO 6000", "B300", "H100", "Compile cache", "machines logs")
+
+	// Exactly 24 GPU models is the upper bound and must be accepted.
+	twentyFour := xlargeCaps(`"B200","B300"]`, `"B200","B300","M1","M2","M3","M4","M5","M6","M7","M8","M9","M10","M11","M12"]`)
+	out, err = runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, twentyFour)
+	}, "machines", "capabilities", "--json")
+	if err != nil || !strings.Contains(out, `"M12"`) {
+		t.Fatalf("24 gpu models rejected: %s %v", out, err)
+	}
 
 	// Unknown future profiles are ignored, and one GPU alone is still valid.
 	out, err = runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
@@ -177,7 +186,7 @@ func TestGPUMachineXLargeQuoteValidation(t *testing.T) {
 		args []string
 	}{
 		{"single GPU account", xlargeCaps(`"gpu_counts":[1,2,4]`, `"gpu_counts":[1]`), []string{"--gpus", "2"}},
-		{"unknown model", xlargeCaps(`"gpu_models":["RTX 3090","RTX 4090","RTX 5090","L40S","A100","H100"]`, `"gpu_models":["RTX 4090"]`), []string{"--gpu", "H100"}},
+		{"unknown model", xlargeCaps(`"gpu_models":["RTX 3090","RTX 4090","RTX 5090","RTX PRO 4000","RTX PRO 4500","RTX PRO 5000","RTX PRO 6000","L40S","A100","H100","B200","B300"]`, `"gpu_models":["RTX 4090"]`), []string{"--gpu", "RTX PRO 6000"}},
 		{"compile cache unavailable", xlargeCaps(`"compile_cache_supported":true`, `"compile_cache_supported":false`), []string{"--compile-cache"}},
 		{"datasets unavailable", xlargeCaps(`"dataset_bytes":8589934592,`, ``), []string{"--dataset", gpuID}},
 		{"runtime absent", xlargeCaps(`"runtimes":["pytorch-v1","blender-4.5-v1"]`, `"runtimes":["pytorch-v1"]`), []string{"--runtime", "blender-4.5-v1"}},
@@ -202,6 +211,7 @@ func TestGPUMachineXLargeQuoteValidation(t *testing.T) {
 		xlargeQuote(`,"compile_cache":true`, ``),
 		xlargeQuote(`"dataset_sha256":"`+gpuIsolatedBundleSHA+`",`, ``),
 		xlargeQuote(`"gpu_count":2`, `"gpu_count":3`),
+		xlargeQuote(`"gpu_count":2`, `"gpu_count":2,"vram_gb":5000`),
 		xlargeQuote(`"collection_seconds":8564`, `"collection_seconds":6516`),
 	} {
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +243,12 @@ func TestGPUMachineXLargeRunView(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAll(t, "xlarge run", out, "2× RTX 4090", "Dataset: "+gpuID, "Compile cache: enabled", "nan gpu machines logs "+gpuID)
+	vramBody := xlargeMachineJSON(`"gpu":"RTX 4090"`, `"gpu":"RTX PRO 6000"`, `"gpu_count":2`, `"gpu_count":2,"vram_gb":192`)
+	out, err = runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, vramBody) }, "machines", "get", gpuID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "xlarge run vram", out, "2× RTX PRO 6000 (192 GB VRAM)")
 	out, err = runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }, "machines", "get", gpuID, "--json")
 	if err != nil || !sameGPUJSON(out, body) {
 		t.Fatalf("xlarge run JSON %s %v", out, err)
@@ -241,6 +257,7 @@ func TestGPUMachineXLargeRunView(t *testing.T) {
 		strings.Replace(body, `"storage":"xlarge-v1",`, ``, 1),
 		strings.Replace(body, `"storage":"xlarge-v1"`, `"storage":"large-v1"`, 1),
 		strings.Replace(body, `"gpu_count":2`, `"gpu_count":3`, 1),
+		strings.Replace(body, `"gpu_count":2`, `"gpu_count":2,"vram_gb":5000`, 1),
 		strings.Replace(body, `"dataset_sha256":"`+gpuIsolatedBundleSHA+`",`, ``, 1),
 	} {
 		out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, invalid) }, "machines", "get", gpuID, "--json")

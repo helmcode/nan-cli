@@ -97,7 +97,7 @@ func (s *machineStorageProfile) valid(maxMinutes int) bool {
 		s.CollectionSeconds < 780 || s.CollectionSeconds > maxMinutes*60-machineExtraReserve-8 ||
 		len(s.Runtimes) == 0 || len(s.Runtimes) > 3 ||
 		s.DatasetBytes != 0 && (s.DatasetBytes <= machineMaxBytes || s.DatasetBytes > api.GPUMachineDatasetBytes) ||
-		len(s.GPUModels) > 6 {
+		len(s.GPUModels) > 24 {
 		return false
 	}
 	for i, rt := range s.Runtimes {
@@ -170,6 +170,7 @@ type machineRun struct {
 	CompileCache          *bool        `json:"compile_cache,omitempty"`
 	LogsAvailable         *bool        `json:"logs_available,omitempty"`
 	GPUCount              int          `json:"gpu_count,omitempty"`
+	VRAMGB                int          `json:"vram_gb,omitempty"`
 	ID                    string       `json:"id"`
 	QuoteID               string       `json:"quote_id"`
 	ProjectID             string       `json:"project_id"`
@@ -207,6 +208,7 @@ type machineQuote struct {
 	DatasetSHA256     string `json:"dataset_sha256,omitempty"`
 	CompileCache      *bool  `json:"compile_cache,omitempty"`
 	GPUCount          int    `json:"gpu_count,omitempty"`
+	VRAMGB            int    `json:"vram_gb,omitempty"`
 }
 
 func machineInvalid() error {
@@ -244,6 +246,7 @@ func (m machineRun) valid() bool {
 		machineOptionalTime(m.BillingStartedAt) && machineOptionalTime(m.ReadyAt) &&
 		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(output) && m.Checkpoint.valid(checkpoint) &&
 		m.datasetValid() && (!m.compileCacheEnabled() || m.Storage == machineXLargeStorage) &&
+		(m.VRAMGB == 0 || m.Storage == machineXLargeStorage && m.VRAMGB > 0 && m.VRAMGB <= 4096) &&
 		slices.Contains([]int{0, 1, 2, 4}, m.GPUCount) && (m.GPUCount < 2 || m.Storage == machineXLargeStorage)
 }
 
@@ -278,6 +281,9 @@ func (m machineRun) render(p *Printer) {
 	gpu := m.GPU
 	if m.GPUCount > 1 {
 		gpu = fmt.Sprintf("%d× %s", m.GPUCount, m.GPU)
+	}
+	if m.VRAMGB > 0 {
+		gpu = fmt.Sprintf("%s (%d GB VRAM)", gpu, m.VRAMGB)
 	}
 	p.Line(fmt.Sprintf("%s  %s %s  %s  cost %s  max %s  quote %s", m.ID, m.Status, m.Phase, gpu, gpuEUR(m.CostMicros), gpuEUR(m.MaxMicros), m.QuoteID))
 	if m.Storage != "" {
@@ -689,7 +695,8 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		}
 		compileOK := !req.CompileCache && (q.CompileCache == nil || !*q.CompileCache) || req.CompileCache && q.CompileCache != nil && *q.CompileCache
 		gpuCountOK := slices.Contains([]int{0, 1, 2, 4}, q.GPUCount) && (q.GPUCount == wantGPUs || wantGPUs == 1 && q.GPUCount == 0)
-		if !req.matches(q) || q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !gpuCountOK || !datasetOK || !compileOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		vramOK := q.VRAMGB == 0 || req.Storage == machineXLargeStorage && q.VRAMGB > 0 && q.VRAMGB <= 4096
+		if !req.matches(q) || q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !gpuCountOK || !vramOK || !datasetOK || !compileOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
@@ -699,6 +706,9 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		gpu := q.GPU
 		if q.GPUCount > 1 {
 			gpu = fmt.Sprintf("%d× %s", q.GPUCount, q.GPU)
+		}
+		if q.VRAMGB > 0 {
+			gpu = fmt.Sprintf("%s (%d GB VRAM)", gpu, q.VRAMGB)
 		}
 		a.p.Line(fmt.Sprintf("Quote %s  %s  %s  %s  %d min", q.QuoteID, q.Runtime, gpu, q.Region, q.Minutes))
 		if q.Storage != "" {
