@@ -461,7 +461,7 @@ func TestGPUMachineDatasetUploadInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := isolatedBundleDigest(data)
-	_, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+	_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/parts/0") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
