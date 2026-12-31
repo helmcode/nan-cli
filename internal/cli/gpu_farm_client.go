@@ -19,7 +19,10 @@ const farmCollectionSeconds = 1908
 
 var errFarmBusy = gpuProblem("capacity_busy", "GPU capacity is busy. Check existing rentals before quoting again", nil)
 
-type farmClient struct{ a *app }
+type farmClient struct {
+	a       *app
+	runtime farmRuntime
+}
 
 func (c farmClient) profile(ctx context.Context) (machineCapabilities, error) {
 	caps, err := gpuMachineCaps(ctx, c.a)
@@ -30,6 +33,9 @@ func (c farmClient) profile(ctx context.Context) (machineCapabilities, error) {
 	_, limit := machineFileLimits(machineMediumStorage)
 	if !*caps.Available || p == nil || !slices.Contains(p.Runtimes, machineBlenderRuntime) || p.CollectionSeconds != farmCollectionSeconds || p.CheckpointBytes != limit {
 		return machineCapabilities{}, gpuProblem("farm_unavailable", "Blender with medium-v1 storage is unavailable. Check nan gpu machines capabilities", nil)
+	}
+	if c.runtime != "" && (c.runtime != farmLeanRuntime || caps.FarmRuntime != c.runtime.name()) {
+		return machineCapabilities{}, gpuProblem("farm_unavailable", "Lean Blender is unavailable. Check nan gpu machines capabilities. Changing runtime requires a new plan and approval", nil)
 	}
 	return caps, nil
 }
@@ -96,8 +102,8 @@ type farmRejected struct{ cause error }
 func (e *farmRejected) Error() string { return e.cause.Error() }
 func (e *farmRejected) Unwrap() error { return e.cause }
 
-func validFarmQuote(q machineQuote, sha string, minutes int) bool {
-	return validGPUID(q.QuoteID) && q.Storage == machineMediumStorage && q.Runtime == machineBlenderRuntime &&
+func (r farmRuntime) validQuote(q machineQuote, sha string, minutes int) bool {
+	return (r == "" || r == farmLeanRuntime) && validGPUID(q.QuoteID) && q.Storage == machineMediumStorage && q.Runtime == r.name() &&
 		gpuIsolatedSHA.MatchString(sha) && q.SHA256 == sha && q.Minutes == minutes && q.CollectionSeconds == farmCollectionSeconds &&
 		q.EditorSHA256 == "" && q.CheckpointSHA256 == "" && q.validHold() && minutes*60 >= farmCollectionSeconds+machineExtraReserve+8 &&
 		machineGPU(q.GPU) && machineRegion(q.Region) &&
@@ -111,7 +117,7 @@ func (c farmClient) quote(ctx context.Context, projectID, sha string, minutes in
 	}
 	req := machineQuoteRequest{
 		machineQuoteFilters: filters, ProjectID: projectID, Minutes: minutes,
-		Storage: machineMediumStorage, Runtime: machineBlenderRuntime,
+		Storage: machineMediumStorage, Runtime: c.runtime.name(),
 	}
 	if err := c.a.machineRequest(ctx, http.MethodPost, machinePath+"/quote", req, &q); err != nil {
 		var refusal *api.Error
@@ -121,7 +127,7 @@ func (c farmClient) quote(ctx context.Context, projectID, sha string, minutes in
 		return machineQuote{}, err
 	}
 	expiry, err := time.Parse(time.RFC3339, q.ExpiresAt)
-	if err != nil || !expiry.After(time.Now()) || !validFarmQuote(q, sha, minutes) {
+	if err != nil || !expiry.After(time.Now()) || !c.runtime.validQuote(q, sha, minutes) {
 		return machineQuote{}, machineInvalid()
 	}
 	return q, nil
@@ -133,7 +139,7 @@ func (c farmClient) start(ctx context.Context, q machineQuote, alternate bool) (
 		return "", &farmRejected{cause: err}
 	}
 	expiry, err := time.Parse(time.RFC3339, q.ExpiresAt)
-	if err != nil || !expiry.After(time.Now()) || !validFarmQuote(q, q.SHA256, q.Minutes) {
+	if err != nil || !expiry.After(time.Now()) || !c.runtime.validQuote(q, q.SHA256, q.Minutes) {
 		return "", &farmRejected{cause: machineInvalid()}
 	}
 	var m machineRun

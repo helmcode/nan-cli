@@ -554,6 +554,24 @@ detect. Each range goes to an external host as a separate medium-v1 project.
 Use 1–4 ranges. Each must fit a 256 MiB checkpoint even without compression.
 Use fewer frames per worker or reduce the resolution if necessary.
 
+For a render that only needs Blender and the Python standard library,
+CLI 0.2.63 or later can prepare a smaller environment without PyTorch.
+Add `--lean` when planning to skip the PyTorch image download on each host.
+
+```bash
+nan gpu machines capabilities --json
+nan gpu machines farm plan studio.blend --lean --first 1 --last 144 --workers 2 --out studio-lean --json
+```
+
+Check for `blender_farm_runtime` set to `blender-farm-4.5-v1` and
+`blender-4.5-v1` in `medium_storage.runtimes`. The runtime is part
+of the plan digest. Use `studio-lean` as the directory for subsequent
+commands. Start checks support before uploading, then checks each quote
+against the planned runtime. It never switches profiles automatically.
+Use CLI 0.2.63 or later for the entire lean farm, including recovery.
+`farm resume` keeps the original runtime. Changing it requires a new plan
+and approval. Omitting `--lean` keeps the original Blender environment.
+
 Approve the exact plan digest, account, model, region, purchase deadline,
 hourly cap and total budget together. The CLI requests the next offer once the previous
 Machine reports `bootstrap_slot_released: true` during provisioning, or
