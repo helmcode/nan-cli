@@ -117,6 +117,13 @@ func (g gpuCommands) keys() *cobra.Command {
 // anything. Link publishes the completed file atomically and never replaces
 // a path created while the request was in flight, including a symlink.
 func gpuSave(path string, write func(*os.File) error) error {
+	return gpuSaveKeep(path, func(f *os.File) (bool, error) { return false, write(f) })
+}
+
+// gpuSaveKeep publishes the file even when write returns an error and asks to
+// keep it. A long stream that fails halfway must not discard the bytes that
+// were already verified.
+func gpuSaveKeep(path string, write func(*os.File) (bool, error)) error {
 	if path == "" || path == "-" {
 		return gpuInvalid("--out must name a new file")
 	}
@@ -128,16 +135,22 @@ func gpuSave(path string, write func(*os.File) error) error {
 		return fmt.Errorf("cannot create --out: %w", unwrapPath(err))
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
-	err = write(f)
-	closeErr := f.Close()
-	if err != nil {
+	keep, err := write(f)
+	if closeErr := f.Close(); closeErr != nil {
+		// An unflushed file may be truncated, so never publish it.
+		if err == nil {
+			return closeErr
+		}
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	if err != nil && !keep {
+		return err
 	}
-	if err := os.Link(f.Name(), path); err != nil {
-		return fmt.Errorf("cannot publish --out, choose an unused path on a filesystem that supports hard links: %w", err)
+	if linkErr := os.Link(f.Name(), path); linkErr != nil {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("cannot publish --out, choose an unused path on a filesystem that supports hard links: %w", linkErr)
 	}
-	return nil
+	return err
 }

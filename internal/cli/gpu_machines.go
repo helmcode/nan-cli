@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,19 +23,21 @@ import (
 )
 
 const (
-	machinePath           = "/machines"
-	machineRuntime        = "pytorch-v1"
-	machineBlenderRuntime = "blender-4.5-v1"
-	machineUnrealRuntime  = "unreal-linux-v1"
-	machineEditorRuntime  = "unreal-editor-linux-v1"
-	machineLargeStorage   = "large-v1"
-	machineMediumStorage  = "medium-v1"
-	machineExtraReserve   = 180 + 30 + 60
-	editorExtraReserve    = 180 + 30 + 3600
-	editorMinMinutes      = (6516 + 8 + editorExtraReserve + 59) / 60
-	machineMaxBytes       = 512 << 20
-	machineMaxCheckpoint  = 128 << 20
-	machineWarning        = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
+	machinePath             = "/machines"
+	machineRuntime          = "pytorch-v1"
+	machineBlenderRuntime   = "blender-4.5-v1"
+	machineUnrealRuntime    = "unreal-linux-v1"
+	machineEditorRuntime    = "unreal-editor-linux-v1"
+	machineXLargeStorage    = "xlarge-v1"
+	machineLargeStorage     = "large-v1"
+	machineMediumStorage    = "medium-v1"
+	machineExtraReserve     = 180 + 30 + 60
+	editorExtraReserve      = 180 + 30 + 3600
+	editorMinMinutes        = (6516 + 8 + editorExtraReserve + 59) / 60
+	machineMaxBytes         = 512 << 20
+	machineMaxCheckpoint    = 128 << 20
+	machineXLargeCheckpoint = 2 << 30
+	machineWarning          = "External GPU hosts can read your code, data and results. Upload only reviewed, non-sensitive files."
 )
 
 type machineStorageProfile struct {
@@ -46,11 +49,21 @@ type machineStorageProfile struct {
 	ScratchBytes         int64    `json:"scratch_bytes"`
 	CheckpointTotalBytes int64    `json:"checkpoint_total_bytes"`
 	CollectionSeconds    int      `json:"collection_seconds"`
+	// Additive profile details. Legacy profiles omit them.
+	DatasetBytes          int64    `json:"dataset_bytes,omitempty"`
+	GPUCounts             []int    `json:"gpu_counts,omitempty"`
+	GPUModels             []string `json:"gpu_models,omitempty"`
+	LogsSupported         bool     `json:"logs_supported,omitempty"`
+	CompileCacheSupported bool     `json:"compile_cache_supported,omitempty"`
 }
 
 func validateMachineStorage(c *cobra.Command, storage string) error {
-	if c.Flags().Changed("storage") && storage != machineLargeStorage && storage != machineMediumStorage {
-		return gpuInvalid("use --storage medium-v1 or --storage large-v1, or omit --storage for the default limits")
+	switch storage {
+	case machineMediumStorage, machineLargeStorage, machineXLargeStorage:
+		return nil
+	}
+	if c.Flags().Changed("storage") {
+		return gpuInvalid("use --storage medium-v1, --storage large-v1 or --storage xlarge-v1, or omit --storage for the default limits")
 	}
 	return nil
 }
@@ -65,6 +78,8 @@ func machineFileLimits(storage string) (output, checkpoint int64) {
 		return 1 << 30, 256 << 20
 	case machineLargeStorage:
 		return api.GPUMachineLargeBytes, 1 << 30
+	case machineXLargeStorage:
+		return api.GPUMachineLargeBytes, machineXLargeCheckpoint
 	default:
 		return 0, 0
 	}
@@ -80,11 +95,26 @@ func (s *machineStorageProfile) valid(maxMinutes int) bool {
 		s.ScratchBytes < s.ProjectBytes+s.OutputBytes+s.CheckpointBytes || s.ScratchBytes > 64<<30 ||
 		s.CheckpointTotalBytes < s.CheckpointBytes || s.CheckpointTotalBytes > 64<<30 ||
 		s.CollectionSeconds < 780 || s.CollectionSeconds > maxMinutes*60-machineExtraReserve-8 ||
-		len(s.Runtimes) == 0 || len(s.Runtimes) > 3 {
+		len(s.Runtimes) == 0 || len(s.Runtimes) > 3 ||
+		s.DatasetBytes != 0 && (s.DatasetBytes <= machineMaxBytes || s.DatasetBytes > api.GPUMachineDatasetBytes) ||
+		len(s.GPUModels) > 24 {
 		return false
 	}
 	for i, rt := range s.Runtimes {
 		if (rt != machineRuntime && rt != machineBlenderRuntime && rt != machineUnrealRuntime) || slices.Contains(s.Runtimes[:i], rt) {
+			return false
+		}
+	}
+	if s.GPUCounts != nil && !slices.Contains(s.GPUCounts, 1) {
+		return false
+	}
+	for i, count := range s.GPUCounts {
+		if !slices.Contains([]int{1, 2, 4}, count) || slices.Contains(s.GPUCounts[:i], count) {
+			return false
+		}
+	}
+	for i, model := range s.GPUModels {
+		if !machineLabel(model) || slices.Contains(s.GPUModels[:i], model) {
 			return false
 		}
 	}
@@ -110,6 +140,7 @@ type machineCapabilities struct {
 	MaxActiveRentals *int                   `json:"max_active_rentals,omitempty"`
 	MediumStorage    *machineStorageProfile `json:"medium_storage,omitempty"`
 	LargeStorage     *machineStorageProfile `json:"large_storage,omitempty"`
+	XLargeStorage    *machineStorageProfile `json:"xlarge_storage,omitempty"`
 	Version          int                    `json:"version"`
 	Available        *bool                  `json:"available"`
 	Runtime          string                 `json:"runtime"`
@@ -134,6 +165,12 @@ type machineRun struct {
 	BootstrapSlotReleased bool         `json:"bootstrap_slot_released,omitempty"`
 	Storage               string       `json:"storage,omitempty"`
 	CheckpointLimited     *bool        `json:"checkpoint_limited,omitempty"`
+	DatasetID             string       `json:"dataset_id,omitempty"`
+	DatasetSHA256         string       `json:"dataset_sha256,omitempty"`
+	CompileCache          *bool        `json:"compile_cache,omitempty"`
+	LogsAvailable         *bool        `json:"logs_available,omitempty"`
+	GPUCount              int          `json:"gpu_count,omitempty"`
+	VRAMGB                int          `json:"vram_gb,omitempty"`
 	ID                    string       `json:"id"`
 	QuoteID               string       `json:"quote_id"`
 	ProjectID             string       `json:"project_id"`
@@ -168,6 +205,10 @@ type machineQuote struct {
 	MaxMicros         int64  `json:"max_micros"`
 	ExpiresAt         string `json:"expires_at"`
 	CheckpointSHA256  string `json:"checkpoint_sha256,omitempty"`
+	DatasetSHA256     string `json:"dataset_sha256,omitempty"`
+	CompileCache      *bool  `json:"compile_cache,omitempty"`
+	GPUCount          int    `json:"gpu_count,omitempty"`
+	VRAMGB            int    `json:"vram_gb,omitempty"`
 }
 
 func machineInvalid() error {
@@ -203,10 +244,22 @@ func (m machineRun) valid() bool {
 		m.CostMicros >= 0 && m.MaxMicros > 0 && m.CostMicros <= m.MaxMicros && m.Minutes >= 15 && m.Minutes <= 480 &&
 		machineLabel(m.GPU) && machineLabel(m.Region) && (m.Deadline == "" || machineTime(m.Deadline)) &&
 		machineOptionalTime(m.BillingStartedAt) && machineOptionalTime(m.ReadyAt) &&
-		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(output) && m.Checkpoint.valid(checkpoint)
+		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(output) && m.Checkpoint.valid(checkpoint) &&
+		m.datasetValid() && (!m.compileCacheEnabled() || m.Storage == machineXLargeStorage) &&
+		(m.VRAMGB == 0 || m.Storage == machineXLargeStorage && m.VRAMGB > 0 && m.VRAMGB <= 4096) &&
+		slices.Contains([]int{0, 1, 2, 4}, m.GPUCount) && (m.GPUCount < 2 || m.Storage == machineXLargeStorage)
 }
 
 const allocationFailureHint = "The GPU purchase was not confirmed. Wait for settlement, then check the cost and confirm that held funds were released before requesting a new quote. Do not retry automatically."
+
+func (m machineRun) datasetValid() bool {
+	return m.DatasetID == "" && m.DatasetSHA256 == "" ||
+		validGPUID(m.DatasetID) && gpuIsolatedSHA.MatchString(m.DatasetSHA256) && m.Storage == machineXLargeStorage
+}
+
+func (m machineRun) compileCacheEnabled() bool { return m.CompileCache != nil && *m.CompileCache }
+
+func (m machineRun) logsEnabled() bool { return m.LogsAvailable != nil && *m.LogsAvailable }
 
 var machineFailureHints = map[string]string{
 	"allocation_failed": allocationFailureHint,
@@ -225,9 +278,22 @@ func (m machineRun) limited() bool { return m.CheckpointLimited != nil && *m.Che
 const checkpointLimitWarning = "Checkpoint collection limited. Intermediate saves may be spaced out or exhausted. Only confirmed progress can be restored."
 
 func (m machineRun) render(p *Printer) {
-	p.Line(fmt.Sprintf("%s  %s %s  %s  cost %s  max %s  quote %s", m.ID, m.Status, m.Phase, m.GPU, gpuEUR(m.CostMicros), gpuEUR(m.MaxMicros), m.QuoteID))
+	gpu := m.GPU
+	if m.GPUCount > 1 {
+		gpu = fmt.Sprintf("%d× %s", m.GPUCount, m.GPU)
+	}
+	if m.VRAMGB > 0 {
+		gpu = fmt.Sprintf("%s (%d GB VRAM)", gpu, m.VRAMGB)
+	}
+	p.Line(fmt.Sprintf("%s  %s %s  %s  cost %s  max %s  quote %s", m.ID, m.Status, m.Phase, gpu, gpuEUR(m.CostMicros), gpuEUR(m.MaxMicros), m.QuoteID))
 	if m.Storage != "" {
 		p.Line("Storage: " + m.Storage)
+	}
+	if m.DatasetID != "" {
+		p.Line(fmt.Sprintf("Dataset: %s  SHA-256 %s", m.DatasetID, m.DatasetSHA256))
+	}
+	if m.compileCacheEnabled() {
+		p.Line("Compile cache: enabled")
 	}
 	if m.FailureCode != "" {
 		p.Warn("Failure: %s", m.FailureCode)
@@ -269,6 +335,9 @@ func (m machineRun) render(p *Printer) {
 	}
 	if m.limited() {
 		p.Warn("%s", checkpointLimitWarning)
+	}
+	if m.logsEnabled() {
+		p.Note("Check nan gpu machines logs %s --out logs.untrusted for recent stdout and stderr.", m.ID)
 	}
 }
 
@@ -314,12 +383,16 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	if caps.LargeStorage != nil && caps.LargeStorage.Storage != machineLargeStorage {
 		caps.LargeStorage = nil
 	}
+	if caps.XLargeStorage != nil && caps.XLargeStorage.Storage != machineXLargeStorage {
+		caps.XLargeStorage = nil
+	}
 	if caps.Version != 1 || caps.Available == nil || caps.Runtime != machineRuntime ||
 		(caps.MaxActiveRentals != nil && *caps.MaxActiveRentals < 1) ||
 		caps.MinMinutes != 15 || (caps.MaxMinutes != 120 && caps.MaxMinutes != 480) ||
 		caps.PartBytes != api.GPUChunkSize || caps.ProjectBytes != machineMaxBytes ||
 		caps.OutputBytes != machineMaxBytes || caps.CheckpointBytes != machineMaxCheckpoint ||
-		!caps.MediumStorage.valid(caps.MaxMinutes) || !caps.LargeStorage.valid(caps.MaxMinutes) {
+		!caps.MediumStorage.valid(caps.MaxMinutes) || !caps.LargeStorage.valid(caps.MaxMinutes) ||
+		!caps.XLargeStorage.valid(caps.MaxMinutes) {
 		return caps, machineInvalid()
 	}
 	// Older servers only advertise the default runtime.
@@ -360,6 +433,11 @@ For larger projects use --storage medium-v1 or --storage large-v1 with pack
 and quote. Check medium_storage.runtimes or large_storage.runtimes first.
 The optional unreal-linux-v1 runtime runs your packaged Linux build
 without an interactive editor.
+Use --storage xlarge-v1 for reusable datasets, compile cache, up to four GPUs
+and a preferred GPU model from xlarge_storage. Pack and upload data with
+nan gpu machines datasets, then quote with --dataset ID; the rental mounts it
+read-only at /dataset.bin. Read recent merged stdout and stderr with
+nan gpu machines logs MACHINE_ID --out logs.untrusted or --follow.
 ` + machineWarning,
 	}
 	caps := g.command("capabilities", "Check GPU Machines support without uploading or renting", cobra.NoArgs, func(a *app, c *cobra.Command, _ []string) error {
@@ -381,13 +459,28 @@ without an interactive editor.
 			a.p.Line("Available runtimes for quote --runtime: " + strings.Join(v.Runtimes, ", "))
 		}
 		a.p.Line("Project and output up to 512 MiB each. Checkpoint up to 128 MiB.")
-		for _, profile := range []*machineStorageProfile{v.MediumStorage, v.LargeStorage} {
+		for _, profile := range []*machineStorageProfile{v.MediumStorage, v.LargeStorage, v.XLargeStorage} {
 			if !*v.Available || profile == nil {
 				continue
 			}
 			a.p.Line(fmt.Sprintf("With --storage %s: project %s, output %s, checkpoint %s, scratch %s, cumulative checkpoint transfers %s. Collection allowance: %d seconds.",
 				profile.Storage, machineBytes(profile.ProjectBytes), machineBytes(profile.OutputBytes), machineBytes(profile.CheckpointBytes), machineBytes(profile.ScratchBytes), machineBytes(profile.CheckpointTotalBytes), profile.CollectionSeconds))
 			a.p.Line("Runtimes with --storage " + profile.Storage + ": " + strings.Join(profile.Runtimes, ", "))
+			if profile.DatasetBytes > 0 {
+				a.p.Line(fmt.Sprintf("With --storage %s: reusable datasets up to %s each, kept for 7 days.", profile.Storage, machineBytes(profile.DatasetBytes)))
+			}
+			if len(profile.GPUCounts) > 0 {
+				a.p.Line(fmt.Sprintf("GPU counts with --storage %s: %s.", profile.Storage, joinMachineCounts(profile.GPUCounts)))
+			}
+			if len(profile.GPUModels) > 0 {
+				a.p.Line("Preferred GPU models with --storage " + profile.Storage + ": " + strings.Join(profile.GPUModels, ", "))
+			}
+			if profile.CompileCacheSupported {
+				a.p.Line("Compile cache is available with --storage " + profile.Storage + ".")
+			}
+			if profile.LogsSupported {
+				a.p.Line("Live logs: supported while the machine is ready, with nan gpu machines logs.")
+			}
 			if slices.Contains(profile.Runtimes, machineUnrealRuntime) {
 				a.p.Note("unreal-linux-v1 requires an explicit storage profile and your own packaged Linux build. No interactive editor.")
 			}
@@ -442,8 +535,16 @@ without an interactive editor.
 		}
 		return nil
 	})
-	cmd.AddCommand(g.farm(), g.machineSessions(), g.machineVolume(), g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
+	cmd.AddCommand(g.farm(), g.machineSessions(), g.machineVolume(), g.unreal(), caps, g.machinePack(), g.machineUpload(), g.machineDatasets(), g.machineQuoteCommand(), g.machineStart(), list, g.machineInspect(false), g.machineLogs(), g.machineWait(10*time.Second), g.machineInspect(true), g.machineDownload("output"), g.machineDownload("checkpoint"))
 	return cmd
+}
+
+func joinMachineCounts(counts []int) string {
+	parts := make([]string, len(counts))
+	for i, count := range counts {
+		parts[i] = strconv.Itoa(count)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Bind the displayed maximum to the approved service duration, the fixed
@@ -464,6 +565,9 @@ type machineQuoteRequest struct {
 	ProjectID    string `json:"project_id"`
 	Minutes      int    `json:"minutes"`
 	ResumeID     string `json:"resume_id,omitempty"`
+	DatasetID    string `json:"dataset_id,omitempty"`
+	CompileCache bool   `json:"compile_cache,omitempty"`
+	GPUCount     int    `json:"gpu_count,omitempty"`
 }
 
 func (g gpuCommands) machineQuoteCommand() *cobra.Command {
@@ -492,18 +596,42 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		} else if c.Flags().Changed("editor-sha256") {
 			return gpuInvalid("--editor-sha256 requires --runtime unreal-editor-linux-v1")
 		}
+		if !slices.Contains([]int{1, 2, 4}, req.GPUCount) {
+			return gpuInvalid("--gpus must be 1, 2 or 4")
+		}
+		if req.GPUCount > 1 && req.Storage != machineXLargeStorage {
+			return gpuInvalid("--gpus above 1 requires --storage xlarge-v1")
+		}
+		if c.Flags().Changed("dataset") && !validGPUID(req.DatasetID) {
+			return gpuInvalid("--dataset requires an ID from nan gpu machines datasets ls")
+		}
+		if req.DatasetID != "" && req.Storage != machineXLargeStorage {
+			return gpuInvalid("--dataset requires --storage xlarge-v1")
+		}
+		if req.CompileCache && req.Storage != machineXLargeStorage {
+			return gpuInvalid("--compile-cache requires --storage xlarge-v1")
+		}
+		if c.Flags().Changed("gpu") {
+			req.GPU = strings.TrimSpace(req.GPU)
+			if !machineLabel(req.GPU) {
+				return gpuInvalid("--gpu must name a GPU model, for example RTX 4090 or H100")
+			}
+		}
 		if runtime == machineUnrealRuntime && req.Storage == "" {
 			return gpuInvalid("unreal-linux-v1 requires --storage medium-v1 or --storage large-v1")
 		}
-		caps, err := req.capabilities(c, a, req.Storage != "")
+		caps, err := req.capabilitiesForStorage(c, a, req.Storage)
 		if err != nil {
 			return err
 		}
 		var profile *machineStorageProfile
 		if req.Storage != "" {
 			profile = caps.LargeStorage
-			if req.Storage == machineMediumStorage {
+			switch req.Storage {
+			case machineMediumStorage:
 				profile = caps.MediumStorage
+			case machineXLargeStorage:
+				profile = caps.XLargeStorage
 			}
 			if runtime == machineEditorRuntime {
 				if caps.Editor == nil || caps.Editor.SHA256 != req.EditorSHA256 {
@@ -515,10 +643,29 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			if req.Minutes > caps.MaxMinutes {
 				return gpuInvalid(fmt.Sprintf("this server accepts up to %d minutes", caps.MaxMinutes))
 			}
+			if req.Storage == machineXLargeStorage {
+				if len(profile.GPUCounts) > 0 && !slices.Contains(profile.GPUCounts, req.GPUCount) {
+					return gpuInvalid(fmt.Sprintf("--gpus %d is unavailable for this account. Use --gpus %s", req.GPUCount, joinMachineCounts(profile.GPUCounts)))
+				}
+				if req.GPU != "" && len(profile.GPUModels) > 0 && !slices.Contains(profile.GPUModels, req.GPU) {
+					return gpuInvalid("--gpu must be one of " + strings.Join(profile.GPUModels, ", "))
+				}
+				if req.DatasetID != "" && profile.DatasetBytes == 0 {
+					return gpuProblem("storage_unavailable", "reusable datasets are unavailable. Check nan gpu machines capabilities", nil)
+				}
+				if req.CompileCache && !profile.CompileCacheSupported {
+					return gpuProblem("storage_unavailable", "compile cache is unavailable. Check nan gpu machines capabilities", nil)
+				}
+			}
 		}
 		// Keep the original request shape for default-runtime quotes.
 		if runtime != machineRuntime {
 			req.Runtime = runtime
+		}
+		wantGPUs := req.GPUCount
+		if wantGPUs == 1 {
+			// One GPU is the legacy default, so the field stays omitted.
+			req.GPUCount = 0
 		}
 		req.ProjectID = args[0]
 		var q machineQuote
@@ -542,14 +689,28 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 			}
 			collectionOK = q.CollectionSeconds == profile.CollectionSeconds && req.Minutes*60 >= profile.CollectionSeconds+minParts*8+reserve
 		}
-		if !req.matches(q) || q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
+		datasetOK := q.DatasetSHA256 == ""
+		if req.DatasetID != "" {
+			datasetOK = gpuIsolatedSHA.MatchString(q.DatasetSHA256)
+		}
+		compileOK := !req.CompileCache && (q.CompileCache == nil || !*q.CompileCache) || req.CompileCache && q.CompileCache != nil && *q.CompileCache
+		gpuCountOK := slices.Contains([]int{0, 1, 2, 4}, q.GPUCount) && (q.GPUCount == wantGPUs || wantGPUs == 1 && q.GPUCount == 0)
+		vramOK := q.VRAMGB == 0 || req.Storage == machineXLargeStorage && q.VRAMGB > 0 && q.VRAMGB <= 4096
+		if !req.matches(q) || q.EditorSHA256 != req.EditorSHA256 || !validGPUID(q.QuoteID) || q.Storage != req.Storage || q.Runtime != runtime || !gpuIsolatedSHA.MatchString(q.SHA256) || q.Minutes != req.Minutes || !collectionOK || !gpuCountOK || !vramOK || !datasetOK || !compileOK || !machineLabel(q.GPU) || !machineLabel(q.Region) || !q.validHold() || !machineTime(q.ExpiresAt) ||
 			(req.ResumeID == "" && q.CheckpointSHA256 != "") || (req.ResumeID != "" && !gpuIsolatedSHA.MatchString(q.CheckpointSHA256)) {
 			return machineInvalid()
 		}
 		if a.p.JSONMode() {
 			return a.p.JSON(q)
 		}
-		a.p.Line(fmt.Sprintf("Quote %s  %s  %s  %s  %d min", q.QuoteID, q.Runtime, q.GPU, q.Region, q.Minutes))
+		gpu := q.GPU
+		if q.GPUCount > 1 {
+			gpu = fmt.Sprintf("%d× %s", q.GPUCount, q.GPU)
+		}
+		if q.VRAMGB > 0 {
+			gpu = fmt.Sprintf("%s (%d GB VRAM)", gpu, q.VRAMGB)
+		}
+		a.p.Line(fmt.Sprintf("Quote %s  %s  %s  %s  %d min", q.QuoteID, q.Runtime, gpu, q.Region, q.Minutes))
 		if q.Storage != "" {
 			a.p.Line("Storage: " + q.Storage)
 		}
@@ -557,6 +718,12 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		if q.EditorSHA256 != "" {
 			a.p.Line("Private UE 5.9 Linux ZIP SHA-256 " + q.EditorSHA256)
 			a.p.Note("The external GPU host can read the engine and the project. Engine download and shader setup consume rental time. Only proceed for a trusted project with the necessary rights.")
+		}
+		if q.DatasetSHA256 != "" {
+			a.p.Line(fmt.Sprintf("Dataset SHA-256 %s", q.DatasetSHA256))
+		}
+		if q.CompileCache != nil && *q.CompileCache {
+			a.p.Line("Compile cache: enabled")
 		}
 		if q.CheckpointSHA256 != "" {
 			a.p.Line(fmt.Sprintf("Checkpoint SHA-256 %s", q.CheckpointSHA256))
@@ -581,11 +748,14 @@ func (g gpuCommands) machineQuoteCommand() *cobra.Command {
 		return nil
 	})
 	req.flags(cmd)
-	cmd.Flags().StringVar(&req.Storage, "storage", "", "opt into medium-v1 or large-v1 from capabilities. Use the same profile with --resume")
+	cmd.Flags().StringVar(&req.Storage, "storage", "", "opt into medium-v1, large-v1 or xlarge-v1 from capabilities. Use the same profile with --resume")
 	cmd.Flags().StringVar(&req.EditorSHA256, "editor-sha256", "", "SHA-256 of your private UE 5.9 Linux ZIP, required for unreal-editor-linux-v1")
 	cmd.Flags().StringVar(&runtime, "runtime", machineRuntime, "execution environment from capabilities (pytorch-v1, blender-4.5-v1, unreal-linux-v1 or unreal-editor-linux-v1). Packaged Unreal requires medium-v1 or large-v1. Editor requires large-v1. Repeat with --resume")
 	cmd.Flags().IntVar(&req.Minutes, "minutes", 0, "required service window including transfers and collection (15 to 480)")
 	cmd.Flags().StringVar(&req.ResumeID, "resume", "", "use a verified checkpoint from a stopped or failed machine with the same project digest")
+	cmd.Flags().StringVar(&req.DatasetID, "dataset", "", "reusable dataset ID to stage with --storage xlarge-v1")
+	cmd.Flags().BoolVar(&req.CompileCache, "compile-cache", false, "enable a temporary compile cache within this rental (starts empty each run)")
+	cmd.Flags().IntVar(&req.GPUCount, "gpus", 1, "requested GPU count for --storage xlarge-v1: 1, 2 or 4")
 	return cmd
 }
 

@@ -42,7 +42,7 @@ type machineProject struct {
 }
 
 func machineProjectError() error {
-	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed by default, 4 GiB with --storage medium-v1 or --storage large-v1)", nil)
+	return gpuProblem("invalid_project", "use a reviewed project with a nonempty main.py, safe paths and no hidden files, links or credentials (4096 files, 512 MiB packed by default, 4 GiB with --storage medium-v1, --storage large-v1 or --storage xlarge-v1)", nil)
 }
 
 var (
@@ -86,13 +86,35 @@ func machineHasSecret(data []byte) bool {
 // Pack and verify uploads using the exact same canonical USTAR encoding.
 // Fixed metadata also keeps local usernames, timestamps and modes private.
 func machineEntry(tw *tar.Writer, name string, size int64, src io.Reader) error {
-	if !machinePathSafe(name) || size < 0 || size > api.GPUMachineLargeBytes || name == "main.py" && size == 0 {
+	if name == "main.py" && size == 0 {
 		return machineProjectError()
+	}
+	return machineTarEntry(tw, name, size, api.GPUMachineLargeBytes, src, machineProjectError(), true)
+}
+
+// machineTarEntry writes one canonical USTAR record. Projects are scanned for
+// recognizable credentials; reusable datasets may hold arbitrary binary data.
+func machineTarEntry(tw *tar.Writer, name string, size, limit int64, src io.Reader, invalid error, scan bool) error {
+	if !machinePathSafe(name) || size < 0 || size > limit {
+		return invalid
 	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR, Size: size}); err != nil {
-		return machineProjectError()
+		return invalid
+	}
+	if !scan {
+		return copyMachineEntry(tw, size, src, invalid)
 	}
 	return scanMachineEntry(tw, name, size, src, machineHasSecret)
+}
+
+func copyMachineEntry(dst io.Writer, size int64, src io.Reader, invalid error) error {
+	if n, err := io.CopyN(dst, src, size); err != nil || n != size {
+		return invalid
+	}
+	if n, err := src.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		return invalid
+	}
+	return nil
 }
 
 const (
@@ -151,35 +173,99 @@ func scanMachineEntry(dst io.Writer, name string, size int64, src io.Reader, has
 	return nil
 }
 
+// machinePackOptions selects what an archive must contain and whether its
+// contents are scanned. Datasets hold raw data and never require main.py.
+type machinePackOptions struct {
+	invalid error
+	limit   int64
+	main    bool
+	scan    bool
+	// explain names the rule a dataset archive broke. A project keeps the
+	// single generic error because its caller reviews the tree first.
+	explain bool
+}
+
+func (o machinePackOptions) reject(name, rule string) error {
+	if !o.explain {
+		return o.invalid
+	}
+	return gpuProblem("invalid_dataset", rule+": "+name, nil)
+}
+
+// rejectPath names the rule a rejected dataset path broke, so pack can say
+// which file to rename, hide or remove instead of returning one vague error.
+func (o machinePackOptions) rejectPath(name string) error {
+	if !o.explain {
+		return o.invalid
+	}
+	if len(name) > 100 {
+		return o.reject(name, "path longer than 100 bytes is not allowed in dataset archive")
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") {
+			return o.reject(name, "hidden path not allowed in dataset archive")
+		}
+		if !machineName.MatchString(part) {
+			return o.reject(name, "path contains unsupported characters (use ASCII letters, digits, _, ., -)")
+		}
+	}
+	return o.reject(name, "path is not allowed in dataset archive (names that resemble credentials are rejected)")
+}
+
 func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error) {
+	return packMachineTree(root, f, machinePackOptions{invalid: machineProjectError(), limit: limit, main: true, scan: true})
+}
+
+func packMachineTree(root *os.Root, f *os.File, o machinePackOptions) (machineManifest, error) {
 	var result machineManifest
 	var total int64 = 1024
 	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return machineProjectError()
+			return o.invalid
 		}
 		if name == "." {
 			return nil
 		}
 		if !machinePathSafe(name) {
-			return machineProjectError()
+			return o.rejectPath(name)
 		}
 		if d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || !machineSingleLink(info) || info.Size() > limit || len(result.Files) >= maxMachineFiles {
-			return machineProjectError()
+		if err != nil {
+			return o.invalid
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			return o.reject(name, "symlinks are not allowed in dataset archive")
+		case !info.Mode().IsRegular():
+			return o.reject(name, "only regular files are allowed in dataset archive")
+		case !machineSingleLink(info):
+			return o.reject(name, "hard links are not allowed in dataset archive")
+		case info.Size() > o.limit:
+			return o.reject(name, "dataset entry exceeds the "+machineBytes(o.limit)+" archive limit")
+		case len(result.Files) >= maxMachineFiles:
+			return o.reject(name, "dataset archive is limited to 4096 files")
 		}
 		total += 512 + (info.Size()+511)/512*512
-		if total > limit {
-			return machineProjectError()
+		if total > o.limit {
+			return o.reject(name, "dataset archive is limited to "+machineBytes(o.limit)+" including headers")
 		}
 		result.Files = append(result.Files, name)
 		return nil
 	})
-	if err != nil || !slices.Contains(result.Files, "main.py") {
-		return result, machineProjectError()
+	if err != nil {
+		return result, err
+	}
+	if len(result.Files) == 0 {
+		if o.explain {
+			return result, gpuProblem("invalid_dataset", "dataset archive has no files: add at least one regular file", nil)
+		}
+		return result, o.invalid
+	}
+	if o.main && !slices.Contains(result.Files, "main.py") {
+		return result, o.invalid
 	}
 	slices.Sort(result.Files)
 	h := sha256.New()
@@ -188,30 +274,31 @@ func packMachine(root *os.Root, f *os.File, limit int64) (machineManifest, error
 	for _, name := range result.Files {
 		info, err := root.Lstat(filepath.FromSlash(name))
 		if err != nil || !info.Mode().IsRegular() {
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		src, err := root.Open(filepath.FromSlash(name))
 		if err != nil {
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		opened, err := src.Stat()
-		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) || opened.Size() > remaining-512 {
+		if err != nil || !os.SameFile(info, opened) || !machineSingleLink(opened) || opened.Size() > remaining-512 ||
+			o.main && name == "main.py" && opened.Size() == 0 {
 			_ = src.Close()
-			return result, machineProjectError()
+			return result, o.invalid
 		}
 		remaining -= 512 + (opened.Size()+511)/512*512
-		err = machineEntry(tw, name, opened.Size(), src)
+		err = machineTarEntry(tw, name, opened.Size(), o.limit, src, o.invalid, o.scan)
 		_ = src.Close()
 		if err != nil {
 			return result, err
 		}
 	}
 	if err := tw.Close(); err != nil {
-		return result, machineProjectError()
+		return result, o.invalid
 	}
 	info, err := f.Stat()
 	if err != nil || info.Size() != total {
-		return result, machineProjectError()
+		return result, o.invalid
 	}
 	result.LocalOnly = true
 	result.Bytes = total
@@ -227,8 +314,9 @@ func (g gpuCommands) machinePack() *cobra.Command {
 Review the manifest and source before upload. Common credential patterns are
 rejected but this cannot detect every secret. Use Linux or macOS and choose
 an output path outside the source directory. The default limit is 512 MiB.
-Use --storage medium-v1 or --storage large-v1 for up to 4 GiB. Check capabilities before upload
-and repeat the storage option when requesting a quote.`,
+Use --storage medium-v1, --storage large-v1 or --storage xlarge-v1 for up to
+4 GiB. Check capabilities before upload and repeat the storage option when
+requesting a quote.`,
 		Annotations: map[string]string{"local-only": "true"},
 		Args: func(c *cobra.Command, args []string) error {
 			if err := validateMachineStorage(c, storage); err != nil {
@@ -280,7 +368,7 @@ and repeat the storage option when requesting a quote.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&storage, "storage", "", "opt into medium-v1 or large-v1 for projects up to 4 GiB. Repeat on quote")
+	cmd.Flags().StringVar(&storage, "storage", "", "opt into medium-v1, large-v1 or xlarge-v1 for projects up to 4 GiB. Repeat on quote")
 	cmd.Flags().StringVar(&out, "out", "", "a new private archive outside the directory")
 	return cmd
 }
@@ -294,7 +382,7 @@ func snapshotMachine(path, digest string, f *os.File, limit int64) (int64, error
 		return 0, machineProjectError()
 	}
 	if info.Size() > limit {
-		return 0, gpuProblem("storage_unavailable", "this project exceeds the available size limit. Over 512 MiB requires medium-v1 or large-v1. Check nan gpu machines capabilities", nil)
+		return 0, gpuProblem("storage_unavailable", "this project exceeds the available size limit. Over 512 MiB requires medium-v1, large-v1 or xlarge-v1. Check nan gpu machines capabilities", nil)
 	}
 	src, err := os.Open(path) //nolint:gosec // G304: the caller selects a reviewed archive.
 	if err != nil {
@@ -408,7 +496,7 @@ func transferMachine(ctx context.Context, a *app, size int64, digest, resume, co
 
 func (caps machineCapabilities) projectLimit() int64 {
 	limit := int64(machineMaxBytes)
-	for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage} {
+	for _, profile := range []*machineStorageProfile{caps.MediumStorage, caps.LargeStorage, caps.XLargeStorage} {
 		if profile != nil {
 			limit = max(limit, profile.ProjectBytes)
 		}
@@ -455,9 +543,14 @@ func (g gpuCommands) machineUpload() *cobra.Command {
 		a.p.Success("Uploaded %d bytes, SHA-256 %s", project.Bytes, project.SHA256)
 		storageFlag := ""
 		if project.Bytes > machineMaxBytes {
-			if caps.MediumStorage != nil && project.Bytes <= caps.MediumStorage.ProjectBytes {
+			switch {
+			case caps.MediumStorage != nil && project.Bytes <= caps.MediumStorage.ProjectBytes:
 				storageFlag = " --storage medium-v1"
-			} else {
+			case caps.LargeStorage != nil && project.Bytes <= caps.LargeStorage.ProjectBytes:
+				storageFlag = " --storage large-v1"
+			case caps.XLargeStorage != nil:
+				storageFlag = " --storage xlarge-v1"
+			default:
 				storageFlag = " --storage large-v1"
 			}
 		}
