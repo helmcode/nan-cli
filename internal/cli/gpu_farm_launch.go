@@ -75,8 +75,8 @@ func (a farmApproval) valid(p farmPlan) bool {
 		machineGPU(a.GPU) && machineRegion(a.Region) && !a.Before.IsZero()
 }
 
-func (a farmApproval) matches(q machineQuote, part farmPart) bool {
-	return validFarmQuote(q, part.SHA, part.Spec.Minutes) && q.GPU == a.GPU && q.Region == a.Region && q.HourlyMicros <= a.Hourly
+func (a farmApproval) matches(q machineQuote, part farmPart, runtime farmRuntime) bool {
+	return runtime.validQuote(q, part.SHA, part.Spec.Minutes) && q.GPU == a.GPU && q.Region == a.Region && q.HourlyMicros <= a.Hourly
 }
 
 // A hold rounds up to whole micros. Invert it by rounding down, after
@@ -219,8 +219,8 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 			return e
 		}
 		expires, e := time.Parse(time.RFC3339, q.ExpiresAt)
-		if e != nil || !time.Now().Before(expires) || !a.matches(q, r) || q.MaxMicros > per {
-			if validFarmQuote(q, r.SHA, r.Spec.Minutes) {
+		if e != nil || !time.Now().Before(expires) || !a.matches(q, r, p.Runtime) || q.MaxMicros > per {
+			if p.Runtime.validQuote(q, r.SHA, r.Spec.Minutes) {
 				return gpuProblem("farm_offer_changed", fmt.Sprintf("declined %s in %s at %s/hour outside approved terms or validity. Check farm status", q.GPU, q.Region, gpuEUR(q.HourlyMicros)), nil)
 			}
 			return gpuProblem("farm_offer_changed", "quote outside approved terms. Check farm status before planning missing frames", nil)
@@ -296,7 +296,7 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 			}
 			continue
 		}
-		if j.read(farmQuoteName(i), &intent) != nil || !a.matches(intent.Quote, r) {
+		if j.read(farmQuoteName(i), &intent) != nil || !a.matches(intent.Quote, r, p.Runtime) {
 			runs[i].Status = "uncertain"
 			continue
 		}

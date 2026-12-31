@@ -101,6 +101,7 @@ type machineEditorProfile struct {
 }
 
 type machineCapabilities struct {
+	FarmRuntime      string                 `json:"blender_farm_runtime,omitempty"`
 	QuoteFilters     bool                   `json:"quote_filters,omitempty"`
 	AlternateHost    bool                   `json:"alternate_host,omitempty"`
 	Sessions         *gpuSessionProfile     `json:"sessions,omitempty"`
@@ -291,6 +292,7 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	// must disable volume writes without blocking unrelated Machine commands.
 	wire := struct {
 		*machineCapabilities
+		Farm     json.RawMessage `json:"blender_farm_runtime"`
 		Volume   json.RawMessage `json:"volume_storage"`
 		Sessions json.RawMessage `json:"sessions"`
 	}{machineCapabilities: &caps}
@@ -330,6 +332,10 @@ func gpuMachineCaps(ctx context.Context, a *app) (machineCapabilities, error) {
 	if e := caps.Editor; e != nil && (!*caps.Available || caps.MaxMinutes < editorMinMinutes || e.Runtime != machineEditorRuntime || e.Storage != machineLargeStorage || !gpuIsolatedSHA.MatchString(e.SHA256) || e.Bytes <= 0 || e.Bytes > 48<<30 || caps.LargeStorage == nil || !slices.Contains(caps.LargeStorage.Runtimes, machineUnrealRuntime)) {
 		return caps, machineInvalid()
 	}
+	var runtime farmRuntime
+	if json.Unmarshal(wire.Farm, &runtime) == nil && runtime == farmLeanRuntime && *caps.Available && caps.MediumStorage != nil && slices.Contains(caps.MediumStorage.Runtimes, machineBlenderRuntime) {
+		caps.FarmRuntime = runtime.name()
+	}
 	return caps, nil
 }
 
@@ -367,6 +373,9 @@ without an interactive editor.
 		a.p.Line(fmt.Sprintf("GPU Machines available: %t  %s  %d to %d min", *v.Available, v.Runtime, v.MinMinutes, v.MaxMinutes))
 		if *v.Available && v.MaxActiveRentals != nil {
 			a.p.Line(fmt.Sprintf("Active rental limit of %d across machines, endpoints and jobs. Rentals still count while stopping.", *v.MaxActiveRentals))
+		}
+		if v.FarmRuntime != "" {
+			a.p.Line("Lean Blender runtime available with farm plan --lean")
 		}
 		if *v.Available && len(v.Runtimes) > 1 {
 			a.p.Line("Available runtimes for quote --runtime: " + strings.Join(v.Runtimes, ", "))

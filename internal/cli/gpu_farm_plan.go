@@ -17,7 +17,21 @@ type farmPart struct {
 	SHA  string    `json:"sha256"`
 }
 
+// An omitted runtime identifies every legacy farm plan. Keep its exact
+// serialization so existing approvals and verified frame digests still work.
+type farmRuntime string
+
+const farmLeanRuntime farmRuntime = "blender-farm-4.5-v1"
+
+func (r farmRuntime) name() string {
+	if r == "" {
+		return machineBlenderRuntime
+	}
+	return string(r)
+}
+
 type farmPlan struct {
+	Runtime farmRuntime    `json:"runtime,omitempty"`
 	Damaged []int          `json:"damaged_previous_range_indices,omitempty"`
 	ID      string         `json:"id"`
 	Scene   string         `json:"scene_sha256"`
@@ -61,6 +75,9 @@ func (p farmPlan) pending() []int {
 }
 
 func (p farmPlan) valid() bool {
+	if p.Runtime != "" && p.Runtime != farmLeanRuntime {
+		return false
+	}
 	if id, e := hex.DecodeString(p.ID); e != nil || len(id) != 16 || !gpuIsolatedSHA.MatchString(p.Scene) {
 		return false
 	}

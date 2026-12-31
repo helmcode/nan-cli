@@ -11,9 +11,12 @@ const farmWarning = "External hosts can read the entire packed scene, including 
 
 func (p farmPlan) show(pr *Printer) error {
 	if pr.JSONMode() {
-		return pr.JSON(map[string]any{"plan": p, "plan_sha256": p.digest(), "runtime": machineBlenderRuntime, "storage": machineMediumStorage, "warning": farmWarning})
+		return pr.JSON(map[string]any{"plan": p, "plan_sha256": p.digest(), "runtime": p.Runtime.name(), "storage": machineMediumStorage, "warning": farmWarning})
 	}
 	pr.Line(fmt.Sprintf("Blender 4.5 / medium-v1 · %d rentals · %d minutes each", len(p.Parts), p.Parts[0].Spec.Minutes))
+	if p.Runtime == farmLeanRuntime {
+		pr.Note("Lean farm runtime %s. Includes Blender and the Python standard library. PyTorch is unavailable.", p.Runtime)
+	}
 	pr.Note("Hold per worker covers %d minutes at the quoted rate, including 47 extra minutes for setup and release. A shorter service window reduces the hold.", p.Parts[0].Spec.Minutes+47)
 	if len(p.Damaged) > 0 {
 		pr.Warn("Damaged artifacts in previous range indices %v (zero-based). Review the missing frames before paying again.", p.Damaged)
@@ -62,6 +65,7 @@ func (v farmReport) show(pr *Printer) error {
 }
 
 func (g gpuCommands) farmPlanCommand() *cobra.Command {
+	var lean bool
 	var s farmRange
 	var p farmPlan
 	var out string
@@ -70,7 +74,11 @@ func (g gpuCommands) farmPlanCommand() *cobra.Command {
 		Use: "plan SCENE.blend", Short: "Split a packed scene into private render projects offline", Args: cobra.ExactArgs(1),
 		Annotations: map[string]string{"local-only": "true"},
 		RunE: func(_ *cobra.Command, args []string) error {
-			result, e := farmPrepare(args[0], out, p, s, workers, nil)
+			plan := p
+			if lean {
+				plan.Runtime = farmLeanRuntime
+			}
+			result, e := farmPrepare(args[0], out, plan, s, workers, nil)
 			if e != nil {
 				return e
 			}
@@ -79,6 +87,7 @@ func (g gpuCommands) farmPlanCommand() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&out, "out", "", "New private farm directory on a local disk")
+	f.BoolVar(&lean, "lean", false, "Use Blender 4.5 and the Python standard library without PyTorch. Requires server support")
 	f.IntVar(&p.First, "first", 1, "First frame, inclusive")
 	f.IntVar(&p.Last, "last", 0, "Required last frame, inclusive")
 	f.IntVar(&workers, "workers", 2, "One detached rental per range, 1 to 4")
@@ -113,7 +122,7 @@ func (g gpuCommands) farmStart() *cobra.Command {
 		if !approve.valid(p) {
 			return gpuInvalid("check --approve, --gpu, --region, --accept-external and both spending limits")
 		}
-		client := farmClient{a: a}
+		client := farmClient{a: a, runtime: p.Runtime}
 		if !a.p.JSONMode() {
 			approve.notify = func(i int, id string) {
 				a.p.Note("Range %d started on %s. Use machines list while launch is in progress.", i+1, id)
@@ -175,7 +184,7 @@ func (g gpuCommands) farm() *cobra.Command {
 			if e != nil {
 				return e
 			}
-			client := farmClient{a: a}
+			client := farmClient{a: a, runtime: p.Runtime}
 			var v farmReport
 			if op.name == "wait" {
 				v, e = j.wait(c.Context(), p, client)
