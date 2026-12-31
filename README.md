@@ -555,8 +555,11 @@ Use 1–4 ranges. Each must fit a 256 MiB checkpoint even without compression.
 Use fewer frames per worker or reduce the resolution if necessary.
 
 Approve the exact plan digest, account, model, region, purchase deadline,
-hourly cap and total budget together. Hosts start in sequence and can render
-concurrently. Servers advertising `quote_filters: true` search for the
+hourly cap and total budget together. The CLI requests the next offer once the previous
+Machine reports `bootstrap_slot_released: true` during provisioning, or
+when it becomes ready or stops. Setup can overlap across workers. The
+signal does not mean the GPU is ready or reserve the next host. Older
+servers keep the sequential startup behavior. Servers advertising `quote_filters: true` search for the
 approved model and region on every range. Older servers return a global
 offer. The CLI checks all limits locally in both cases and stops before
 buying a mismatched offer. Planning reserves no capacity. Each purchase
@@ -571,6 +574,36 @@ nan gpu machines farm status studio --json
 nan gpu machines farm wait studio --json
 nan gpu machines farm assemble studio --fps 24 --out studio.mp4
 ```
+
+By default, the budget must cover all workers at the hourly cap. To let
+a lower first price leave room for a higher second one, use
+`--shared-budget --max-hourly-micros 900000 --budget-micros 3425000`
+in place of the two price flags above. For two 90-minute rentals, hourly
+rates of 600000 and 900000 require holds of 1370000 and 2055000 micros.
+Both fit. The hourly cap still applies to every worker.
+
+With `--shared-budget`, the available balance must cover the smaller of the
+total budget and all holds at the hourly cap. Before buying, the CLI estimates
+every hold at the first quoted price. If that estimate exceeds the budget,
+it starts nothing. This estimate cannot guarantee later prices or capacity.
+Each accepted quote consumes its full maximum from the launch budget even
+if the rental finishes early. If a later hold exceeds the remainder, the CLI
+stops buying and reports `farm_budget_exceeded`. The message shows the
+highest affordable hourly price, rounded down to whole EUR micros. The
+first estimate assumes equal prices across workers. A later message covers
+only the declined range. Use `farm wait` to collect started ranges before
+planning the missing frames.
+
+Keep using CLI 0.2.62 or later for a farm started with `--shared-budget`
+or `--quote-wait`.
+Earlier releases cannot read that purchase journal. Never edit it to downgrade.
+
+If a later quote returns `capacity_busy`, the default is to stop buying.
+With explicit approval, add `--quote-wait 30s` to check again every five
+seconds for up to 30 seconds per later range. The maximum is two minutes
+and `--buy-before` always takes precedence. Running rentals keep billing.
+This only repeats busy quote requests. It never retries the first range,
+a changed offer, an unavailable listing or a purchase.
 
 Keep the CLI open until launch finishes. The optional alternate host must match
 the approved offer. A rejected or ambiguous purchase stops further purchases.

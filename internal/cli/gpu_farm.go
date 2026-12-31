@@ -14,6 +14,7 @@ func (p farmPlan) show(pr *Printer) error {
 		return pr.JSON(map[string]any{"plan": p, "plan_sha256": p.digest(), "runtime": machineBlenderRuntime, "storage": machineMediumStorage, "warning": farmWarning})
 	}
 	pr.Line(fmt.Sprintf("Blender 4.5 / medium-v1 · %d rentals · %d minutes each", len(p.Parts), p.Parts[0].Spec.Minutes))
+	pr.Note("Hold per worker covers %d minutes at the quoted rate, including 47 extra minutes for setup and release. A shorter service window reduces the hold.", p.Parts[0].Spec.Minutes+47)
 	if len(p.Damaged) > 0 {
 		pr.Warn("Damaged artifacts in previous range indices %v (zero-based). Review the missing frames before paying again.", p.Damaged)
 	}
@@ -106,6 +107,9 @@ func (g gpuCommands) farmStart() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if approve.QuoteWait < 0 || approve.QuoteWait > 2*time.Minute {
+			return gpuInvalid("set --quote-wait between 0 and 2m")
+		}
 		if !approve.valid(p) {
 			return gpuInvalid("check --approve, --gpu, --region, --accept-external and both spending limits")
 		}
@@ -115,6 +119,12 @@ func (g gpuCommands) farmStart() *cobra.Command {
 				a.p.Note("Range %d started on %s. Use machines list while launch is in progress.", i+1, id)
 			}
 			a.p.Warn("%s", farmWarning)
+			if approve.QuoteWait > 0 {
+				a.p.Note("Wait up to %s per later range for busy quotes. Existing rentals continue billing.", approve.QuoteWait)
+			}
+			if approve.SharedBudget {
+				a.p.Note("Shared budget. The first quote estimates all holds. Later prices can leave ranges unstarted.")
+			}
 			a.p.Line(fmt.Sprintf("%d rentals · %s · %s · up to %s per rental · %s total cap", len(p.Parts), approve.GPU, approve.Region, gpuEUR(approve.maximum(p)), gpuEUR(approve.Budget)))
 		}
 		if err = j.launch(c.Context(), p, approve, client); err != nil {
@@ -136,7 +146,9 @@ func (g gpuCommands) farmStart() *cobra.Command {
 	f.StringVar(&approve.GPU, "gpu", "", machineGPUHelp)
 	f.StringVar(&approve.Region, "region", "", machineRegionHelp)
 	f.Int64Var(&approve.Hourly, "max-hourly-micros", 0, "Maximum EUR micros per hour per worker")
-	f.Int64Var(&approve.Budget, "budget-micros", 0, "Total EUR micros covering every hold at the hourly cap, including 47 extra minutes per worker")
+	f.Int64Var(&approve.Budget, "budget-micros", 0, "Total EUR micros for all holds, including 47 extra minutes per worker. By default must cover every worker at the hourly cap")
+	f.DurationVar(&approve.QuoteWait, "quote-wait", 0, "Retry only capacity_busy quotes for later ranges every 5s, up to 2m per range or --buy-before. Existing rentals continue billing")
+	f.BoolVar(&approve.SharedBudget, "shared-budget", false, "Share the total across quoted holds while keeping each hourly cap. The first quote must fit for all workers. Later ranges may not start")
 	f.StringVar(&before, "buy-before", "", "Latest time for new start requests (RFC3339)")
 	f.BoolVar(&approve.External, "accept-external", false, "Consent to share all reviewed projects with external hosts")
 	f.BoolVar(&approve.Alternate, "alternate-host", false, "Allow one immediate equivalent host change before each purchase")

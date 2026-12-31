@@ -39,17 +39,19 @@ func (p farmPreflight) filters(a farmApproval) machineQuoteFilters {
 }
 
 type farmApproval struct {
-	notify    func(int, string)
-	Digest    string    `json:"plan_sha256"`
-	Email     string    `json:"-"`
-	Owner     string    `json:"account_sha256"`
-	External  bool      `json:"external"`
-	Hourly    int64     `json:"hourly_micros"`
-	Budget    int64     `json:"budget_micros"`
-	GPU       string    `json:"gpu"`
-	Region    string    `json:"region"`
-	Before    time.Time `json:"buy_before"`
-	Alternate bool      `json:"alternate_host"`
+	QuoteWait    time.Duration `json:"quote_wait_ns,omitempty"`
+	notify       func(int, string)
+	Digest       string    `json:"plan_sha256"`
+	Email        string    `json:"-"`
+	Owner        string    `json:"account_sha256"`
+	External     bool      `json:"external"`
+	Hourly       int64     `json:"hourly_micros"`
+	Budget       int64     `json:"budget_micros"`
+	GPU          string    `json:"gpu"`
+	Region       string    `json:"region"`
+	Before       time.Time `json:"buy_before"`
+	Alternate    bool      `json:"alternate_host"`
+	SharedBudget bool      `json:"shared_budget,omitempty"`
 }
 type farmIntent struct {
 	Project string       `json:"project"`
@@ -66,11 +68,26 @@ func (a farmApproval) maximum(p farmPlan) int64 {
 
 func (a farmApproval) valid(p farmPlan) bool {
 	per := a.maximum(p)
-	return per > 0 && a.External && a.Digest == p.digest() && a.Budget >= per*int64(len(p.Parts)) && machineGPU(a.GPU) && machineRegion(a.Region) && !a.Before.IsZero()
+	// A valid plan has at most four ranges of at most 480 minutes each.
+	// maximum bounds the hourly rate, so the aggregate fits in int64.
+	return a.QuoteWait >= 0 && a.QuoteWait <= 2*time.Minute && per > 0 && a.External && a.Digest == p.digest() && a.Budget > 0 &&
+		(a.SharedBudget || a.Budget >= per*int64(len(p.Parts))) &&
+		machineGPU(a.GPU) && machineRegion(a.Region) && !a.Before.IsZero()
 }
 
 func (a farmApproval) matches(q machineQuote, part farmPart) bool {
 	return validFarmQuote(q, part.SHA, part.Spec.Minutes) && q.GPU == a.GPU && q.Region == a.Region && q.HourlyMicros <= a.Hourly
+}
+
+// A hold rounds up to whole micros. Invert it by rounding down, after
+// first dividing the budget among any workers in the initial estimate.
+// remaining never exceeds four holds at the maximum accepted hourly rate.
+func farmAffordableRate(remaining int64, workers, minutes int) string {
+	rate := (remaining / int64(workers)) * 60 / int64(minutes+47)
+	if rate == 0 {
+		return "No positive hourly price fits"
+	}
+	return fmt.Sprintf("At most %s/hour per worker fits", gpuEUR(rate))
 }
 
 func farmUncertain() error {
@@ -82,13 +99,20 @@ func farmTerminal(m machineRun) bool { return m.Status == "stopped" || m.Status 
 
 // Wait for our own previous boot only. Never queue on missing inventory or
 // turn a rejected purchase into another request.
-func farmAwaitBoot(ctx context.Context, c farmAPI, id string) error {
+func farmAwaitBoot(ctx context.Context, c farmAPI, id string, intent farmIntent) error {
 	for {
 		r, err := farmRead(ctx, c, id)
 		if err != nil {
 			return err
 		}
-		if r.Status == "ready" || farmTerminal(r) {
+		if !intent.matches(id, r) {
+			return farmUncertain()
+		}
+		// Older servers omit this signal. The previous rental then needs to
+		// become ready or terminal before the next quote can be requested.
+		released := r.Status == "provisioning" && r.BootstrapSlotReleased &&
+			r.BillingStartedAt != nil && r.BillingEndedAt == "" && r.FailureCode == ""
+		if released || r.Status == "ready" || farmTerminal(r) {
 			return nil
 		}
 		select {
@@ -97,6 +121,37 @@ func farmAwaitBoot(ctx context.Context, c farmAPI, id string) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// Only later ranges can race another launch when the previous boot
+// releases its slot. A busy quote has no purchase intent. Never retry
+// inventory misses, mismatches, transport errors or the purchase itself.
+func farmRangeQuote(ctx context.Context, c farmAPI, project string, r farmPart, filters machineQuoteFilters, wait time.Duration) (machineQuote, error) {
+	quote := func(ctx context.Context) (machineQuote, error) {
+		return c.quote(ctx, project, r.SHA, r.Spec.Minutes, filters)
+	}
+	q, err := quote(ctx)
+	if r.Spec.Index == 0 || wait <= 0 || !errors.Is(err, errFarmBusy) {
+		return q, err
+	}
+	retry, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for errors.Is(err, errFarmBusy) {
+		select {
+		case <-retry.Done():
+			return machineQuote{}, errFarmBusy
+		case <-time.After(5 * time.Second):
+		}
+		deadline, _ := retry.Deadline()
+		if retry.Err() != nil || !time.Now().Before(deadline) {
+			return machineQuote{}, errFarmBusy
+		}
+		q, err = quote(retry)
+		if retry.Err() != nil || !time.Now().Before(deadline) {
+			return machineQuote{}, errFarmBusy
+		}
+	}
+	return q, err
 }
 
 func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c farmAPI) (outcome error) {
@@ -116,7 +171,8 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 	}
 	a.Owner = farmAccount(pre.owner)
 	per := a.maximum(p)
-	if pre.owner != a.Email || pre.available < per*int64(len(p.Parts)) {
+	remaining := min(a.Budget, per*int64(len(p.Parts)))
+	if pre.owner != a.Email || pre.available < remaining {
 		return gpuInvalid("check the signed-in account and available GPU balance for all holds")
 	}
 	history, err := c.list(ctx)
@@ -148,13 +204,14 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 		}
 	}()
 	var last string
+	var previous farmIntent
 	for i, r := range p.Parts {
 		if last != "" {
-			if err = farmAwaitBoot(ctx, c, last); err != nil {
+			if err = farmAwaitBoot(ctx, c, last, previous); err != nil {
 				return err
 			}
 		}
-		q, e := c.quote(ctx, projects[i], r.SHA, r.Spec.Minutes, pre.filters(a))
+		q, e := farmRangeQuote(ctx, c, projects[i], r, pre.filters(a), a.QuoteWait)
 		if errors.Is(e, errFarmBusy) {
 			return gpuProblem("farm_busy", "GPU capacity is busy. No purchase attempted for this range. Check existing ranges with farm status", nil)
 		}
@@ -168,10 +225,24 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 			}
 			return gpuProblem("farm_offer_changed", "quote outside approved terms. Check farm status before planning missing frames", nil)
 		}
+		// The first price is only an estimate. Decline an unaffordable
+		// projection before any purchase, then check each actual maximum.
+		if a.SharedBudget && i == 0 && q.MaxMicros > remaining/int64(len(p.Parts)) {
+			estimate := q.MaxMicros * int64(len(p.Parts))
+			return gpuProblem("farm_budget_exceeded", fmt.Sprintf(
+				"the first quote gives an estimate of %s for %d holds of %s, above the shared budget of %s. %s at the same price across all ranges. No rentals started. Use farm resume to prepare a new plan",
+				gpuEUR(estimate), len(p.Parts), gpuEUR(q.MaxMicros), gpuEUR(a.Budget), farmAffordableRate(remaining, len(p.Parts), q.Minutes)), nil)
+		}
+		if q.MaxMicros > remaining {
+			return gpuProblem("farm_budget_exceeded", fmt.Sprintf(
+				"range %d needs a hold of %s but only %s remains of the shared budget of %s. %s for this range. No purchase attempted for this range",
+				i+1, gpuEUR(q.MaxMicros), gpuEUR(remaining), gpuEUR(a.Budget), farmAffordableRate(remaining, 1, q.Minutes)), nil)
+		}
 		if ctx.Err() != nil || !time.Now().Before(a.Before) {
 			return farmUncertain()
 		}
-		if err = j.write(farmQuoteName(i), farmIntent{Project: projects[i], Quote: q}); err != nil {
+		previous = farmIntent{Project: projects[i], Quote: q}
+		if err = j.write(farmQuoteName(i), previous); err != nil {
 			return err
 		}
 		last, err = c.start(ctx, q, a.Alternate)
@@ -188,6 +259,8 @@ func (j *farmJournal) launch(ctx context.Context, p farmPlan, a farmApproval, c 
 		if err != nil || !validGPUID(last) || j.write(farmReceiptName(i), last) != nil {
 			return farmUncertain()
 		}
+		// Count the entire approved hold even if a rental stops early.
+		remaining -= q.MaxMicros
 		if a.notify != nil {
 			a.notify(i, last)
 		}
@@ -212,6 +285,7 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 	if a.Owner != farmAccount(owner) {
 		return nil, gpuInvalid("sign in with the account that launched this farm")
 	}
+	remaining := a.Budget
 	runs := make([]machineRun, len(p.Parts))
 	for i, r := range p.Parts {
 		var id string
@@ -226,6 +300,10 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 			runs[i].Status = "uncertain"
 			continue
 		}
+		if intent.Quote.MaxMicros > remaining {
+			return nil, farmInvalid()
+		}
+		remaining -= intent.Quote.MaxMicros
 		receiptErr := j.read(farmReceiptName(i), &id)
 		if receiptErr == nil && id == "declined:"+intent.Quote.QuoteID {
 			continue
@@ -254,13 +332,19 @@ func (j *farmJournal) runs(ctx context.Context, p farmPlan, c farmAPI) ([]machin
 		if e != nil {
 			continue
 		}
-		q := intent.Quote
-		if m.ID != id || m.QuoteID != q.QuoteID || m.ProjectID != intent.Project || m.SHA256 != q.SHA256 || m.MaxMicros != q.MaxMicros || m.Storage != q.Storage || m.Minutes != q.Minutes || m.Region != q.Region || m.GPU != q.GPU {
+		if !intent.matches(id, m) {
 			return nil, farmUncertain()
 		}
 		runs[i] = m
 	}
 	return runs, nil
+}
+
+func (intent farmIntent) matches(id string, m machineRun) bool {
+	q := intent.Quote
+	return m.ID == id && m.QuoteID == q.QuoteID && m.ProjectID == intent.Project &&
+		m.SHA256 == q.SHA256 && m.MaxMicros == q.MaxMicros && m.Storage == q.Storage &&
+		m.Minutes == q.Minutes && m.Region == q.Region && m.GPU == q.GPU
 }
 
 func farmRead(ctx context.Context, c farmAPI, id string) (machineRun, error) {

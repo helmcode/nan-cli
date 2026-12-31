@@ -442,7 +442,7 @@ func TestFarmCheckRegionBeforeUpload(t *testing.T) {
 }
 
 func TestFarmIndependentRecovery(t *testing.T) {
-	for _, scenario := range []string{"unknown", "corrupt", "checkpoint"} {
+	for _, scenario := range []string{"unknown", "corrupt", "checkpoint", "overlap"} {
 		t.Run(scenario, func(t *testing.T) {
 			j, p, s, a := farmFixture(t)
 			for i := range p.Parts {
@@ -453,7 +453,12 @@ func TestFarmIndependentRecovery(t *testing.T) {
 			if err := j.root.Mkdir("frames", 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := j.launch(t.Context(), p, a, s); err != nil {
+			var client farmAPI = s
+			if scenario == "overlap" {
+				client = &farmBootStub{s, `{"status":"provisioning","billing_started_at":"2026-01-01T01:00:00Z","bootstrap_slot_released":true}`}
+				a.Before = time.Now().Add(5 * time.Second)
+			}
+			if err := j.launch(t.Context(), p, a, client); err != nil {
 				t.Fatal(err)
 			}
 			_, _, pngA, pngB := farmVerifyFixture(t)
@@ -482,6 +487,11 @@ func TestFarmIndependentRecovery(t *testing.T) {
 				s.history[i].Status = "stopped"
 				s.history[i].Output = save(i, "output", i == 0 && scenario != "unknown")
 			}
+			if scenario == "overlap" {
+				s.history[0].Status = "failed"
+				s.history[0].FailureCode = "isolation_unavailable"
+				s.history[0].Output = nil
+			}
 			if scenario == "checkpoint" {
 				s.history[0].Checkpoint = save(0, "checkpoint", false)
 			}
@@ -500,6 +510,10 @@ func TestFarmIndependentRecovery(t *testing.T) {
 			switch scenario {
 			case "unknown":
 				if v.Settled || v.Parts[1].Status != "uncertain" || v.Parts[0].Rental == "" || len(v.Parts[0].Verified) != 2 {
+					t.Fatal(v)
+				}
+			case "overlap":
+				if !v.Settled || v.Complete || len(s.history) != 2 || !slices.Equal(v.Parts[1].Verified, []int{3, 4}) || !slices.Equal(v.Missing, []int{1, 2}) {
 					t.Fatal(v)
 				}
 			case "corrupt":
