@@ -41,7 +41,7 @@ func TestGPUMachineDatasetPackDiagnostics(t *testing.T) {
 			}
 			return os.Symlink("data.bin", filepath.Join(dir, "link"))
 		}},
-		{"hard link", "hard links are not allowed in dataset archive: data.bin", func(t *testing.T, dir string) error {
+		{"hard link", "hard links are not allowed in dataset archive: data.bin", func(_ *testing.T, dir string) error {
 			if err := os.WriteFile(filepath.Join(dir, "data.bin"), []byte("x"), 0o600); err != nil {
 				return err
 			}
@@ -50,7 +50,7 @@ func TestGPUMachineDatasetPackDiagnostics(t *testing.T) {
 		{"empty directory", "dataset archive has no files: add at least one regular file", func(*testing.T, string) error {
 			return nil
 		}},
-		{"oversize entry", "dataset archive is limited to 8 GiB including headers: big.bin", func(t *testing.T, dir string) error {
+		{"oversize entry", "dataset archive is limited to 8 GiB including headers: big.bin", func(_ *testing.T, dir string) error {
 			file := filepath.Join(dir, "big.bin")
 			if err := os.WriteFile(file, nil, 0o600); err != nil {
 				return err
