@@ -378,6 +378,8 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.Message = "GPU access for this session was revoked. Run nan auth login to start a new session"
 	case "browser_session_required":
 		err.Message = "run nan auth login to sign in through your browser"
+	case "email_verification_required":
+		err.Message = "confirm your email to use Dedicated GPU. Open https://cloud.nan.builders/gpu in your browser and sign in with the link we email you. If you are already signed in there, choose Sign in again first. Then retry this command. You can stay signed in here"
 	case "invalid_revision":
 		err.Message = "invalid model revision. Use the full 40-character lowercase hexadecimal commit SHA"
 	case "revision_mismatch":
