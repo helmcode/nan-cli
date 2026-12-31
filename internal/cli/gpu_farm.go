@@ -35,6 +35,9 @@ func (v farmReport) show(pr *Printer) error {
 	}
 	for _, part := range v.Parts {
 		pr.Line(fmt.Sprintf("Range %d · %s %s %s · %s · %d verified · %s", part.Index+1, part.Status, part.Phase, part.Failure, gpuEUR(part.Cost), len(part.Verified), part.Rental))
+		if part.Failure == "allocation_failed" {
+			pr.Note("%s", allocationFailureHint)
+		}
 		if part.Status == "uncertain" {
 			pr.Warn("Unconfirmed quote %s. Check machines list. Do not start a replacement.", part.Quote)
 		}

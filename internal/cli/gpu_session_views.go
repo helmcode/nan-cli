@@ -162,6 +162,9 @@ func (v sessionRental) render(p *Printer) {
 	}
 	if v.FailureCode != "" {
 		p.Warn("Rental failure %s", v.FailureCode)
+		if v.FailureCode == "allocation_failed" {
+			p.Note("%s", allocationFailureHint)
+		}
 	}
 	if v.Warning != "" {
 		if v.settled() {
@@ -234,6 +237,9 @@ func (g gpuCommands) sessionViews() []*cobra.Command {
 		}
 		for _, v := range page.Rentals {
 			v.summary(a.p)
+		}
+		if slices.ContainsFunc(page.Rentals, func(v sessionRental) bool { return v.FailureCode == "allocation_failed" }) {
+			a.p.Note("%s", allocationFailureHint)
 		}
 		return nil
 	})
@@ -318,6 +324,9 @@ func (g gpuCommands) sessionWait() *cobra.Command {
 			}
 			switch {
 			case v.settled() && until == "idle":
+				if !a.p.JSONMode() && v.FailureCode == "allocation_failed" {
+					a.p.Warn("Rental failure %s. %s", v.FailureCode, allocationFailureHint)
+				}
 				return false, gpuProblem("session_ended", "Rental ended before it could accept a command", nil)
 			case v.settled() || until == "idle" && v.Phase == "idle":
 				result = v

@@ -935,6 +935,13 @@ retry with that same quote, both original limits and the same start options.
 On `start_options_conflict`, check the original rental in
 `nan gpu machines sessions list`. Do not launch another rental.
 
+**If a rental reports `allocation_failed`.** NaN could not confirm the
+purchase. This applies to Machines, sessions and individual Blender farm
+ranges. Keep the rental and quote IDs. Wait for settlement and check the
+final cost and release of held funds before requesting a new quote. Never
+retry the purchase automatically. Other farm ranges may still be running.
+Use `nan gpu machines farm wait DIRECTORY` to collect their results.
+
 **Optional host change.** If the user approves and capabilities include
 `alternate_host=true`, add `--alternate-host` to the original
 `sessions start` or `machines start` command. If the quoted host disappears
