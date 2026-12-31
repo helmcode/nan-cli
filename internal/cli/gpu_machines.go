@@ -204,7 +204,10 @@ func (m machineRun) valid() bool {
 		(m.BillingEndedAt == "" || machineTime(m.BillingEndedAt)) && m.Output.valid(output) && m.Checkpoint.valid(checkpoint)
 }
 
+const allocationFailureHint = "The GPU purchase was not confirmed. Wait for settlement, then check the cost and confirm that held funds were released before requesting a new quote. Do not retry automatically."
+
 var machineFailureHints = map[string]string{
+	"allocation_failed": allocationFailureHint,
 	"time_limit":        "Check the last confirmed save and choose a longer duration or split the work.",
 	"memory_limit":      "Reduce peak memory use, for example by lowering the batch size.",
 	"nonzero_exit":      "Check main.py and its imports with a small local example.",
