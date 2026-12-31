@@ -20,9 +20,22 @@ import (
 
 const gpuFormats = "int8 nvfp4 fp8 awq gptq gguf-q4_k_m gguf-q5_k_m gguf-q6_k gguf-q8_0 gguf-q4_0 gguf-q5_0 gguf-q3_k_m gguf-q2_k gguf-q4_k_s gguf-q5_k_s"
 
+// Only an omitted field denotes a legacy response. Null and zero are
+// invalid even on the typed check path, which bypasses the quote filter.
+type gpuEvaluationMax int
+
+func (m *gpuEvaluationMax) UnmarshalJSON(data []byte) error {
+	var n int
+	if err := json.Unmarshal(data, &n); err != nil || n <= 0 {
+		return errors.New("invalid evaluation budget")
+	}
+	*m = gpuEvaluationMax(n)
+	return nil
+}
+
 type gpuJobSpec struct {
-	EvaluationMax *int   `json:"evaluation_max_tokens,omitempty"`
-	LoRAJob       string `json:"lora_job,omitempty"`
+	EvaluationMax gpuEvaluationMax `json:"evaluation_max_tokens,omitempty"`
+	LoRAJob       string           `json:"lora_job,omitempty"`
 	// Returned by the service only. The client never chooses a file or hash.
 	ResumeStep        int     `json:"resume_step,omitempty"`
 	ResumeFile        string  `json:"resume_file,omitempty"`
@@ -53,8 +66,8 @@ func (j gpuJobSpec) label() string {
 		if j.Adapter {
 			label += " LoRA"
 		}
-		if j.EvaluationMax != nil {
-			label += fmt.Sprintf(" (evaluation up to %d new tokens)", *j.EvaluationMax)
+		if j.EvaluationMax != 0 {
+			label += fmt.Sprintf(" (evaluation up to %d new tokens)", j.EvaluationMax)
 		}
 		return label
 	}
@@ -389,8 +402,8 @@ func (q gpuQuote) matchesQuantizeAdapter(offer, first gpuViewData) bool {
 
 func (j gpuJobSpec) validEvaluationBudget() bool {
 	// Older servers omit this field. A supplied budget must match the output mode.
-	if j.EvaluationMax == nil {
+	if j.EvaluationMax == 0 {
 		return true
 	}
-	return j.Kind == "abliterate" && (j.Adapter && *j.EvaluationMax == 256 || !j.Adapter && *j.EvaluationMax == 96)
+	return j.Kind == "abliterate" && (j.Adapter && j.EvaluationMax == 256 || !j.Adapter && j.EvaluationMax == 96)
 }

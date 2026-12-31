@@ -149,6 +149,7 @@ func TestGPUEvaluationMode(t *testing.T) {
 				"switched":    `{"kind":"abliterate"` + mode.other + "}",
 				"wrong-limit": spec + `,"evaluation_max_tokens":` + mode.wrongLimit + "}",
 				"zero":        spec + `,"evaluation_max_tokens":0}`,
+				"null":        spec + `,"evaluation_max_tokens":null}`,
 				"missing-job": "null",
 			} {
 				t.Run(name+"/"+reason, func(t *testing.T) {
