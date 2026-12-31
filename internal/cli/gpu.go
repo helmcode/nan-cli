@@ -107,25 +107,32 @@ func gpuModel(input string) (string, error) {
 	return s, nil
 }
 
+type gpuEngineOptions struct {
+	Context       int   `json:"max_model_len,omitempty"`
+	Sequences     int   `json:"max_num_seqs,omitempty"`
+	PrefixCaching *bool `json:"enable_prefix_caching,omitempty"`
+}
+
 type gpuQuote struct {
-	Revision             string      `json:"revision,omitempty"`
-	MinCheckpointStep    int         `json:"min_checkpoint_step,omitempty"`
-	AllowStaleCheckpoint bool        `json:"allow_stale_checkpoint,omitempty"`
-	Engine               string      `json:"inference_engine,omitempty"`
-	Quantization         string      `json:"quantization,omitempty"`
-	Model                string      `json:"model,omitempty"`
-	LoRA                 string      `json:"lora,omitempty"`
-	TextOnly             bool        `json:"text_only,omitempty"`
-	Minutes              *int        `json:"minutes,omitempty"`
-	Recovery             string      `json:"recovery,omitempty"`
-	PersistentRecovery   bool        `json:"persistent_recovery,omitempty"`
-	Currency             string      `json:"currency,omitempty"`
-	Billing              string      `json:"billing_mode,omitempty"`
-	Region               string      `json:"region,omitempty"`
-	Spot                 bool        `json:"spot,omitempty"`
-	Context              int         `json:"context_length,omitempty"`
-	Sequences            int         `json:"max_sequences,omitempty"`
-	Job                  *gpuJobSpec `json:"job,omitempty"`
+	EngineConfig         *gpuEngineOptions `json:"engine_config,omitempty"`
+	Revision             string            `json:"revision,omitempty"`
+	MinCheckpointStep    int               `json:"min_checkpoint_step,omitempty"`
+	AllowStaleCheckpoint bool              `json:"allow_stale_checkpoint,omitempty"`
+	Engine               string            `json:"inference_engine,omitempty"`
+	Quantization         string            `json:"quantization,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	LoRA                 string            `json:"lora,omitempty"`
+	TextOnly             bool              `json:"text_only,omitempty"`
+	Minutes              *int              `json:"minutes,omitempty"`
+	Recovery             string            `json:"recovery,omitempty"`
+	PersistentRecovery   bool              `json:"persistent_recovery,omitempty"`
+	Currency             string            `json:"currency,omitempty"`
+	Billing              string            `json:"billing_mode,omitempty"`
+	Region               string            `json:"region,omitempty"`
+	Spot                 bool              `json:"spot,omitempty"`
+	Context              int               `json:"context_length,omitempty"`
+	Sequences            int               `json:"max_sequences,omitempty"`
+	Job                  *gpuJobSpec       `json:"job,omitempty"`
 }
 
 func (q *gpuQuote) flags(c *cobra.Command) {
@@ -217,7 +224,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 	}
 	var q gpuQuote
 	var loraJob string
-	var continuous bool
+	var continuous, prefixCaching bool
 	cmd := g.command(use, short, cobra.ExactArgs(1), func(a *app, c *cobra.Command, args []string) error {
 		if c.Flags().Changed("revision") && !revision40(q.Revision) {
 			return gpuInvalid("set --revision to a full 40-character lowercase hexadecimal commit SHA")
@@ -253,6 +260,14 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		if c.Flags().Changed("context-length") && q.Context < 1 || c.Flags().Changed("max-sequences") && q.Sequences < 1 {
 			return gpuInvalid("context length and max sequences must be positive")
 		}
+		if c.Flags().Changed("enable-prefix-caching") {
+			if q.Engine == "transformers" || q.Engine == "llama_cpp" || q.Quantization != "" {
+				return gpuInvalid("--enable-prefix-caching requires vLLM")
+			}
+			// The API rejects legacy sizing fields alongside engine_config.
+			q.EngineConfig = &gpuEngineOptions{Context: q.Context, Sequences: q.Sequences, PrefixCaching: &prefixCaching}
+			q.Context, q.Sequences = 0, 0
+		}
 		return engineGuidance(q.request(c.Context(), a, ""))
 	})
 	cmd.Long = short + ".\n" + engineGuideHint + ".\n" + engineGuideDocs
@@ -269,6 +284,7 @@ func (g gpuCommands) model(quote bool) *cobra.Command {
 		cmd.Flags().Lookup("minutes").Usage = "time limit in minutes (5 to 120), required unless --continuous"
 		cmd.Flags().BoolVar(&q.PersistentRecovery, "persistent-recovery", false, persistentInferenceFlag)
 		cmd.Flags().BoolVar(&continuous, "continuous", false, "quote renewable on-demand inference with automatic replacement and no total cap by default")
+		cmd.Flags().BoolVar(&prefixCaching, "enable-prefix-caching", false, "set vLLM prefix caching. Use =false for paired comparisons")
 		cmd.Flags().IntVar(&q.Context, "context-length", 0, "context length in tokens")
 		cmd.Flags().IntVar(&q.Sequences, "max-sequences", 0, "maximum concurrent sequences")
 	}
@@ -372,14 +388,11 @@ type gpuViewData struct {
 	Revision     string                   `json:"revision"`
 	Capabilities gpuInferenceCapabilities `json:"inference_capabilities"`
 	gpuCheckpoint
-	LoRA          json.RawMessage
-	ContextLength int `json:"context_length"`
-	EngineConfig  struct {
-		Context   int `json:"max_model_len"`
-		Sequences int `json:"max_num_seqs"`
-	} `json:"engine_config"`
-	Engine                         string `json:"inference_engine"`
-	Validation                     string `json:"validation_status"`
+	LoRA                           json.RawMessage
+	ContextLength                  int              `json:"context_length"`
+	EngineConfig                   gpuEngineOptions `json:"engine_config"`
+	Engine                         string           `json:"inference_engine"`
+	Validation                     string           `json:"validation_status"`
 	Quantization                   string
 	Quantizations                  []string
 	Events                         []gpuObservation `json:"startup_events"`
@@ -438,7 +451,7 @@ const gpuJobAdapter = "_nan--jobs/"
 
 func (v gpuViewData) jobRevision() string {
 	var adapter struct{ Model, Revision string }
-	if v.Engine != "vllm" || json.Unmarshal(v.LoRA, &adapter) != nil || !strings.HasPrefix(adapter.Model, gpuJobAdapter) || !revision40(adapter.Revision) {
+	if (v.Engine != "vllm" && (v.Job == nil || v.Job.LoRAJob == "")) || json.Unmarshal(v.LoRA, &adapter) != nil || !strings.HasPrefix(adapter.Model, gpuJobAdapter) || !revision40(adapter.Revision) {
 		return ""
 	}
 	return adapter.Revision
@@ -480,6 +493,13 @@ func (v gpuViewData) matchesEngine(request gpuQuote) bool {
 func (v gpuViewData) checkInference(request gpuQuote) error {
 	if request.Revision != "" && (v.Revision != request.Revision || !strings.EqualFold(v.Model, request.Model) || v.Engine == "" || v.Job != nil) {
 		return gpuProblem("revision_mismatch", "the server did not confirm the requested model revision and engine. Check the commit SHA and server support before quoting again", nil)
+	}
+	if cfg := request.EngineConfig; cfg != nil && cfg.PrefixCaching != nil {
+		got := v.EngineConfig
+		if v.Engine != "vllm" || got.PrefixCaching == nil || *got.PrefixCaching != *cfg.PrefixCaching ||
+			cfg.Context != 0 && cfg.Context != got.Context || cfg.Sequences != 0 && cfg.Sequences != got.Sequences {
+			return v.selectionError()
+		}
 	}
 	if !v.matchesEngine(request) {
 		return v.selectionError()
@@ -560,6 +580,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 			if request, ok := body.(gpuQuote); ok && request.Job != nil {
 				if request.Revision != "" && (q.Revision != request.Revision || q.Model != request.Model || q.Job == nil || q.Job.Kind != request.Job.Kind) {
 					return gpuProblem("revision_mismatch", "the offer did not confirm the requested model, job and revision. Check the tokenizer commit before quoting again", nil)
+				}
+				if !request.matchesQuantizeAdapter(q, r.Quotes[0]) {
+					return gpuProblem("lora_mismatch", "the offer did not confirm the requested GGUF format, base revision and NaN adapter job. Check the original model and adapter before quoting again", nil)
 				}
 				if err := request.checkResume(q.Job, r.Quotes[0].Job); err != nil {
 					return err
@@ -688,6 +711,19 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 			detail = gpuJobPlacement(v)
 		}
 		for key, item := range v {
+			if key == "evaluation_max_tokens" {
+				if v["kind"] != "abliterate" || item != json.Number("96") && item != json.Number("256") {
+					delete(v, key)
+				}
+				continue
+			}
+			if key == "lora_job" {
+				id, _ := item.(string)
+				if v["kind"] != "quantize" || !validGPUID(id) || id != strings.ToLower(id) {
+					delete(v, key)
+				}
+				continue
+			}
 			if inference && key == "revision" {
 				if revision, ok := item.(string); !ok || !revision40(revision) {
 					delete(v, key)
@@ -764,6 +800,12 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 		if detail.NewHourlyMicros > 0 {
 			v["new_hourly_micros"] = detail.NewHourlyMicros
 			v["new_max_cost_micros"] = detail.NewMaxCostMicros
+		}
+		if depth > 0 && jobKey != "" {
+			// Reconstruct from known codes only. Never copy free text from a worker.
+			if message := gpuFailureMessage(v, detail); message != "" {
+				v["failure_message"] = message
+			}
 		}
 		if !gpuPublicUploadBytes(v) {
 			delete(v, "upload_bytes")
@@ -865,7 +907,9 @@ func (v gpuViewData) warnings(p *Printer) {
 	case "compatible", "experimental":
 		p.Note("Engine validation  %s", v.Validation)
 	}
-	if v.Restricted {
+	if v.Restricted && v.jobRevision() != "" {
+		p.Warn("Sharing your NaN adapter and any restricted base weights requires --accept-restricted")
+	} else if v.Restricted {
 		p.Warn("Restricted weights require --accept-restricted")
 	}
 	if v.Consent || v.Compatibility == "unverified" {
@@ -893,6 +937,9 @@ func (v gpuViewData) eagerLabel() string {
 
 func (v gpuViewData) offer(p *Printer) {
 	mode := "on-demand"
+	if v.Engine == "vllm" && v.EngineConfig.PrefixCaching != nil && *v.EngineConfig.PrefixCaching {
+		p.Note("Prefix caching enabled. Paired comparisons require --enable-prefix-caching=false.")
+	}
 	if v.Spot != nil && *v.Spot {
 		mode = "interruptible Spot"
 	}
@@ -902,7 +949,7 @@ func (v gpuViewData) offer(p *Printer) {
 	label := v.modelLabel()
 	if v.Job != nil {
 		label = strings.TrimSpace(v.Job.label() + " " + label)
-		if v.Job.Kind == "finetune" && importCommit.MatchString(v.Revision) {
+		if (v.Job.Kind == "finetune" || v.Job.LoRAJob != "") && importCommit.MatchString(v.Revision) {
 			label += "  revision " + v.Revision
 		}
 	}
@@ -1034,11 +1081,8 @@ func (v gpuViewData) progress(p *Printer) {
 			}
 		}
 		if v.JobState == "failed" && v.Job.Kind == "abliterate" {
-			switch v.Failure {
-			case "baseline_insufficient_refusals":
-				p.Note("Too few original responses were classified as refusals to measure the change. Adjust the dataset and request a fresh quote. No weights were exported.")
-			case "baseline_truncated":
-				p.Note("Too many original replies hit the generation limit. Increase --sequence-length or shorten prompts, then request a fresh quote. No weights were exported.")
+			if msg := gpuBaselineAdvice(v.Failure); msg != "" {
+				p.Note("%s", msg)
 			}
 		}
 	} else if validGPUID(v.EndpointID) {

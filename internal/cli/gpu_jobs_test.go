@@ -396,7 +396,7 @@ func TestGPUJobAbliterateBaselineAdvice(t *testing.T) {
 				}
 			}
 			jsonOut, err := runGPU(t, "session", handler, "jobs", "show", gpuID, "--json")
-			if err != nil || !sameGPUJSON(jsonOut, body) {
+			if err != nil || !sameJobWithAdvice(t, jsonOut, body, "job", tc.want) {
 				t.Errorf("JSON changed %q, err %v", jsonOut, err)
 			}
 		})

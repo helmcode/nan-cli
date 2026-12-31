@@ -1644,6 +1644,30 @@ Check the adapter revision in `lora.revision` and the usual consent flags
 before launch. For paired comparisons choose a single GPU with prefix
 caching disabled. A managed job adapter requires `--accept-restricted`.
 If the artifact is unavailable, check `nan gpu jobs show JOB_UUID`.
+The consent covers sharing the adapter with the rental even for a public
+base. A gated base may also require Hugging Face access.
+
+For vLLM inference, add `--enable-prefix-caching` to `nan gpu quote` to
+reuse shared prompt prefixes. Use `--enable-prefix-caching=false` for
+paired comparisons. Omitting the flag keeps the server defaults. Verify
+`engine_config.enable_prefix_caching` on the quote.
+
+### Quantize a completed NaN LoRA job to GGUF
+
+Check and price a GGUF conversion against the original base without
+publishing your adapter. Keep the job artifact available during startup.
+
+```bash
+nan gpu jobs check quantize owner/model --lora-job JOB_UUID --quantization gguf-q4_k_m --json
+nan gpu jobs quote quantize owner/model --lora-job JOB_UUID --quantization gguf-q4_k_m --minutes 30 --json
+```
+
+Check that `job.lora_job`, `revision`, `lora.revision`, and `restricted`
+match the source and check result. The adapter is merged before quantization.
+Review the quoted maximum and approve restricted sharing separately with
+`--accept-restricted` at launch.
+
+### Inference compatibility
 
 `llama_cpp` and the experimental `transformers` backend serve text with
 one sequence and no adapter. Set `--context-length` on a quote to adjust
@@ -2005,6 +2029,19 @@ nan gpu jobs quote finetune owner/model --revision COMMIT_SHA \
 
 `--revision` applies only to new `finetune` jobs. On `revision_mismatch`,
 stop and check the commit. Resume keeps the original revision.
+
+### Diagnose a failed managed job
+
+Read `nan gpu jobs show JOB_UUID --json`. Use `failure_reason` when
+present to refine the older `failure` field. For example,
+`capacity_unavailable` means the matching offer is gone even if the
+legacy code says `price_changed`. Only `price_increased` confirms a
+price increase. The optional `failure_message` explains recognized
+failures. Branch on codes rather than parsing the wording.
+
+For `baseline_truncated`, `--sequence-length` controls input length.
+Check the separate generation budget in `job.evaluation_max_tokens`
+when available before deciding whether to pay for another attempt.
 
 ### Reclaim GPU storage
 

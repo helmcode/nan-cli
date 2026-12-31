@@ -9,19 +9,28 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type quantizeAdapter struct {
+	Model    string `json:"model"`
+	Revision string `json:"revision"`
+	Rank     int    `json:"rank,omitempty"`
+}
+
 type gpuJobCheckResult struct {
-	Eligible        bool       `json:"eligible"`
-	Model           string     `json:"model"`
-	Job             gpuJobSpec `json:"job"`
-	MinVRAMGB       int        `json:"min_vram_gb"`
-	RequiresDataset *bool      `json:"requires_dataset"`
-	Restricted      *bool      `json:"restricted"`
+	LoRA            *quantizeAdapter `json:"lora,omitempty"`
+	Revision        string           `json:"revision,omitempty"`
+	Eligible        bool             `json:"eligible"`
+	Model           string           `json:"model"`
+	Job             gpuJobSpec       `json:"job"`
+	MinVRAMGB       int              `json:"min_vram_gb"`
+	RequiresDataset *bool            `json:"requires_dataset"`
+	Restricted      *bool            `json:"restricted"`
 }
 
 func (g gpuCommands) jobCheck() *cobra.Command {
 	var job gpuJobSpec
 	cmd := g.command("check KIND MODEL", "Check model metadata for a job before uploading data or reserving credit", cobra.ExactArgs(2), func(a *app, c *cobra.Command, args []string) error {
 		job.Kind = args[0]
+		job.LoRAJob = strings.ToLower(job.LoRAJob)
 		job.Quantization = strings.ToLower(job.Quantization)
 		job.BasePrecision = strings.ToLower(job.BasePrecision)
 		if err := job.validateSettings(c, args, true); err != nil {
@@ -48,21 +57,25 @@ func (g gpuCommands) jobCheck() *cobra.Command {
 		if !result.Eligible || result.Model != model || result.MinVRAMGB <= 0 ||
 			result.RequiresDataset == nil || result.Restricted == nil ||
 			result.Job.Kind != job.Kind || result.Job.Quantization != job.Quantization ||
+			result.Job.LoRAJob != job.LoRAJob || !result.validAdapter() || !result.Job.validEvaluationBudget() ||
 			result.Job.Adapter != job.Adapter || result.Job.BasePrecision != job.BasePrecision ||
 			job.Length != 0 && result.Job.Length != job.Length {
 			return gpuProblem("invalid_response", "could not verify the GPU job check response", nil)
 		}
-		result.Job.DataID, result.Job.Resume = "", ""
+		result.Job.DataID, result.Job.Resume, result.Job.ResumeFile, result.Job.ResumeFingerprint, result.Job.ResumeStep = "", "", "", "", 0
 		if a.p.JSONMode() {
 			return a.p.JSON(result)
 		}
 		a.p.KV([][2]string{
 			{"Model", model},
-			{"Job", job.label()},
+			{"Job", result.Job.label()},
 			{"Minimum VRAM", fmt.Sprintf("%d GB", result.MinVRAMGB)},
 			{"Dataset required", strconv.FormatBool(*result.RequiresDataset)},
 			{"Restricted", strconv.FormatBool(*result.Restricted)},
 		})
+		if result.LoRA != nil {
+			a.p.KV([][2]string{{"Base revision", result.Revision}, {"LoRA revision", result.LoRA.Revision}})
+		}
 		a.p.Note("Metadata check passed. This does not guarantee successful execution.")
 		return nil
 	})
@@ -78,9 +91,18 @@ min_vram_gb to inspect the estimated minimum GPU memory.`
   nan gpu jobs check quantize owner/model --quantization awq --json
   nan gpu jobs check abliterate owner/model --adapter --json`
 	flags := cmd.Flags()
+	flags.StringVar(&job.LoRAJob, "lora-job", "", quantizeLoRAHelp)
 	flags.StringVar(&job.Quantization, "quantization", "", "quantize output (default int8): "+gpuFormats)
 	flags.BoolVar(&job.Adapter, "adapter", false, "check a paired attention LoRA for abliterate")
 	flags.StringVar(&job.BasePrecision, "base-precision", "", "check QLoRA finetuning with a frozen nf4 base")
 	flags.IntVar(&job.Length, "sequence-length", 0, "training or paired prompt length (32 to 2048)")
 	return cmd
+}
+
+func (r gpuJobCheckResult) validAdapter() bool {
+	if r.Job.LoRAJob == "" {
+		return r.LoRA == nil && r.Revision == ""
+	}
+	return *r.Restricted && !*r.RequiresDataset && revision40(r.Revision) && r.LoRA != nil &&
+		r.LoRA.Model == gpuJobAdapter+r.Job.LoRAJob && revision40(r.LoRA.Revision) && r.LoRA.Rank >= 0 && r.LoRA.Rank <= 256
 }

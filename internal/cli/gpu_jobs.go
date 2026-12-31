@@ -21,6 +21,8 @@ import (
 const gpuFormats = "int8 nvfp4 fp8 awq gptq gguf-q4_k_m gguf-q5_k_m gguf-q6_k gguf-q8_0 gguf-q4_0 gguf-q5_0 gguf-q3_k_m gguf-q2_k gguf-q4_k_s gguf-q5_k_s"
 
 type gpuJobSpec struct {
+	EvaluationMax int    `json:"evaluation_max_tokens,omitempty"`
+	LoRAJob       string `json:"lora_job,omitempty"`
 	// Returned by the service only. The client never chooses a file or hash.
 	ResumeStep        int     `json:"resume_step,omitempty"`
 	ResumeFile        string  `json:"resume_file,omitempty"`
@@ -41,10 +43,20 @@ type gpuJobSpec struct {
 
 func (j gpuJobSpec) label() string {
 	if j.Kind == "quantize" && j.Quantization != "" {
+		if validGPUID(j.LoRAJob) {
+			return j.Kind + " " + j.Quantization + " with LoRA job " + j.LoRAJob
+		}
 		return j.Kind + " " + j.Quantization
 	}
-	if j.Kind == "abliterate" && j.Adapter {
-		return "abliterate LoRA"
+	if j.Kind == "abliterate" {
+		label := j.Kind
+		if j.Adapter {
+			label += " LoRA"
+		}
+		if j.EvaluationMax > 0 {
+			label += fmt.Sprintf(" (evaluation up to %d new tokens)", j.EvaluationMax)
+		}
+		return label
 	}
 	if j.Kind == "finetune" && j.BasePrecision == "nf4" {
 		return "finetune QLoRA (NF4)"
@@ -128,6 +140,7 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 	var seed int
 	cmd := g.command("quote KIND [MODEL]", "Price a new job or a checkpoint resume", cobra.RangeArgs(1, 2), func(a *app, c *cobra.Command, args []string) error {
 		job.Kind = args[0]
+		job.LoRAJob = strings.ToLower(job.LoRAJob)
 		if c.Flags().Changed("revision") && (job.Kind != "finetune" || c.Flags().Changed("resume-from") || !importCommit.MatchString(q.Revision)) {
 			return gpuInvalid("--revision requires a new finetune job and the full 40-character lowercase commit SHA")
 		}
@@ -155,15 +168,8 @@ func (g gpuCommands) jobQuote() *cobra.Command {
 		q.Job = &job
 		err := q.request(c.Context(), a, "/jobs")
 		var refusal *api.Error
-		if errors.As(err, &refusal) {
-			switch {
-			case refusal.GPUCode == "architecture_unsupported" && job.Adapter:
-				refusal.Message = "paired LoRA requires a supported chat tokenizer and attention layout. Check the original model and its tokenizer before requesting another quote"
-			case refusal.GPUCode == "architecture_unsupported" && job.Kind == "abliterate":
-				refusal.Message = "incompatible architecture or tokenizer. For abliteration, choose a non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
-			case refusal.GPUCode == "unsupported_weights":
-				refusal.Message = "could not validate the job weights. Check the Safetensors format, file sizes and shard layout. Choose a repository with config.json, a compatible tokenizer.json and one model.safetensors file or a complete set of numbered shards at the repository root"
-			}
+		if errors.As(err, &refusal) && refusal.GPUCode == "unsupported_weights" {
+			refusal.Message = "could not validate the job weights. Check the Safetensors format, file sizes and shard layout. Choose a repository with config.json, a compatible tokenizer.json and one model.safetensors file or a complete set of numbered shards at the repository root"
 		}
 		return job.trainingError(err)
 	})
@@ -173,6 +179,9 @@ abliterate also require a dataset ID from nan gpu jobs upload.
 For prepared chat data, pass --revision with the same commit used by
 prepare-chat and match --sequence-length. Resume uses the original revision.
 
+A GGUF quote can merge your completed finetune adapter with its pinned base.
+Use --lora-job JOB_ID and the original base model, then verify both revisions
+and restricted sharing before launch.
 For local llama.cpp use --quantization gguf-q4_k_m. For ModelOpt
 weight-only W4A16_NVFP4, use --quantization nvfp4. Both need compatible
 dense floating-point Llama, Mistral, Qwen2 or Qwen3 checkpoints.
@@ -195,6 +204,7 @@ running job. See nan gpu jobs plan enable --help.`
 	flags := cmd.Flags()
 	flags.StringVar(&q.Revision, "revision", "", "pin a new finetune job to a full 40-character commit SHA")
 	flags.StringVar(&job.BasePrecision, "base-precision", "", "finetune with a frozen NF4 base (QLoRA), converted from floating-point weights")
+	flags.StringVar(&job.LoRAJob, "lora-job", "", quantizeLoRAHelp)
 	flags.StringVar(&job.Quantization, "quantization", "", "quantize output (default int8): "+gpuFormats)
 	flags.BoolVar(&job.Adapter, "adapter", false, "export an attention LoRA from abliterate instead of full weights")
 	flags.StringVar(&job.DataID, "data-id", "", "uploaded dataset UUID")
@@ -212,6 +222,13 @@ running job. See nan gpu jobs plan enable --help.`
 
 func (j gpuJobSpec) trainingError(err error) error {
 	var refusal *api.Error
+	if errors.As(err, &refusal) && refusal.GPUCode == "architecture_unsupported" && j.Kind == "abliterate" {
+		if j.Adapter {
+			refusal.Message = "paired LoRA requires a supported chat tokenizer and attention layout. Check the original model architecture and tokenizer before requesting another quote"
+		} else {
+			refusal.Message = "incompatible architecture or tokenizer. Full export requires a supported non-reasoning Llama or Qwen2 chat model with untied embeddings and the expected chat markers"
+		}
+	}
 	if errors.As(err, &refusal) && refusal.GPUModelIssue == "pytorch_only" {
 		if j.Kind == "train" || j.Kind == "finetune" {
 			refusal.Message = "only PyTorch .bin weights were found. Managed training skips pickle files. Choose a Safetensors variant from a source you trust and check that its architecture is supported natively"
@@ -228,6 +245,9 @@ func (j gpuJobSpec) validateSettings(c *cobra.Command, args []string, preview bo
 	case "train", "finetune", "simulation", "quantize", "abliterate":
 	default:
 		return errors.New("choose train, finetune, simulation, quantize or abliterate")
+	}
+	if changed("lora-job") && (j.Kind != "quantize" || !validGPUID(j.LoRAJob) || !strings.HasPrefix(j.Quantization, "gguf-")) {
+		return errors.New("--lora-job requires quantize with --quantization gguf-* and a completed NaN finetune job UUID")
 	}
 	if changed("base-precision") && (j.Kind != "finetune" || j.BasePrecision != "nf4" || changed("resume-from")) {
 		return errors.New("--base-precision requires a new finetune job and the value nf4")
@@ -352,4 +372,21 @@ func validateGPUData(data []byte) error {
 		return errors.New("provide at least 128 distinct pairs")
 	}
 	return nil
+}
+
+const quantizeLoRAHelp = "merge a completed NaN finetune job UUID into its base before GGUF quantization"
+
+func (q gpuQuote) matchesQuantizeAdapter(offer, first gpuViewData) bool {
+	id := q.Job.LoRAJob
+	if id == "" {
+		return (offer.Job == nil || offer.Job.LoRAJob == "") && (q.Job.Kind != "quantize" || len(offer.LoRA) == 0 || string(offer.LoRA) == "null")
+	}
+	var adapter struct{ Model string }
+	return offer.Job != nil && offer.Job.Kind == "quantize" && offer.Job.Quantization == q.Job.Quantization && offer.Job.LoRAJob == id &&
+		offer.Restricted && strings.EqualFold(offer.Model, q.Model) && revision40(offer.Revision) && offer.Revision == first.Revision &&
+		json.Unmarshal(offer.LoRA, &adapter) == nil && adapter.Model == gpuJobAdapter+id && offer.jobRevision() != "" && offer.jobRevision() == first.jobRevision()
+}
+
+func (j gpuJobSpec) validEvaluationBudget() bool {
+	return j.EvaluationMax == 0 || j.Kind == "abliterate" && (j.EvaluationMax == 96 || j.EvaluationMax == 256)
 }
