@@ -173,7 +173,16 @@ func (c farmClient) get(ctx context.Context, id string) (machineRun, error) {
 	if !validGPUID(id) {
 		return machineRun{}, machineInvalid()
 	}
-	return machineRead(ctx, c.a, id, false)
+	// A release signal can authorize quoting the next range. Apply the
+	// same unambiguous JSON decoding as for quotes and start receipts.
+	var m machineRun
+	if err := c.a.machineRequest(ctx, http.MethodGet, machinePath+"/"+id, nil, &m); err != nil {
+		return machineRun{}, err
+	}
+	if !m.valid() || m.ID != id {
+		return machineRun{}, machineInvalid()
+	}
+	return m, nil
 }
 
 func (c farmClient) download(ctx context.Context, id, kind, dest string, file *machineFile) error {

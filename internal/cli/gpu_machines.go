@@ -130,26 +130,27 @@ type machineFile struct {
 }
 
 type machineRun struct {
-	Storage           string       `json:"storage,omitempty"`
-	CheckpointLimited *bool        `json:"checkpoint_limited,omitempty"`
-	ID                string       `json:"id"`
-	QuoteID           string       `json:"quote_id"`
-	ProjectID         string       `json:"project_id"`
-	SHA256            string       `json:"sha256"`
-	Status            string       `json:"status"`
-	Phase             string       `json:"phase"`
-	FailureCode       string       `json:"failure_code"`
-	CostMicros        int64        `json:"cost_micros"`
-	MaxMicros         int64        `json:"max_micros"`
-	Minutes           int          `json:"minutes"`
-	GPU               string       `json:"gpu"`
-	Region            string       `json:"region"`
-	Deadline          string       `json:"deadline,omitempty"`
-	BillingStartedAt  *string      `json:"billing_started_at,omitempty"`
-	ReadyAt           *string      `json:"ready_at,omitempty"`
-	BillingEndedAt    string       `json:"billing_ended_at,omitempty"`
-	Output            *machineFile `json:"output,omitempty"`
-	Checkpoint        *machineFile `json:"checkpoint,omitempty"`
+	BootstrapSlotReleased bool         `json:"bootstrap_slot_released,omitempty"`
+	Storage               string       `json:"storage,omitempty"`
+	CheckpointLimited     *bool        `json:"checkpoint_limited,omitempty"`
+	ID                    string       `json:"id"`
+	QuoteID               string       `json:"quote_id"`
+	ProjectID             string       `json:"project_id"`
+	SHA256                string       `json:"sha256"`
+	Status                string       `json:"status"`
+	Phase                 string       `json:"phase"`
+	FailureCode           string       `json:"failure_code"`
+	CostMicros            int64        `json:"cost_micros"`
+	MaxMicros             int64        `json:"max_micros"`
+	Minutes               int          `json:"minutes"`
+	GPU                   string       `json:"gpu"`
+	Region                string       `json:"region"`
+	Deadline              string       `json:"deadline,omitempty"`
+	BillingStartedAt      *string      `json:"billing_started_at,omitempty"`
+	ReadyAt               *string      `json:"ready_at,omitempty"`
+	BillingEndedAt        string       `json:"billing_ended_at,omitempty"`
+	Output                *machineFile `json:"output,omitempty"`
+	Checkpoint            *machineFile `json:"checkpoint,omitempty"`
 }
 
 type machineQuote struct {
