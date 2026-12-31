@@ -20,22 +20,22 @@ func TestGPUMachineDatasetPackDiagnostics(t *testing.T) {
 		want  string
 		setup func(*testing.T, string) error
 	}{
-		{"hidden file", "hidden path not allowed in dataset archive: .DS_Store", func(t *testing.T, dir string) error {
+		{"hidden file", "hidden path not allowed in dataset archive: .DS_Store", func(_ *testing.T, dir string) error {
 			return os.WriteFile(filepath.Join(dir, ".DS_Store"), []byte("x"), 0o600)
 		}},
-		{"hidden directory", "hidden path not allowed in dataset archive: .git", func(t *testing.T, dir string) error {
+		{"hidden directory", "hidden path not allowed in dataset archive: .git", func(_ *testing.T, dir string) error {
 			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
 				return err
 			}
 			return os.WriteFile(filepath.Join(dir, ".git/config"), []byte("x"), 0o600)
 		}},
-		{"unsupported characters", "path contains unsupported characters (use ASCII letters, digits, _, ., -): bad name", func(t *testing.T, dir string) error {
+		{"unsupported characters", "path contains unsupported characters (use ASCII letters, digits, _, ., -): bad name", func(_ *testing.T, dir string) error {
 			return os.WriteFile(filepath.Join(dir, "bad name"), []byte("x"), 0o600)
 		}},
-		{"long path", "path longer than 100 bytes is not allowed in dataset archive: " + long, func(t *testing.T, dir string) error {
+		{"long path", "path longer than 100 bytes is not allowed in dataset archive: " + long, func(_ *testing.T, dir string) error {
 			return os.WriteFile(filepath.Join(dir, long), []byte("x"), 0o600)
 		}},
-		{"symlink", "symlinks are not allowed in dataset archive: link", func(t *testing.T, dir string) error {
+		{"symlink", "symlinks are not allowed in dataset archive: link", func(_ *testing.T, dir string) error {
 			if err := os.WriteFile(filepath.Join(dir, "data.bin"), []byte("x"), 0o600); err != nil {
 				return err
 			}

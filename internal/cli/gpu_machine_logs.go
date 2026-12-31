@@ -115,14 +115,15 @@ func followMachineLogs(ctx context.Context, f machineLogFollow) error {
 	for {
 		chunk, err := f.Poll(ctx)
 		if ctx.Err() != nil {
-			return nil
+			// Context cancellation ends follow cleanly; err is from the canceled poll.
+			return nil //nolint:nilerr
 		}
 		delay := f.Interval
 		if err != nil {
 			if gpuFailure(err).Code == "machine_not_ready" {
 				state, stateErr := f.Status(ctx)
 				if ctx.Err() != nil {
-					return nil
+					return nil //nolint:nilerr
 				}
 				switch {
 				case stateErr == nil && (state == "stopping" || state == "stopped" || state == "failed"):
@@ -268,7 +269,7 @@ func (g gpuCommands) machineLogs() *cobra.Command {
 			}
 			return err
 		}
-		print := func(chunk machineLogChunk) error {
+		renderChunk := func(chunk machineLogChunk) error {
 			if err := snapshot(chunk); err != nil {
 				return err
 			}
@@ -293,9 +294,9 @@ func (g gpuCommands) machineLogs() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return print(chunk)
+				return renderChunk(chunk)
 			}
-			err := followLogs(print)
+			err := followLogs(renderChunk)
 			if len(pending) > 0 && !a.p.JSONMode() {
 				a.p.Block(machineLogText(pending))
 			}

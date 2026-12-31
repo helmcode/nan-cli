@@ -461,7 +461,7 @@ func TestGPUMachineDatasetUploadInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := isolatedBundleDigest(data)
-	_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+	_, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/parts/0") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -807,7 +807,7 @@ func TestGPUMachineLogsFollowCommand(t *testing.T) {
 func TestGPUMachineLogsFollowInterrupted(t *testing.T) {
 	// A read failure that is not machine_not_ready ends the follow with an error.
 	var calls atomic.Int32
-	_, err := runGPU(t, "session", func(w http.ResponseWriter, r *http.Request) {
+	_, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
 			_, _ = io.WriteString(w, logReply(gpuID, 0, []byte("one\n")))
 			return
