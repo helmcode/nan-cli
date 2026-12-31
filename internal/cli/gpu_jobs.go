@@ -21,7 +21,7 @@ import (
 const gpuFormats = "int8 nvfp4 fp8 awq gptq gguf-q4_k_m gguf-q5_k_m gguf-q6_k gguf-q8_0 gguf-q4_0 gguf-q5_0 gguf-q3_k_m gguf-q2_k gguf-q4_k_s gguf-q5_k_s"
 
 type gpuJobSpec struct {
-	EvaluationMax int    `json:"evaluation_max_tokens,omitempty"`
+	EvaluationMax *int   `json:"evaluation_max_tokens,omitempty"`
 	LoRAJob       string `json:"lora_job,omitempty"`
 	// Returned by the service only. The client never chooses a file or hash.
 	ResumeStep        int     `json:"resume_step,omitempty"`
@@ -53,8 +53,8 @@ func (j gpuJobSpec) label() string {
 		if j.Adapter {
 			label += " LoRA"
 		}
-		if j.EvaluationMax > 0 {
-			label += fmt.Sprintf(" (evaluation up to %d new tokens)", j.EvaluationMax)
+		if j.EvaluationMax != nil {
+			label += fmt.Sprintf(" (evaluation up to %d new tokens)", *j.EvaluationMax)
 		}
 		return label
 	}
@@ -388,5 +388,9 @@ func (q gpuQuote) matchesQuantizeAdapter(offer, first gpuViewData) bool {
 }
 
 func (j gpuJobSpec) validEvaluationBudget() bool {
-	return j.EvaluationMax == 0 || j.Kind == "abliterate" && (j.EvaluationMax == 96 || j.EvaluationMax == 256)
+	// Older servers omit this field. A supplied budget must match the output mode.
+	if j.EvaluationMax == nil {
+		return true
+	}
+	return j.Kind == "abliterate" && (j.Adapter && *j.EvaluationMax == 256 || !j.Adapter && *j.EvaluationMax == 96)
 }

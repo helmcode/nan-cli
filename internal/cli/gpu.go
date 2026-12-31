@@ -581,6 +581,9 @@ func gpuQuery(ctx context.Context, a *app, path string, body any) error {
 				if request.Revision != "" && (q.Revision != request.Revision || q.Model != request.Model || q.Job == nil || q.Job.Kind != request.Job.Kind) {
 					return gpuProblem("revision_mismatch", "the offer did not confirm the requested model, job and revision. Check the tokenizer commit before quoting again", nil)
 				}
+				if request.Job.Kind == "abliterate" && (q.Job == nil || q.Job.Kind != request.Job.Kind || q.Job.Adapter != request.Job.Adapter || !q.Job.validEvaluationBudget()) {
+					return gpuProblem("invalid_response", "the offer did not confirm the requested output mode and evaluation budget", nil)
+				}
 				if !request.matchesQuantizeAdapter(q, r.Quotes[0]) {
 					return gpuProblem("lora_mismatch", "the offer did not confirm the requested GGUF format, base revision and NaN adapter job. Check the original model and adapter before quoting again", nil)
 				}
@@ -712,8 +715,11 @@ func gpuPublicValue(value any, depth int, inference bool, jobKey string) bool {
 		}
 		for key, item := range v {
 			if key == "evaluation_max_tokens" {
-				if v["kind"] != "abliterate" || item != json.Number("96") && item != json.Number("256") {
+				if v["kind"] != "abliterate" {
 					delete(v, key)
+				} else if item != json.Number("96") && item != json.Number("256") {
+					// Never turn a malformed budget into a valid legacy offer.
+					return false
 				}
 				continue
 			}

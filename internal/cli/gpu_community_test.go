@@ -121,3 +121,40 @@ func TestGPUEvaluationBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUEvaluationMode(t *testing.T) {
+	const check = `{"eligible":true,"model":"test/model","min_vram_gb":24,"requires_dataset":true,"restricted":false,"job":%s}`
+	const quote = `{"currency":"eur","quotes":[{"id":"` + gpuID + `","max_cost_micros":1,"job":%s}]}`
+	for _, cmd := range []struct{ name, args, reply string }{
+		{"check", "jobs check abliterate test/model", check},
+		{"quote", "jobs quote abliterate test/model --data-id " + gpuID + " --minutes 5", quote},
+	} {
+		for _, mode := range []struct{ name, flag, adapter, other, wrongLimit string }{
+			{"adapter", " --adapter", `,"adapter":true`, "", "96"},
+			{"full", "", "", `,"adapter":true`, "256"},
+		} {
+			args := cmd.args + mode.flag + " --json"
+			spec := `{"kind":"abliterate"` + mode.adapter
+			name := cmd.name + "/" + mode.name
+			t.Run(name+"/legacy", func(t *testing.T) {
+				reply := fmt.Sprintf(cmd.reply, spec+"}")
+				out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, reply)
+				}, strings.Fields(args)...)
+				if err != nil || !sameGPUJSON(out, reply) {
+					t.Fatalf("unexpected legacy response %s %v", out, err)
+				}
+			})
+			for reason, job := range map[string]string{
+				"switched":    `{"kind":"abliterate"` + mode.other + "}",
+				"wrong-limit": spec + `,"evaluation_max_tokens":` + mode.wrongLimit + "}",
+				"zero":        spec + `,"evaluation_max_tokens":0}`,
+				"missing-job": "null",
+			} {
+				t.Run(name+"/"+reason, func(t *testing.T) {
+					gpuRefusal(t, args, 200, fmt.Sprintf(cmd.reply, job))
+				})
+			}
+		}
+	}
+}
