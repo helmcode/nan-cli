@@ -89,7 +89,7 @@ print(t.to_str())`, left, right).Output()
 func TestChatPreflightUnicodeMask(t *testing.T) {
 	tok := chatTokenizer(t)
 	const conversation = `{"messages":[{"role":"user","content":"¿qué 🙂"},{"role":"assistant","content":"sí 🙂"},{"role":"user","content":"other"},{"role":"assistant","content":"test"}]}`
-	s, data, err := prepareConversations(t.Context(), tok, []byte(conversation), nil, "chatml", 32)
+	s, data, err := prepareConversations(t.Context(), tok, []byte(conversation), nil, "chatml", 32, false)
 	// Four turns with three control/role tokens each, plus six content tokens.
 	if err != nil || s.Labels != 3 || s.Max != 18 || s.P50 != 18 || s.P95 != 18 {
 		t.Fatalf("unexpected unpadded, untruncated counts: %+v %v", s, err)
@@ -121,7 +121,7 @@ func TestChatPreflightByteLevel(t *testing.T) {
 	}`
 	const answer = "sí 🙂"
 	input := strings.NewReplacer("private question", "test", "sí", answer).Replace(chatFixture)
-	s, data, err := prepareConversations(t.Context(), []byte(tok), []byte(input), nil, "chatml", 64)
+	s, data, err := prepareConversations(t.Context(), []byte(tok), []byte(input), nil, "chatml", 64, false)
 	var row chatRow
 	if err != nil || s.Labels != len(answer) || s.Max != 33 || json.Unmarshal(data, &row) != nil || len(row.Spans) != 1 {
 		t.Fatalf("unexpected byte-level mask: %+v %v", s, err)
@@ -140,7 +140,7 @@ func TestChatPreflightWhitespaceBoundaries(t *testing.T) {
 	} {
 		tok := chatTokenizerStripping(t, tc.left, tc.right)
 		input := strings.Replace(chatFixture, "sí", tc.answer, 1)
-		_, out, err := prepareConversations(t.Context(), tok, []byte(input), nil, tc.format, 32)
+		_, out, err := prepareConversations(t.Context(), tok, []byte(input), nil, tc.format, 32, false)
 		if err == nil || !strings.Contains(err.Error(), "mask check") || len(out) != 0 {
 			t.Errorf("expected mask rejection for %q / %q, got %v", tc.left, tc.right, err)
 		}
@@ -160,7 +160,7 @@ func TestChatPreflightRejectsUnsafeTokenization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			modified := bytes.ReplaceAll(tok, []byte(tc.original), []byte(tc.replacement))
 			input := strings.Replace(chatFixture, "sí", tc.answer, 1)
-			_, out, err := prepareConversations(t.Context(), modified, []byte(input), nil, "chatml", 32)
+			_, out, err := prepareConversations(t.Context(), modified, []byte(input), nil, "chatml", 32, false)
 			if err == nil || !strings.Contains(err.Error(), tc.reason) || len(out) != 0 || strings.Contains(err.Error(), "private") {
 				t.Fatalf("expected private rejection for %s, got %v", tc.reason, err)
 			}
@@ -172,19 +172,19 @@ func TestChatPreflight(t *testing.T) {
 	tok := chatTokenizer(t)
 	for _, format := range []string{"chatml", "llama3", "gemma"} {
 		t.Run(format, func(t *testing.T) {
-			s, data, err := prepareConversations(t.Context(), tok, []byte(chatFixture), []byte(strings.Replace(chatFixture, "private question", "other test", 1)), format, 512)
+			s, data, err := prepareConversations(t.Context(), tok, []byte(chatFixture), []byte(strings.Replace(chatFixture, "private question", "other test", 1)), format, 512, false)
 			if err != nil || s.Train != 1 || s.Validation != 1 || s.Labels != 2 || s.Max == 0 || validateGPUData(data) != nil || !bytes.Contains(data, []byte("sí")) {
 				t.Fatalf("invalid result %+v %v", s, err)
 			}
 		})
 	}
 	for _, bad := range []string{chatFixture + chatFixture, strings.Replace(chatFixture, "sí", " ", 1), strings.Replace(chatFixture, "sí", "<|im_end|>", 1), strings.Replace(chatFixture, "sí", strings.Repeat("x ", 100), 1), strings.Replace(chatFixture, "user", "assistant", 1), strings.Replace(chatFixture, "{", `{"messages":[],`, 1)} {
-		_, out, e := prepareConversations(t.Context(), tok, []byte(bad), nil, "chatml", 32)
+		_, out, e := prepareConversations(t.Context(), tok, []byte(bad), nil, "chatml", 32, false)
 		if e == nil || len(out) > 0 || strings.Contains(e.Error(), "private") {
 			t.Fatal("invalid input accepted or exposed")
 		}
 	}
-	_, _, e := prepareConversations(t.Context(), tok, []byte(chatFixture), []byte(strings.Replace(chatFixture, "sí", "test", 1)), "chatml", 512)
+	_, _, e := prepareConversations(t.Context(), tok, []byte(chatFixture), []byte(strings.Replace(chatFixture, "sí", "test", 1)), "chatml", 512, false)
 	if e == nil {
 		t.Fatal("validation leak")
 	}
@@ -204,7 +204,7 @@ type chatRow struct {
 func TestChatLeadingSystemMessages(t *testing.T) {
 	tok := chatTokenizer(t)
 	lead := `{"messages":[{"role":"system","content":"first rules"},{"role":"system","content":"second rules"},{"role":"user","content":"private question"},{"role":"assistant","content":"sí sí"}]}`
-	s, data, err := prepareConversations(t.Context(), tok, []byte(lead+"\n"), nil, "chatml", 512)
+	s, data, err := prepareConversations(t.Context(), tok, []byte(lead+"\n"), nil, "chatml", 512, false)
 	if err != nil || s.Train != 1 || s.Validation != 0 || s.Labels != 2 || validateGPUData(data) != nil {
 		t.Fatalf("consecutive leading system messages rejected: %+v %v", s, err)
 	}
@@ -232,12 +232,12 @@ func TestChatLeadingSystemMessages(t *testing.T) {
 		{"gemma", lead},
 		{"gemma", `{"messages":[{"role":"system","content":"first rules"},{"role":"user","content":"private question"},{"role":"assistant","content":"sí"}]}`},
 	} {
-		_, out, e := prepareConversations(t.Context(), tok, []byte(bad.row+"\n"), nil, bad.format, 512)
+		_, out, e := prepareConversations(t.Context(), tok, []byte(bad.row+"\n"), nil, bad.format, 512, false)
 		if e == nil || len(out) > 0 {
 			t.Fatalf("invalid %s conversation accepted: %s", bad.format, bad.row)
 		}
 	}
-	s, _, err = prepareConversations(t.Context(), tok, []byte(`{"messages":[{"role":"system","content":"first rules"},{"role":"user","content":"private question"},{"role":"assistant","content":"sí"}]}`+"\n"), nil, "llama3", 512)
+	s, _, err = prepareConversations(t.Context(), tok, []byte(`{"messages":[{"role":"system","content":"first rules"},{"role":"user","content":"private question"},{"role":"assistant","content":"sí"}]}`+"\n"), nil, "llama3", 512, false)
 	if err != nil || s.Train != 1 {
 		t.Fatal("llama3 must keep accepting a single leading system message")
 	}
@@ -258,10 +258,10 @@ func TestChatMessageCap(t *testing.T) {
 		b.WriteString("]}\n")
 		return b.String()
 	}
-	if _, _, err := prepareConversations(t.Context(), tok, []byte(row(126)), nil, "chatml", 2048); err != nil {
+	if _, _, err := prepareConversations(t.Context(), tok, []byte(row(126)), nil, "chatml", 2048, false); err != nil {
 		t.Fatal("128 messages with two leading system messages must stay accepted")
 	}
-	_, out, err := prepareConversations(t.Context(), tok, []byte(row(128)), nil, "chatml", 2048)
+	_, out, err := prepareConversations(t.Context(), tok, []byte(row(128)), nil, "chatml", 2048, false)
 	if err == nil || len(out) > 0 {
 		t.Fatal("total message cap must stay at 129")
 	}
@@ -269,13 +269,54 @@ func TestChatMessageCap(t *testing.T) {
 
 func TestChatEmptyThinkMask(t *testing.T) {
 	tok := chatTokenizer(t)
-	s, data, err := prepareConversations(t.Context(), tok, []byte(chatFixture), nil, "chatml-empty-think", 512)
+	s, data, err := prepareConversations(t.Context(), tok, []byte(chatFixture), nil, "chatml-empty-think", 512, false)
 	var row chatRow
 	if err != nil || s.Labels != 1 || json.Unmarshal(data, &row) != nil || len(row.Spans) != 1 || !strings.HasSuffix(row.Text, "assistant\n<think></think>sí<|im_end|>\n") || string([]rune(row.Text)[row.Spans[0][0]:row.Spans[0][1]]) != "sí" {
 		t.Fatalf("incorrect mask or prefix: %v", err)
 	}
-	_, _, err = prepareConversations(t.Context(), tok, []byte(strings.Replace(chatFixture, "sí", "<think></think>sí", 1)), nil, "chatml-empty-think", 512)
+	_, _, err = prepareConversations(t.Context(), tok, []byte(strings.Replace(chatFixture, "sí", "<think></think>sí", 1)), nil, "chatml-empty-think", 512, false)
 	if err == nil {
 		t.Fatal("duplicate control tokens")
+	}
+}
+
+func TestChatIncludeEOS(t *testing.T) {
+	cmd, _, err := newGPUCmd(nil).Find([]string{"jobs", "prepare-chat"})
+	if err != nil || cmd.Flags().Lookup("include-eos") == nil || cmd.Flags().Lookup("include-eos").DefValue != "false" {
+		t.Fatal("need opt-in --include-eos")
+	}
+	tok := chatTokenizer(t)
+	const train = `{"messages":[{"role":"user","content":"¿qué 🙂"},{"role":"assistant","content":"sí 🙂"},{"role":"user","content":"other"},{"role":"assistant","content":"test"}]}`
+	for _, tc := range []struct{ format, end string }{{"chatml", "<|im_end|>"}, {"chatml-empty-think", "<|im_end|>"}, {"llama3", "<|eot_id|>"}, {"gemma", "<end_of_turn>"}} {
+		t.Run(tc.format, func(t *testing.T) {
+			s, data, err := prepareConversations(t.Context(), tok, []byte(train), []byte(chatFixture), tc.format, 64, true)
+			if err != nil || !s.IncludeEOS || s.Labels != 7 || validateGPUData(data) != nil {
+				t.Fatalf("invalid result %+v %v", s, err)
+			}
+			want := []string{"sí 🙂", "test", "sí"}
+			for line := range bytes.Lines(data) {
+				var row chatRow
+				if json.Unmarshal(line, &row) != nil {
+					t.Fatal("row")
+				}
+				for _, span := range row.Spans {
+					if got := string([]rune(row.Text)[span[0]:span[1]]); got != want[0]+tc.end {
+						t.Errorf("wrong span %q", got)
+					}
+					want = want[1:]
+				}
+			}
+			if len(want) != 0 {
+				t.Fatal("missing spans")
+			}
+		})
+	}
+}
+
+func TestChatIncludeEOSRejectsStrippedBoundary(t *testing.T) {
+	tok := chatTokenizerStripping(t, "", "<|im_end|>")
+	_, out, err := prepareConversations(t.Context(), tok, []byte(chatFixture), nil, "chatml", 32, true)
+	if err == nil || len(out) > 0 {
+		t.Fatal("accepted a turn marker which consumes the separator")
 	}
 }

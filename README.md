@@ -1984,8 +1984,12 @@ nan gpu jobs prepare-chat owner/model --revision COMMIT_SHA --format chatml \
   --input train.jsonl --validation valid.jsonl --sequence-length 512 --json
 ```
 
-The mask supervises assistant content only. End-of-turn markers receive no
-training loss. Test that the adapted model stops correctly on unseen cases.
+The default mask supervises only assistant content. Add `--include-eos` to
+both preview and save to include the single assistant end-of-turn token
+in every supervised turn, including validation. Check `include_eos: true`
+and `supervised_tokens` in the preview. The CLI uses the chosen layout's
+existing marker and leaves subsequent newlines and thinking prefixes outside
+the mask. Test that the adapted model stops correctly on unseen cases.
 
 Preview up to 10,000 training rows and 16 optional validation rows, with
 64 KiB per line and 8 MiB total. Inspect the supervised token count and
