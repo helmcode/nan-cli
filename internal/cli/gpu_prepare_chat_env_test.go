@@ -7,7 +7,7 @@ import (
 
 func TestChatUnavailableEnvironment(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	_, out, err := prepareConversations(t.Context(), []byte("private-tokenizer"), []byte("private-data"), nil, "chatml", 512)
+	_, out, err := prepareConversations(t.Context(), []byte("private-tokenizer"), []byte("private-data"), nil, "chatml", 512, false)
 	if err == nil || len(out) != 0 {
 		t.Fatal("missing interpreter must fail without training output")
 	}

@@ -31,7 +31,7 @@ func gpuInferenceProfile(value any) gpuInferenceCapabilities {
 		case "reasoning_default":
 			valid = s == "high" || s == "unknown"
 		case "reasoning_control":
-			valid = s == "template_verified" || s == "unsupported"
+			valid = s == "template_verified" || s == "supported_unverified" || s == "unsupported"
 		case "json_schema":
 			valid = s == "supported_unverified" || s == "unsupported"
 		case "runtime_source":

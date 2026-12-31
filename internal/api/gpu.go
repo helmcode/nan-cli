@@ -475,6 +475,8 @@ func gpuError(resp *http.Response, method, path string) error {
 		err.Message = "insufficient GPU balance, check nan gpu status or choose a shorter duration"
 	case "compatibility_consent_required":
 		err.Message = "unverified model, review compatibility before using --accept-unverified"
+	case "lora_job_consent_required":
+		err.Message = "review sharing your NaN job adapter with the rented GPU before using --accept-restricted. A gated base may also require Hugging Face access"
 	case "hf_consent_required":
 		err.Message = "restricted weights, review the sharing terms before using --accept-restricted"
 	case "hf_unavailable":

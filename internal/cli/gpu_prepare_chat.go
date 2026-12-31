@@ -34,17 +34,18 @@ type chatStats struct {
 	SHA256     string `json:"tokenizer_sha256,omitempty"`
 	Size       int    `json:"tokenizer_bytes,omitempty"`
 	Format     string `json:"format,omitempty"`
+	IncludeEOS bool   `json:"include_eos,omitempty"`
 	Written    bool   `json:"written"`
 }
 
 var chatIssue = regexp.MustCompile(`^(messages|length|mask|overlap|duplicate|size) (train|validation) ([1-9][0-9]{0,4})$`)
 
-func prepareConversations(ctx context.Context, tok, train, validation []byte, format string, limit int) (s chatStats, data []byte, err error) {
+func prepareConversations(ctx context.Context, tok, train, validation []byte, format string, limit int, includeEOS bool) (s chatStats, data []byte, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", chatScript) //nolint:gosec // Fixed embedded helper. No repository code, network or credentials.
 	cmd.Env = []string{"TOKENIZERS_PARALLELISM=false", "PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot")}
-	opts, _ := json.Marshal([]any{format, limit, len(tok), len(train), len(validation)})
+	opts, _ := json.Marshal([]any{format, limit, len(tok), len(train), len(validation), includeEOS})
 	cmd.Stdin = io.MultiReader(bytes.NewReader(opts), strings.NewReader("\n"), bytes.NewReader(tok), bytes.NewReader(train), bytes.NewReader(validation))
 	result, runErr := cmd.Output()
 	header, rows, ok := bytes.Cut(result, []byte("\n"))
@@ -60,7 +61,7 @@ func prepareConversations(ctx context.Context, tok, train, validation []byte, fo
 		}
 		return s, nil, gpuProblem("tokenizer_unavailable", "check tokenizer.json and verify that python3 -I can import tokenizers in a trusted virtual environment. Tested with 0.22.2 on Python 3.10+ and 1.0.1 on Python 3.11+", nil)
 	}
-	if json.Unmarshal(header, &s) != nil || s.Train < 1 || s.Labels < 1 || s.Max > limit || validateGPUData(rows) != nil {
+	if json.Unmarshal(header, &s) != nil || s.IncludeEOS != includeEOS || s.Train < 1 || s.Labels < 1 || s.Max > limit || validateGPUData(rows) != nil {
 		return s, nil, gpuInvalid("invalid prepared dataset. Check the row sizes, masks and splits")
 	}
 	return s, rows, nil
@@ -70,6 +71,7 @@ func (g gpuCommands) prepareChat() *cobra.Command {
 	var input, valid, format, out string
 	var source gpuHubFile
 	var limit int
+	var includeEOS bool
 	cmd := &cobra.Command{
 		Use: "prepare-chat OWNER/MODEL", Short: "Check conversations and prepare assistant-only LoRA training locally",
 		Long: `Read JSONL rows containing messages with role and content. Use alternating
@@ -77,7 +79,8 @@ user and assistant turns. ChatML permits consecutive initial system messages.
 Llama 3 permits one initial system message and Gemma permits none.
 Use chatml-empty-think only when the serving prompt adds <think></think>
 immediately before each answer. Leave that prefix out of assistant content.
-Only answer text is supervised, excluding the prefix and end marker.
+By default only answer text is supervised. Use --include-eos to also
+supervise each assistant end-of-turn token. The prefix stays excluded.
 Choose the exact static layout for your base model. The CLI downloads only
 tokenizer.json or, if absent, tokenizer-compat/tokenizer.json at the supplied
 commit and runs no Hub templates or code. JSON reports path, revision, size
@@ -109,7 +112,7 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 			if err != nil {
 				return err
 			}
-			s, data, err := prepareConversations(c.Context(), tok, train, validation, format, limit)
+			s, data, err := prepareConversations(c.Context(), tok, train, validation, format, limit, includeEOS)
 			if err != nil {
 				return err
 			}
@@ -126,6 +129,9 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 				return p.JSON(s)
 			}
 			p.Line(fmt.Sprintf("Tokenizer %s · %d bytes · SHA-256 %s", s.Path, s.Size, s.SHA256))
+			if s.IncludeEOS {
+				p.Line("Supervising assistant end-of-turn tokens.")
+			}
 			p.Line(fmt.Sprintf("Train %d · validation %d · supervised tokens %d · P50 %d · P95 %d · max %d", s.Train, s.Validation, s.Labels, s.P50, s.P95, s.Max))
 			if s.Written {
 				p.Line("Saved locally. Upload separately with nan gpu jobs upload.")
@@ -141,6 +147,7 @@ revision and sequence length for finetune. Validation takes up to 16 rows.`,
 	f.StringVar(&input, "input", "", "training conversations in JSONL")
 	f.StringVar(&valid, "validation", "", "optional held-out conversations in JSONL")
 	f.StringVar(&format, "format", "", "chatml, chatml-empty-think, llama3 or gemma")
+	f.BoolVar(&includeEOS, "include-eos", false, "supervise the single end-of-turn token after each assistant answer")
 	f.IntVar(&limit, "sequence-length", 512, "maximum tokens, no truncation")
 	f.StringVar(&out, "out", "", "new local JSONL file")
 	return cmd

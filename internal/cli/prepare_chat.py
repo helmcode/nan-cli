@@ -84,7 +84,7 @@ def mask(row, encoded):
     return first, count
 
 
-def segment_mask(row, ids, tokenizer, plain_words, added):
+def segment_mask(row, ids, tokenizer, plain_words, added, end_id):
     # tokenizers 1.x has no offsets. Accept a split only if encoding every
     # segment independently reproduces the full sequence, including markers.
     text = row["text"]
@@ -117,6 +117,10 @@ def segment_mask(row, ids, tokenizer, plain_words, added):
         if first is None:
             first = len(parts)
         parts.extend(labels)
+        if end_id is not None:
+            marker = added.get(end_id)
+            if marker is None or marker.rstrip or ids[len(parts)] != end_id:
+                raise ValueError()
         count += len(labels)
         previous = right
     parts.extend(tokenizer.encode(text[previous:], add_special_tokens=False).ids)
@@ -128,7 +132,7 @@ def segment_mask(row, ids, tokenizer, plain_words, added):
 def run():
     from tokenizers import Tokenizer
     stream = sys.stdin.buffer
-    fmt, limit, n, train, valid = json.loads(stream.readline())
+    fmt, limit, n, train, valid, include_eos = json.loads(stream.readline())
     tokenizer = Tokenizer.from_str(stream.read(n).decode("utf8"))
     compiled = hasattr(tokenizer, "compile")
     if compiled:
@@ -147,6 +151,13 @@ def run():
                if fmt == "chatml-empty-think" else FORMATS[fmt])
     for tag in markers:
         if tag.strip() and tokenizer.token_to_id(tag.strip()) is None:
+            print("template")
+            return
+    suffix = FORMATS["chatml" if fmt == "chatml-empty-think" else fmt][-1]
+    end_id = None
+    if include_eos:
+        end_id = tokenizer.token_to_id(suffix)
+        if list(tokenizer.encode(suffix, add_special_tokens=False).ids) != [end_id]:
             print("template")
             return
     seen, prompts, lengths = set(), set(), []
@@ -175,9 +186,22 @@ def run():
                     raise ValueError()
                 why = "mask"
                 if compiled:
-                    first, supervised = segment_mask(row, ids, tokenizer, plain_words, added)
+                    first, supervised = segment_mask(row, ids, tokenizer, plain_words, added, end_id)
                 else:
                     first, supervised = mask(row, encoded)
+                if include_eos:
+                    # Keep the existing answer-only boundary checks. Extend the
+                    # spans only after verifying the exact turn marker in situ.
+                    if not compiled:
+                        offsets = set(zip(encoded.offsets, ids))
+                    extended = []
+                    for left, right in row["assistant_spans"]:
+                        end = right + len(suffix)
+                        if not compiled and ((right, end), end_id) not in offsets:
+                            raise ValueError()
+                        extended.append((left, end))
+                    row["assistant_spans"] = extended
+                    supervised += len(extended)
                 why = "duplicate"
                 key = hashlib.sha256(str(ids).encode()).digest()
                 if key in seen:
@@ -201,7 +225,7 @@ def run():
                 print(why, split, i)
                 return
     lengths.sort()
-    report = dict(train_rows=rows, validation_rows=len(lengths)-rows, supervised_tokens=labels,
+    report = dict(include_eos=include_eos, train_rows=rows, validation_rows=len(lengths)-rows, supervised_tokens=labels,
                   p50_tokens=lengths[math.ceil(.5*len(lengths))-1],
                   p95_tokens=lengths[math.ceil(.95*len(lengths))-1], max_tokens=lengths[-1])
     sys.stdout.buffer.write(json.dumps(report).encode()+b"\n"+out)

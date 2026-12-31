@@ -186,6 +186,7 @@ func TestGPUInferenceCapabilities(t *testing.T) {
 		{`{"loaded_chat_template_sha256":"` + loaded + `0"}`, ""},
 		{`{"loaded_chat_template_sha256":"` + loaded[:63] + `g"}`, ""},
 		{`{"loaded_chat_template_sha256":["` + loaded + `"]}`, ""},
+		{`{"reasoning_control":"supported_unverified"}`, "same"},
 		{`{"engine_version":"sha256:` + digest + `","reasoning_default":"unknown","json_schema":"unsupported","reasoning_control":"unsupported"}`, "same"},
 		{`{"engine_version":"1.0.private","reasoning_default":"private","tokenizer_revision":"main","chat_template_sha256":"private","json_schema":"private","runtime_source":"private","reasoning_control":{"model":"private"}}`, ""},
 		{`{"engine_version":42,"reasoning_default":["private"],"tokenizer_revision":"` + digest + `","runtime_source":"profile"}`, `{"runtime_source":"profile"}`},

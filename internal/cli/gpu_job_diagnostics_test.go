@@ -32,7 +32,7 @@ func TestGPUJobDiagnostics(t *testing.T) {
 			var calls atomic.Int32
 			serve := func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = io.WriteString(w, reply) }
 			out, err := runGPU(t, "session", serve, strings.Fields(tc.args+" --json")...)
-			if err != nil || !sameGPUJSON(out, reply) {
+			if err != nil || !sameJobWithAdvice(t, out, reply, tc.key, "price increased") {
 				t.Fatalf("JSON %s %v", out, err)
 			}
 			out, err = runGPU(t, "session", serve, strings.Fields(tc.args)...)
@@ -74,7 +74,11 @@ func TestGPUJobDiagnosticFiltering(t *testing.T) {
 			out, err := runGPU(t, "session", func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, `{"job":{`+diagnosticJob+","+tc.sent+`,"provider":"private","raw_micros":111}}`)
 			}, strings.Fields(diagnosticShow+" --json")...)
-			if err != nil || !sameGPUJSON(out, expected) {
+			hint := ""
+			if tc.want != "" {
+				hint = "approval"
+			}
+			if err != nil || !sameJobWithAdvice(t, out, expected, "job", hint) {
 				t.Errorf("wrong job %q %v", out, err)
 			}
 			human, diag := gpuRefusal(t, diagnosticLaunch+" --json", 409, `{"error":"quote_expired","message":"private",`+tc.sent+`,"provider":"private","cost_micros":111}`)
@@ -140,4 +144,33 @@ func TestGPUJobDiagnosticScope(t *testing.T) {
 			t.Errorf("unexpected detail %s", diag)
 		}
 	}
+}
+
+// Keep checking every existing field and require the additive explanation
+// only on managed failures with a known reason.
+func sameJobWithAdvice(t *testing.T, got, want, key, hint string) bool {
+	t.Helper()
+	if hint == "" {
+		return sameGPUJSON(got, want)
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(got), &obj) != nil {
+		return false
+	}
+	value := obj[key]
+	if key == "jobs" {
+		items, ok := value.([]any)
+		if !ok || len(items) != 1 {
+			return false
+		}
+		value = items[0]
+	}
+	row, _ := value.(map[string]any)
+	msg, _ := row["failure_message"].(string)
+	if !strings.Contains(msg, hint) {
+		t.Errorf("missing %q in failure_message %q", hint, msg)
+	}
+	delete(row, "failure_message")
+	remaining, _ := json.Marshal(obj)
+	return sameGPUJSON(string(remaining), want)
 }
